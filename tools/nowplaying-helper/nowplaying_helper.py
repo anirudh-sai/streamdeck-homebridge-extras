@@ -9,9 +9,24 @@ playing over HTTP, for the plugin's Now Playing action:
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
   POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
                             skip_forward | skip_backward (?seconds=N, default 10)
+  GET  /power/devices       JSON: {"devices": [{id, name, kind, model}], "scannedAt": ...}
+                            plugs whose power the helper can read (?rescan=1 to look again)
+  GET  /power?device=<id>   JSON: name, watts, volts, amps, kwh of one of those plugs
+                            (null where not reported; Tapo kwh is today's)
   GET  /power?bridge=<ip:port>&aid=<n>
-                            JSON: watts, volts, amps, kwh of one Homebridge accessory
-                            (Eve power characteristics; null where not reported)
+                            the same for one Homebridge accessory (Eve characteristics)
+
+Plugs are read directly, not through Homebridge, using what Homebridge's
+config.json already holds:
+  - Tapo (P110, P115, P116M, ...; Matter ones too): the Tapo login of the Tapo
+    platform, or $TAPO_USERNAME / $TAPO_PASSWORD. Found by trying every address
+    on the local /24 (or --power-subnet).
+  - Tuya (protocol 3.1 / 3.3): the TuyaLan devices that have voltsId, ampsId or
+    wattsId set, with their id and key. Standard power DPs (18 mA, 19 W x10,
+    20 V x10) are used when the device sends them, else the configured ones.
+  - WiZ sockets: the WiZ platform's hosts.
+  - Homebridge accessories with Eve power characteristics, read from the bridges
+    on this Mac.
 
 With --username/--password (or $NOWPLAYING_HELPER_USERNAME/_PASSWORD) every
 request needs that Basic auth login; a wrong one gets 401 "Helper login wrong".
@@ -43,11 +58,16 @@ import json
 import logging
 import os
 import re
+import socket
+import struct
 import time
+import zlib
 from pathlib import Path
 
 import pyatv
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
+from cryptography.hazmat.primitives import padding as sym_padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pyatv.const import DeviceState, Protocol
 from pyatv.interface import DeviceListener, PushListener
 
@@ -352,6 +372,453 @@ def power_of(data: dict, aid: int) -> dict:
     return readings
 
 
+# Direct plug readings --------------------------------------------------------
+
+POWER_CACHE_SECONDS = 2  # one device read serves every action polling it at the same time
+POWER_RESCAN_SECONDS = 600  # how often to look for plugs again
+ENERGY_TODAY_SECONDS = 60  # Tapo's daily kWh changes slowly
+NO_READINGS = {"watts": None, "volts": None, "amps": None, "kwh": None}
+
+
+def _sha256(*parts: bytes) -> bytes:
+    return hashlib.sha256(b"".join(parts)).digest()
+
+
+def _pad(data: bytes) -> bytes:
+    padder = sym_padding.PKCS7(128).padder()
+    return padder.update(data) + padder.finalize()
+
+
+def _unpad(data: bytes) -> bytes:
+    unpadder = sym_padding.PKCS7(128).unpadder()
+    return unpadder.update(data) + unpadder.finalize()
+
+
+def _number(value, divisor):
+    return value / divisor if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+class PlugError(Exception):
+    pass
+
+
+class TapoPlug:
+    """A Tapo device spoken to over KLAP, its local protocol, with the Tapo account login."""
+
+    def __init__(self, host: str, auth_hash: bytes) -> None:
+        self.host = host
+        self.auth = auth_hash
+        self.key = None
+        self.lock = asyncio.Lock()
+        self.today = (float("-inf"), None)  # (time read, kWh today)
+
+    async def _post(self, session, path, body, cookie=None):
+        headers = {"Content-Type": "application/octet-stream"}
+        if cookie:
+            headers["Cookie"] = cookie
+        async with session.post(f"http://{self.host}{path}", data=body, headers=headers) as response:
+            return response.status, await response.read(), response.headers.getall("Set-Cookie", [])
+
+    async def _handshake(self, session) -> None:
+        local = os.urandom(16)
+        status, body, cookies = await self._post(session, "/app/handshake1", local)
+        if status != 200 or len(body) != 48:
+            raise PlugError("not a Tapo device")
+        cookie = None
+        for header in cookies:
+            match = re.search(r"TP_SESSIONID=[^;]+", header)
+            if match:
+                cookie = match.group(0)
+        remote, server_hash = body[:16], body[16:]
+        if _sha256(local, remote, self.auth) != server_hash:
+            raise PlugError("the Tapo login does not match this device")
+        status, _, _ = await self._post(session, "/app/handshake2", _sha256(remote, local, self.auth), cookie)
+        if status != 200:
+            raise PlugError(f"Tapo handshake failed ({status})")
+        iv = _sha256(b"iv", local, remote, self.auth)
+        self.cookie = cookie
+        self.key = _sha256(b"lsk", local, remote, self.auth)[:16]
+        self.iv = iv[:12]
+        self.seq = struct.unpack(">i", iv[-4:])[0]
+        self.sig = _sha256(b"ldk", local, remote, self.auth)[:28]
+        self.session_at = time.monotonic()
+
+    async def call(self, session, method: str) -> dict:
+        async with self.lock:
+            for attempt in (0, 1):
+                if self.key is None or time.monotonic() - self.session_at > 12 * 3600:
+                    await self._handshake(session)
+                self.seq = (self.seq + 1 + 2**31) % 2**32 - 2**31  # signed 32-bit, wraps
+                seq = struct.pack(">i", self.seq)
+                cipher = Cipher(algorithms.AES(self.key), modes.CBC(self.iv + seq))
+                encryptor = cipher.encryptor()
+                body = encryptor.update(_pad(json.dumps({"method": method}).encode())) + encryptor.finalize()
+                status, reply, _ = await self._post(
+                    session, f"/app/request?seq={self.seq}", _sha256(self.sig, seq, body) + body, self.cookie
+                )
+                if status != 200:
+                    self.key = None  # session expired: log in again once
+                    if attempt == 0:
+                        continue
+                    raise PlugError(f"Tapo request failed ({status})")
+                decryptor = cipher.decryptor()
+                data = json.loads(_unpad(decryptor.update(reply[32:]) + decryptor.finalize()))
+                if data.get("error_code", 0) != 0:
+                    raise PlugError(f"Tapo {method}: error {data.get('error_code')}")
+                return data.get("result") or {}
+        raise PlugError("Tapo request failed")
+
+    async def read(self, session) -> dict:
+        try:
+            meter = await self.call(session, "get_emeter_data")
+            readings = {
+                "watts": _number(meter.get("power_mw"), 1000),
+                "volts": _number(meter.get("voltage_mv"), 1000),
+                "amps": _number(meter.get("current_ma"), 1000),
+            }
+        except PlugError:
+            # Older firmware: power only.
+            usage = await self.call(session, "get_energy_usage")
+            readings = {"watts": _number(usage.get("current_power"), 1000), "volts": None, "amps": None}
+        read_at, kwh = self.today
+        if time.monotonic() - read_at > ENERGY_TODAY_SECONDS:
+            try:
+                usage = await self.call(session, "get_energy_usage")
+                kwh = _number(usage.get("today_energy"), 1000)
+            except PlugError:
+                kwh = None
+            self.today = (time.monotonic(), kwh)
+        return {**readings, "kwh": kwh}
+
+
+class TuyaPlug:
+    """A Tuya plug read over the local protocol (3.1 or 3.3) with its key from TuyaLan's config."""
+
+    def __init__(self, conf: dict) -> None:
+        self.dev_id = conf["id"]
+        self.key = str(conf["key"]).encode()
+        self.name = conf.get("name") or self.dev_id
+        self.version = str(conf.get("version") or "3.3")
+        self.ip = conf.get("ip")
+        self.lock = asyncio.Lock()  # most Tuya plugs take few connections at a time
+        self.configured = (
+            (conf.get("wattsId"), conf.get("wattsDivisor") or 10),
+            (conf.get("voltsId"), conf.get("voltsDivisor") or 10),
+            (conf.get("ampsId"), conf.get("ampsDivisor") or 1000),
+        )
+
+    def _frame(self) -> bytes:
+        payload = json.dumps(
+            {"gwId": self.dev_id, "devId": self.dev_id, "uid": self.dev_id, "t": str(int(time.time())), "dps": {}},
+            separators=(",", ":"),
+        ).encode()
+        if self.version == "3.3":
+            encryptor = Cipher(algorithms.AES(self.key), modes.ECB()).encryptor()
+            payload = encryptor.update(_pad(payload)) + encryptor.finalize()
+        head = struct.pack(">IIII", 0x000055AA, 1, 10, len(payload) + 8)
+        crc = zlib.crc32(head + payload) & 0xFFFFFFFF
+        return head + payload + struct.pack(">II", crc, 0x0000AA55)
+
+    def _decode(self, payload: bytes):
+        if payload[:3] in (b"3.1", b"3.3"):
+            payload = payload[15:]
+        if not payload.startswith(b"{"):
+            decryptor = Cipher(algorithms.AES(self.key), modes.ECB()).decryptor()
+            try:
+                payload = _unpad(decryptor.update(payload) + decryptor.finalize())
+            except ValueError:
+                return None  # wrong key
+        try:
+            return json.loads(payload)
+        except ValueError:
+            return None
+
+    async def dps(self, host=None) -> dict:
+        """The device's data points, or PlugError. host: try this address instead of the known one."""
+        if self.version not in ("3.1", "3.3"):
+            raise PlugError(f"Tuya protocol {self.version} is not supported")
+        host = host or self.ip
+        if not host:
+            raise PlugError("Tuya plug not found on the network")
+        async with self.lock:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, 6668), 3)
+            try:
+                writer.write(self._frame())
+                await writer.drain()
+                data = b""
+                while True:
+                    chunk = await asyncio.wait_for(reader.read(4096), 3)
+                    if not chunk:
+                        raise PlugError("Tuya plug closed the connection")
+                    data += chunk
+                    while len(data) >= 24:
+                        start = data.find(b"\x00\x00\x55\xaa")
+                        if start < 0:
+                            data = b""
+                            break
+                        _, _, length = struct.unpack(">III", data[start + 4 : start + 16])
+                        end = start + 16 + length
+                        if end > len(data):
+                            break
+                        body = data[start + 20 : end - 8]  # after the return code, before CRC and suffix
+                        data = data[end:]
+                        if not body:
+                            continue  # an empty acknowledgement
+                        decoded = self._decode(body)
+                        if isinstance(decoded, dict) and isinstance(decoded.get("dps"), dict):
+                            return decoded["dps"]
+                        if decoded is None:
+                            raise PlugError("Tuya plug did not accept the key")
+            finally:
+                writer.close()
+
+    def readings(self, dps: dict) -> dict:
+        if any(dp in dps for dp in ("18", "19", "20")):
+            # Standard Tuya power DPs: current mA, power W x10, voltage V x10.
+            return {
+                "watts": _number(dps.get("19"), 10),
+                "volts": _number(dps.get("20"), 10),
+                "amps": _number(dps.get("18"), 1000),
+                "kwh": None,
+            }
+        (w, wd), (v, vd), (a, ad) = self.configured
+        return {
+            "watts": _number(dps.get(str(w)), wd) if w else None,
+            "volts": _number(dps.get(str(v)), vd) if v else None,
+            "amps": _number(dps.get(str(a)), ad) if a else None,
+            "kwh": None,
+        }
+
+    async def read(self, _session) -> dict:
+        return self.readings(await self.dps())
+
+
+def _wiz_request(host: str, method: str) -> dict:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        sock.sendto(json.dumps({"method": method, "params": {}}).encode(), (host, 38899))
+        data, _ = sock.recvfrom(4096)
+    return json.loads(data).get("result") or {}
+
+
+class WizSocket:
+    """A WiZ smart socket: power over its local UDP API (watts only)."""
+
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+    async def call(self, method: str) -> dict:
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, _wiz_request, self.host, method)
+        except OSError as exc:
+            raise PlugError(f"WiZ socket did not answer: {exc}") from exc
+
+    async def read(self, _session) -> dict:
+        result = await self.call("getPower")
+        return {**NO_READINGS, "watts": _number(result.get("power"), 1000)}
+
+
+class HapPlug:
+    """A Homebridge accessory with Eve power characteristics, on a bridge on this Mac."""
+
+    def __init__(self, hap, port: int, aid: int) -> None:
+        self.hap, self.port, self.aid = hap, port, aid
+
+    async def read(self, session) -> dict:
+        try:
+            data = await self.hap.accessories(session, "127.0.0.1", self.port)
+        except web.HTTPException as exc:
+            raise PlugError(exc.text) from exc
+        return power_of(data, self.aid)
+
+
+def local_subnet() -> str:
+    """This Mac's /24, from the address it would use to reach the LAN."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("10.255.255.255", 1))  # no packet is sent
+        address = sock.getsockname()[0]
+    return str(ipaddress.ip_network(f"{address}/24", strict=False))
+
+
+async def open_hosts(hosts, port: int) -> list:
+    """The hosts that accept a TCP connection on port, tried a few dozen at a time."""
+    gate = asyncio.Semaphore(48)  # launchd's default limit is 256 open files
+
+    async def probe(host):
+        async with gate:
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 0.8)
+                writer.close()
+                return host
+            except (OSError, asyncio.TimeoutError):
+                return None
+
+    return [h for h in await asyncio.gather(*(probe(h) for h in hosts)) if h]
+
+
+class PowerDevices:
+    """The plugs the helper can read, found from Homebridge's config and the network."""
+
+    def __init__(self, args, hap: HapReader) -> None:
+        self.args = args
+        self.hap = hap
+        self.devices = {}  # id -> {"name", "kind", "model", "plug"}
+        self.cache = {}  # id -> (time read, readings)
+        self.scanned_at = None
+        self.scan_lock = asyncio.Lock()
+
+    def _config(self) -> dict:
+        try:
+            return json.loads(Path(self.args.homebridge_config).expanduser().read_text())
+        except (OSError, ValueError) as exc:
+            LOG.warning("Cannot read %s for plugs: %s", self.args.homebridge_config, exc)
+            return {}
+
+    @staticmethod
+    def _platforms(config: dict, *names):
+        return [p for p in config.get("platforms", []) if p.get("platform") in names]
+
+    def _tapo_login(self, config: dict):
+        user, password = os.environ.get("TAPO_USERNAME"), os.environ.get("TAPO_PASSWORD")
+        if user and password:
+            return user, password
+        for platform in self._platforms(config, "TapoP100", "HomebridgeTPLinkTapo"):
+            user = platform.get("username") or platform.get("email")
+            if user and platform.get("password"):
+                return user, platform["password"]
+        return None
+
+    async def scan(self, session) -> None:
+        async with self.scan_lock:
+            config = self._config()
+            found = {}
+            subnet = self.args.power_subnet or local_subnet()
+            hosts = [str(ip) for ip in ipaddress.ip_network(subnet, strict=False).hosts()]
+
+            # Tapo: any host that answers the KLAP handshake with the account login.
+            login = self._tapo_login(config)
+            if login:
+                auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
+                known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
+
+                async def try_tapo(host):
+                    plug = known.get(host) or TapoPlug(host, auth)
+                    try:
+                        info = await plug.call(session, "get_device_info")
+                        await plug.call(session, "get_energy_usage")  # only plugs that measure power
+                    except Exception:
+                        return None
+                    try:
+                        name = base64.b64decode(info.get("nickname", "")).decode()
+                    except ValueError:
+                        name = info.get("nickname") or ""
+                    mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", host)).lower())
+                    return f"tapo:{mac}", {"name": name or f"Tapo {info.get('model')}", "kind": "Tapo", "model": info.get("model"), "plug": plug}
+
+                for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
+                    if result:
+                        found[result[0]] = result[1]
+            else:
+                LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
+
+            # Tuya: TuyaLan devices with power DPs; an address that is not configured is found by
+            # asking each host with the Tuya port open, since only the right key gets an answer.
+            tuya = []
+            for platform in self._platforms(config, "TuyaLan"):
+                for conf in platform.get("devices", []):
+                    if conf.get("id") and conf.get("key") and (conf.get("wattsId") or conf.get("voltsId") or conf.get("ampsId")):
+                        old = self.devices.get(f"tuya:{conf['id']}")
+                        plug = TuyaPlug(conf)
+                        plug.ip = plug.ip or (old["plug"].ip if old else None)
+                        tuya.append(plug)
+            if tuya:
+                missing = [p for p in tuya if not p.ip]
+                if missing:
+                    for host in await open_hosts(hosts, 6668):
+                        for plug in [p for p in missing if not p.ip]:
+                            try:
+                                await plug.dps(host)
+                                plug.ip = host
+                            except Exception:
+                                pass
+                for plug in tuya:
+                    found[f"tuya:{plug.dev_id}"] = {"name": plug.name, "kind": "Tuya", "model": plug.version, "plug": plug}
+
+            # WiZ: the configured hosts that are sockets.
+            for platform in self._platforms(config, "WizSmarthome"):
+                for conf in platform.get("devices", []):
+                    host = conf.get("host")
+                    if not host:
+                        continue
+                    wiz = WizSocket(host)
+                    try:
+                        system = await wiz.call("getSystemConfig")
+                    except PlugError:
+                        continue
+                    if "SOCKET" in str(system.get("moduleName", "")).upper():
+                        mac = str(system.get("mac", host)).lower()
+                        found[f"wiz:{mac}"] = {"name": conf.get("name") or f"WiZ socket {mac[-4:]}", "kind": "WiZ", "model": system.get("moduleName"), "plug": wiz}
+
+            # Homebridge accessories with Eve power characteristics, on the bridges in config.json.
+            ports = {config.get("bridge", {}).get("port")}
+            for section in ("platforms", "accessories"):
+                for entry in config.get(section, []):
+                    ports.add((entry.get("_bridge") or {}).get("port"))
+            for port in sorted(p for p in ports if isinstance(p, int)):
+                try:
+                    data = await self.hap.accessories(session, "127.0.0.1", port)
+                except Exception:
+                    continue
+                for accessory in data.get("accessories", []):
+                    readings = power_of(data, accessory.get("aid"))
+                    if all(value is None for value in readings.values()):
+                        continue
+                    name = next(
+                        (
+                            c.get("value")
+                            for s in accessory.get("services", [])
+                            for c in s.get("characteristics", [])
+                            if str(c.get("type", "")).upper() in ("23", "00000023-0000-1000-8000-0026BB765291")
+                        ),
+                        f"Accessory {accessory.get('aid')}",
+                    )
+                    found[f"hap:{port}:{accessory.get('aid')}"] = {"name": name, "kind": "Homebridge", "model": None, "plug": HapPlug(self.hap, port, accessory.get("aid"))}
+
+            self.devices = found
+            self.scanned_at = time.time()
+            LOG.info("Plugs found: %s", ", ".join(f"{d['name']} ({d['kind']})" for d in found.values()) or "none")
+
+    async def scan_loop(self, session) -> None:
+        while True:
+            try:
+                await self.scan(session)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.warning("Plug scan failed: %s", exc)
+            await asyncio.sleep(POWER_RESCAN_SECONDS)
+
+    def listing(self) -> dict:
+        return {
+            "devices": [
+                {"id": key, "name": d["name"], "kind": d["kind"], "model": d["model"]}
+                for key, d in sorted(self.devices.items(), key=lambda item: (item[1]["kind"], item[1]["name"].lower()))
+            ],
+            "scannedAt": self.scanned_at,
+        }
+
+    async def read(self, session, device_id: str) -> dict:
+        device = self.devices.get(device_id)
+        if device is None:
+            raise PlugError("Plug not found by the helper" if self.scanned_at else "Helper still looking for plugs")
+        cached = self.cache.get(device_id)
+        if cached and time.monotonic() - cached[0] < POWER_CACHE_SECONDS:
+            return cached[1]
+        readings = {"name": device["name"], **await device["plug"].read(session)}
+        self.cache[device_id] = (time.monotonic(), readings)
+        return readings
+
+
 def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     session_holder = {}
     countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
@@ -435,8 +902,30 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         return web.Response(status=204)
 
     hap = HapReader(args)
+    plugs = PowerDevices(args, hap)
+
+    async def power_devices(request):
+        if request.query.get("rescan"):
+            try:
+                await asyncio.shield(plugs.scan(session_holder["plugs"]))
+            except Exception as exc:
+                LOG.warning("Plug scan failed: %s", exc)
+        elif plugs.scanned_at is None:
+            async with plugs.scan_lock:  # the first scan is running: wait for it
+                pass
+        return web.json_response(plugs.listing())
 
     async def power(request):
+        device_id = request.query.get("device")
+        if device_id:
+            try:
+                return web.json_response(await plugs.read(session_holder["plugs"], device_id))
+            except PlugError as exc:
+                return web.Response(status=502, text=str(exc))
+            except Exception as exc:
+                LOG.warning("Plug %s read failed: %s", device_id, exc)
+                return web.Response(status=502, text="Plug unreachable")
+
         host, _, port = request.query.get("bridge", "").rpartition(":")
         try:
             aid = int(request.query.get("aid", ""))
@@ -460,10 +949,15 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         session_holder["connector"] = asyncio.create_task(
             connect_loop(state, args.id, credentials)
         )
+        # Plugs get their own session: Tapo's session cookie is sent by hand, not from a jar.
+        session_holder["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
+        session_holder["scanner"] = asyncio.create_task(plugs.scan_loop(session_holder["plugs"]))
 
     async def on_cleanup(_app):
         session_holder["connector"].cancel()
+        session_holder["scanner"].cancel()
         await session_holder["session"].close()
+        await session_holder["plugs"].close()
         state.detach()
 
     app = web.Application(middlewares=[cors])
@@ -472,6 +966,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/appicon", appicon)
     app.router.add_post("/command/{name}", command)
     app.router.add_get("/power", power)
+    app.router.add_get("/power/devices", power_devices)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -491,7 +986,11 @@ def main() -> None:
     parser.add_argument(
         "--homebridge-config",
         default="~/.homebridge/config.json",
-        help="Homebridge config, for the bridge PIN (default: ~/.homebridge/config.json)",
+        help="Homebridge config, for the bridge PIN and the plugs (default: ~/.homebridge/config.json)",
+    )
+    parser.add_argument(
+        "--power-subnet",
+        help="Network to look for Tapo and Tuya plugs on, e.g. 192.168.1.0/24 (default: this Mac's /24)",
     )
     parser.add_argument(
         "--username",

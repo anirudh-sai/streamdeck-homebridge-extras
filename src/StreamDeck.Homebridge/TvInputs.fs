@@ -103,15 +103,35 @@ let ofAccessories(services: AccessoryDetails[]) : Map<string, Tv> =
     |> Array.map(fun tv -> tv.uniqueId, toTv services tv)
     |> Map.ofArray
 
-/// The inputs this action shows: the ones ticked in its settings, in the TV's order.
+/// All of the TV's inputs, in the action's order (inputs it does not list follow in the
+/// TV's order) and with the names the action gives them.
+let arranged (setting: Domain.ActionSetting) (tv: Tv) =
+    let names = setting.InputNames |> Option.defaultValue [||]
+
+    let renamed =
+        tv.Inputs
+        |> List.map(fun input ->
+            match names |> Array.tryFind(fun n -> n.Id = input.Identifier) with
+            | Some n when n.Name.Trim() <> "" -> { input with Name = n.Name.Trim() }
+            | _ -> input)
+
+    match setting.InputOrder with
+    | Some order ->
+        // Stable sort: inputs missing from the order keep the TV's order, after the others.
+        renamed
+        |> List.sortBy(fun input ->
+            Array.tryFindIndex ((=) input.Identifier) order
+            |> Option.defaultValue System.Int32.MaxValue)
+    | None -> renamed
+
+/// The inputs this action shows: the ones ticked in its settings, in its order.
 /// Nothing ticked (or none left) means all of them.
-let selected (included: int[] option) (tv: Tv) =
-    match included with
+let selected (setting: Domain.ActionSetting) (tv: Tv) =
+    let all = arranged setting tv
+
+    match setting.InputIds with
     | Some ids ->
-        match
-            tv.Inputs
-            |> List.filter(fun input -> Array.contains input.Identifier ids)
-        with
-        | [] -> tv.Inputs
+        match all |> List.filter(fun input -> Array.contains input.Identifier ids) with
+        | [] -> all
         | inputs -> inputs
-    | None -> tv.Inputs
+    | None -> all

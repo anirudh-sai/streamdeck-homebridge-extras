@@ -48,6 +48,18 @@ let sdDispatch msg (model: PiModel) =
     | Some agent -> agent.Post msg
     | None -> console.error("Message send before replyAgent assigned", msg)
 
+/// Energy: asks the helper for its plugs the first time the settings page has what it needs.
+let loadPowerDevicesOnce(model: PiModel) =
+    if
+        model.ActionType = Some Domain.ActionName.Energy
+        && model.PowerDevices.IsNone
+        && not model.PowerDevicesLoading
+        && Domain.helperBase model.ActionSetting <> ""
+    then
+        Cmd.ofMsg(PiMsg.LoadPowerDevices false)
+    else
+        Cmd.none
+
 let update (msg: PiMsg) (model: PiModel) =
     match msg with
     | PiMsg.PiConnected(startArgs, replyAgent) ->
@@ -79,7 +91,7 @@ let update (msg: PiMsg) (model: PiModel) =
         model', Cmd.ofMsg(PiMsg.Login false)
     | PiMsg.ActionSettingReceived settings ->
         let model' = { model with ActionSetting = settings }
-        model', Cmd.none
+        model', loadPowerDevicesOnce model'
     | PiMsg.UpdateServerInfo serverInfo ->
         let model' = {
             model with
@@ -186,7 +198,9 @@ let update (msg: PiMsg) (model: PiModel) =
 
         state, Cmd.none
     | PiMsg.ResetLoading error -> { model with IsLoading = Error error }, Cmd.none
-    | PiMsg.SelectActionType actionType -> { model with ActionType = actionType }, Cmd.none
+    | PiMsg.SelectActionType actionType ->
+        let model' = { model with ActionType = actionType }
+        model', loadPowerDevicesOnce model'
     | PiMsg.SelectAccessory uniqueId ->
         let model' = {
             model with
@@ -293,6 +307,104 @@ let update (msg: PiMsg) (model: PiModel) =
                 ActionSetting = {
                     model.ActionSetting with
                         InputIds = inputIds
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.RenameTvInput(identifier, name) ->
+        let others =
+            model.ActionSetting.InputNames
+            |> Option.defaultValue [||]
+            |> Array.filter(fun n -> n.Id <> identifier)
+
+        let names =
+            if name.Trim() = "" then
+                others
+            else
+                Array.append others [|
+                    {
+                        Domain.InputName.Id = identifier
+                        Domain.InputName.Name = name
+                    }
+                |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        InputNames = if names.Length = 0 then None else Some names
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.MoveTvInput(identifier, delta) ->
+        // The order is stored in full, from the TV's inputs as currently arranged.
+        match
+            model.ActionSetting.AccessoryId
+            |> Option.bind(fun id -> Map.tryFind id model.Accessories)
+        with
+        | None -> model, Cmd.none
+        | Some service ->
+            let tv =
+                (TvInputs.ofAccessories(model.Accessories |> Map.toArray |> Array.map snd))
+                |> Map.tryFind service.uniqueId
+
+            match tv with
+            | None -> model, Cmd.none
+            | Some tv ->
+                let order =
+                    TvInputs.arranged model.ActionSetting tv
+                    |> List.map(fun input -> input.Identifier)
+                    |> Array.ofList
+
+                match Array.tryFindIndex ((=) identifier) order with
+                | Some i when i + delta >= 0 && i + delta < order.Length ->
+                    let moved = Array.copy order
+                    moved[i] <- order[i + delta]
+                    moved[i + delta] <- identifier
+
+                    let model' = {
+                        model with
+                            ActionSetting = {
+                                model.ActionSetting with
+                                    InputOrder = Some moved
+                            }
+                    }
+
+                    model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+                    model', Cmd.none
+                | _ -> model, Cmd.none
+    | PiMsg.LoadPowerDevices rescan ->
+        let url = Domain.helperBase model.ActionSetting
+
+        if url = "" then
+            {
+                model with
+                    PowerDevices = Some(Error "Set the helper URL first")
+            },
+            Cmd.none
+        else
+            {
+                model with
+                    PowerDevicesLoading = true
+            },
+            Cmd.OfAsync.perform (fun () -> Energy.fetchPowerDevices url rescan) () PiMsg.SetPowerDevices
+    | PiMsg.SetPowerDevices result ->
+        {
+            model with
+                PowerDevices = Some result
+                PowerDevicesLoading = false
+        },
+        Cmd.none
+    | PiMsg.SelectPowerDevice device ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        PowerDevice = device |> Option.map(fun d -> d.Id)
+                        PowerDeviceName = device |> Option.map(fun d -> d.Name)
                 }
         }
 

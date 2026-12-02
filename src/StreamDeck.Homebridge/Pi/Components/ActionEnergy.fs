@@ -56,29 +56,80 @@ let private readingChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
         ]
     ]
 
+/// The plug menu, filled from the helper's list.
+let private plugPicker (model: PiModel) (dispatch: PiMsg -> unit) =
+    let devices =
+        match model.PowerDevices with
+        | Some(Ok devices) -> devices
+        | _ -> [||]
+
+    let selected = model.ActionSetting.PowerDevice |> Option.defaultValue ""
+
+    // A plug picked earlier stays listed (by its saved name) while the helper is not answering.
+    let missing =
+        if
+            selected <> ""
+            && not(devices |> Array.exists(fun d -> d.Id = selected))
+        then
+            Some(model.ActionSetting.PowerDeviceName |> Option.defaultValue selected)
+        else
+            None
+
+    Pi.select "Plug" [
+        prop.value selected
+        prop.children [
+            Html.option [ prop.value ""; prop.text "Pick a plug" ]
+            match missing with
+            | Some name -> Html.option [ prop.value selected; prop.text $"{name} (not found now)" ]
+            | None -> ()
+            for device in devices do
+                Html.option [ prop.value device.Id; prop.text $"{device.Name} ({device.Kind})" ]
+        ]
+        prop.onChange(fun (value: string) ->
+            dispatch
+            <| PiMsg.SelectPowerDevice(devices |> Array.tryFind(fun d -> d.Id = value)))
+    ]
+
 let view (model: PiModel) (dispatch: PiMsg -> unit) = [
-    // Power readings sit on the plug's accessory, so any plug or switch can be picked.
-    let plugs =
-        model.Accessories
-        |> Map.filter(fun _ service -> service.``type`` = "Outlet" || service.``type`` = "Switch")
+    yield! PiActionNowPlaying.helperFields model dispatch
 
-    yield! PiAccessorySelector.view model dispatch plugs
+    plugPicker model dispatch
 
-    match model.ActionSetting.AccessoryId with
-    | Some uniqueId when plugs.ContainsKey uniqueId ->
+    Html.div [
+        prop.className SdPi.Item
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel ]
+            Html.button [
+                prop.className SdPi.ItemValue
+                prop.disabled model.PowerDevicesLoading
+                prop.text(
+                    if model.PowerDevicesLoading then
+                        "Looking for plugs…"
+                    else
+                        "Find plugs again"
+                )
+                prop.onClick(fun _ -> dispatch <| PiMsg.LoadPowerDevices true)
+            ]
+        ]
+    ]
+
+    match model.PowerDevices with
+    | Some(Error error) -> Pi.message "caution" "orange" error
+    | Some(Ok [||]) ->
+        Pi.message "caution" "orange" "The helper found no plugs that measure power. Check its log on the Mac."
+    | _ -> ()
+
+    if model.ActionSetting.PowerDevice.IsSome then
         Pi.input "Label" [
-            prop.placeholder plugs[uniqueId].serviceName
+            prop.placeholder(model.ActionSetting.PowerDeviceName |> Option.defaultValue "")
             prop.value(model.ActionSetting.Label |> Option.defaultValue "")
             prop.onChange(fun (value: string) ->
                 let label = if value.Trim() = "" then None else Some value
                 dispatch <| PiMsg.ChangeLabel label)
         ]
 
-        yield! PiActionNowPlaying.helperFields model dispatch
-
         readingChecklist model dispatch
 
-        hint
-            "Readings come through the helper on the Homebridge Mac (tools/nowplaying-helper), because Homebridge UI does not pass power readings on. The plug has to measure power (e.g. Tapo P110, not P100). A reading the plug does not report is calculated from the other two (P = V × I) and marked ≈."
-    | _ -> ()
+    hint
+        "The helper on the Homebridge Mac (tools/nowplaying-helper) reads the plugs itself: Tapo (incl. Matter models), Tuya and WiZ sockets, and Homebridge accessories with Eve power readings. A reading a plug does not report is calculated from the other two (P = V × I) and marked ≈. Tapo kWh is today's."
 ]

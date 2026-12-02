@@ -42,7 +42,20 @@ type ActionSetting = {
     MainSwitchId: string option
     /// Energy only: the readings to show, from W, V, A and kWh, in that order. None: all.
     EnergyReadings: string[] option
+    /// Energy only: the helper's id of the plug (tapo:..., tuya:..., wiz:..., hap:...).
+    /// None: the Homebridge accessory in AccessoryId (settings from before 1.15).
+    PowerDevice: string option
+    /// Energy only: the plug's name when it was picked, shown until the helper answers.
+    PowerDeviceName: string option
+    /// TV Input only: the TV's inputs in the order to show them (and step through).
+    /// None: the TV's own order.
+    InputOrder: int[] option
+    /// TV Input only: names to show instead of the TV's.
+    InputNames: InputName[] option
 }
+
+/// TV Input: a name the user gave one of the TV's inputs.
+and InputName = { Id: int; Name: string }
 
 let emptyActionSetting = {
     AccessoryId = None
@@ -61,6 +74,10 @@ let emptyActionSetting = {
     AcKey = None
     MainSwitchId = None
     EnergyReadings = None
+    PowerDevice = None
+    PowerDeviceName = None
+    InputOrder = None
+    InputNames = None
 }
 
 module ActionName =

@@ -664,7 +664,7 @@ let private dialModel (state: PluginInnerState) (context: string) (setting: Doma
             chips = [||]
         |}
     | Some tv ->
-        let inputs = TvInputs.selected setting.InputIds tv |> Array.ofList
+        let inputs = TvInputs.selected setting tv |> Array.ofList
         let current = shownInput state tv
         let cursor = validCursor state context inputs.Length
 
@@ -733,12 +733,15 @@ let private keyModel (state: PluginInnerState) (setting: Domain.ActionSetting) :
         match setting.InputId with
         | Some id ->
             // A key for one input: lit while that input is on screen.
-            match tv.Inputs |> List.tryFind(fun input -> input.Identifier = id) with
+            match
+                TvInputs.arranged setting tv
+                |> List.tryFind(fun input -> input.Identifier = id)
+            with
             | Some input -> model title tv.IsOn input.Name (tv.IsOn && current = Some id) "" [||]
             | None -> model title tv.IsOn "" false "Input not found" [||]
         | None ->
             // A "next input" key: the current input and a dot per input.
-            let inputs = TvInputs.selected setting.InputIds tv
+            let inputs = TvInputs.selected setting tv
 
             let currentInput =
                 inputs |> List.tryFind(fun input -> Some input.Identifier = current)
@@ -883,7 +886,7 @@ let private tvActionFor (state: PluginInnerState) (context: string) =
 let private moveTvCursor (state: PluginInnerState) (context: string) (ticks: int) =
     match tvActionFor state context with
     | Some(action, tv) ->
-        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+        let inputs = TvInputs.selected action.Setting tv |> Array.ofList
         let count = inputs.Length
 
         if count = 0 then
@@ -916,7 +919,7 @@ let private moveTvCursor (state: PluginInnerState) (context: string) (ticks: int
 let private pressTvDial (state: PluginInnerState) (context: string) =
     match tvActionFor state context with
     | Some(action, tv) ->
-        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+        let inputs = TvInputs.selected action.Setting tv |> Array.ofList
 
         match validCursor state context inputs.Length with
         | Some index -> switchTo state context tv inputs[index].Identifier
@@ -933,7 +936,7 @@ let private pressTvDial (state: PluginInnerState) (context: string) =
 let private tapTvDial (state: PluginInnerState) (context: string) (tapPos: int[]) =
     match tvActionFor state context with
     | Some(action, tv) when tapPos.Length >= 2 && tapPos[1] >= 60 ->
-        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+        let inputs = TvInputs.selected action.Setting tv |> Array.ofList
 
         if inputs.Length = 0 then
             state
@@ -963,7 +966,7 @@ let private pressTvKey (state: PluginInnerState) (context: string) (settings: ob
             sendTv state context tv "Active" 1
             state
         | None ->
-            match TvInputs.selected setting.InputIds tv with
+            match TvInputs.selected setting tv with
             | [] -> state
             | inputs ->
                 let current = shownInput state tv
@@ -1850,10 +1853,13 @@ let renderEnergy(state: PluginInnerState) =
         for context, action in Map.toList state.energyActions do
             let setting = action.Setting
 
+            let label = setting.Label |> Option.filter(fun label -> label.Trim() <> "")
+
             let title =
-                match setting.Label, setting.AccessoryId with
-                | Some label, _ when label.Trim() <> "" -> label
-                | _, Some id -> state.serviceNames |> Map.tryFind id |> Option.defaultValue "Energy"
+                match label, setting.PowerDeviceName, setting.AccessoryId with
+                | Some label, _, _ -> label
+                | None, Some name, _ when setting.PowerDevice.IsSome -> name
+                | None, _, Some id -> state.serviceNames |> Map.tryFind id |> Option.defaultValue "Energy"
                 | _ -> "Energy"
 
             let message text =
@@ -1863,11 +1869,17 @@ let renderEnergy(state: PluginInnerState) =
                     message = text
                 |}
 
-            let! model =
-                match
+            // A plug the helper reads itself, else (settings from before 1.15) a Homebridge accessory.
+            let query =
+                match setting.PowerDevice with
+                | Some device -> Some("device=" + Uri.EscapeDataString device)
+                | None ->
                     setting.AccessoryId
                     |> Option.bind(fun id -> state.serviceBridges.TryFind id)
-                with
+                    |> Option.map(fun (bridge, aid) -> $"bridge={Uri.EscapeDataString bridge}&aid={aid}")
+
+            let! model =
+                match query with
                 | None ->
                     async {
                         return
@@ -1878,17 +1890,17 @@ let renderEnergy(state: PluginInnerState) =
                                     "Pick a plug"
                             )
                     }
-                | Some(bridge, aid) ->
+                | Some query ->
                     async {
                         let url = Domain.helperBase setting
-                        let key = $"{url}|{bridge}|{aid}"
+                        let key = $"{url}|{query}"
 
                         let! result =
                             match fetched.Value |> Map.tryFind key with
                             | Some result -> async { return result }
                             | None ->
                                 async {
-                                    let! result = Energy.fetchPower url bridge aid
+                                    let! result = Energy.fetchPower url query
                                     fetched.Value <- fetched.Value |> Map.add key result
                                     return result
                                 }
@@ -1915,8 +1927,19 @@ let renderEnergy(state: PluginInnerState) =
                                             computed = computed
                                         |}))
 
+                            // The helper's current name for the plug, unless the action has a label.
+                            let title =
+                                match label, power.Name with
+                                | None, Some name -> name
+                                | _ -> title
+
                             if readings.Length = 0 then
-                                return message "Not reported"
+                                return
+                                    box {|
+                                        title = title
+                                        readings = [||]
+                                        message = "Not reported"
+                                    |}
                             else
                                 return
                                     box {|

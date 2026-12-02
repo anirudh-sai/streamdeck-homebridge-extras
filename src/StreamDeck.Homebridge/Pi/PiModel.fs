@@ -22,6 +22,10 @@ type PiModel = {
     /// True when the action sits on a Stream Deck+ dial rather than a key.
     IsEncoder: bool
     ActionSetting: Domain.ActionSetting
+    /// Energy: the plugs the helper can read (None: not asked yet).
+    PowerDevices: Result<Energy.PowerDevice[], string> option
+    /// Energy: the helper is looking for plugs.
+    PowerDevicesLoading: bool
 }
 
 [<RequireQualifiedAccess>]
@@ -49,7 +53,12 @@ type PiMsg =
     | SelectMainSwitch of uniqueId: string option
     | ChangeNowPlayingKey of command: string option * display: string option * skipSeconds: int option
     | ToggleTvInput of identifier: int
+    | RenameTvInput of identifier: int * name: string
+    | MoveTvInput of identifier: int * delta: int
     | ToggleEnergyReading of reading: string
+    | LoadPowerDevices of rescan: bool
+    | SetPowerDevices of Result<Energy.PowerDevice[], string>
+    | SelectPowerDevice of Energy.PowerDevice option
     | SelectKeyInput of inputId: int option
     | EmitEvent of payload: int option
 
@@ -74,6 +83,8 @@ let init isDevMode =
             ActionType = None
             IsEncoder = false
             ActionSetting = Domain.emptyActionSetting
+            PowerDevices = None
+            PowerDevicesLoading = false
         }
 
         state, Cmd.none

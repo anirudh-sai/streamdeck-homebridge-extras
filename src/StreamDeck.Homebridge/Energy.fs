@@ -19,6 +19,8 @@ let readingName(key: string) =
     | other -> other
 
 type Power = {
+    /// The plug's name, when the helper reads the plug itself.
+    Name: string option
     Watts: float option
     Volts: float option
     Amps: float option
@@ -32,7 +34,7 @@ type Fetched =
     | HelperOffline of string
 
 [<Import("fetchPower", "./EnergyCanvas.js")>]
-let private fetchPowerJs(helperUrl: string, bridge: string, aid: int) : JS.Promise<obj> = jsNative
+let private fetchPowerJs(helperUrl: string, query: string) : JS.Promise<obj> = jsNative
 
 let private field (o: obj) (name: string) : float option =
     let v: obj = o?(name)
@@ -41,15 +43,22 @@ let private field (o: obj) (name: string) : float option =
     | :? float as f when not(System.Double.IsNaN f) -> Some f
     | _ -> None
 
-let fetchPower (helperUrl: string) (bridge: string) (aid: int) =
+/// query: device=<helper plug id>, or bridge=<ip:port>&aid=<n> for a Homebridge accessory.
+let fetchPower (helperUrl: string) (query: string) =
     async {
-        let! result = fetchPowerJs(helperUrl, bridge, aid) |> Async.AwaitPromise
+        let! result = fetchPowerJs(helperUrl, query) |> Async.AwaitPromise
         let error: obj = result?error
 
         match error with
         | :? string as e when e <> "" -> return HelperOffline e
         | _ ->
+            let name: obj = result?name
+
             let power = {
+                Name =
+                    match name with
+                    | :? string as n when n <> "" -> Some n
+                    | _ -> None
                 Watts = field result "watts"
                 Volts = field result "volts"
                 Amps = field result "amps"
@@ -112,6 +121,37 @@ let format (key: string) (value: float) =
             (if abs value < 100.0 then 2
              elif abs value < 1000.0 then 1
              else 0)
+
+/// One plug the helper can read.
+type PowerDevice = {
+    Id: string
+    Name: string
+    Kind: string
+}
+
+[<Import("fetchPowerDevices", "./EnergyCanvas.js")>]
+let private fetchPowerDevicesJs(helperUrl: string, rescan: bool) : JS.Promise<obj> = jsNative
+
+/// The plugs the helper can read, or why the list is not available.
+let fetchPowerDevices (helperUrl: string) (rescan: bool) : Async<Result<PowerDevice[], string>> =
+    async {
+        let! result = fetchPowerDevicesJs(helperUrl, rescan) |> Async.AwaitPromise
+        let error: obj = result?error
+
+        match error with
+        | :? string as e when e <> "" -> return Error e
+        | _ ->
+            let devices: obj[] = result?devices
+
+            return
+                devices
+                |> Array.map(fun d -> {
+                    Id = d?id
+                    Name = d?name
+                    Kind = d?kind
+                })
+                |> Ok
+    }
 
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./EnergyCanvas.js")>]

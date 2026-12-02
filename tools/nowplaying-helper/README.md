@@ -131,33 +131,36 @@ who can watch the traffic can read it. Keep port 8765 off the internet either wa
 ## Energy Meter (`/power`)
 
 The Stream Deck **Energy Meter** action uses the same helper, on the same URL
-and port as Now Playing (`http://<mac name or IP>:8765`). Homebridge UI's API
-leaves out the Eve power characteristics (watts, volts, amps, kWh), so the
-helper reads them from the Homebridge bridge itself:
+and port as Now Playing (`http://<mac name or IP>:8765`). The helper reads the
+plugs itself, not through Homebridge (Homebridge UI's API drops power readings,
+and some plugins never refresh them). It uses what Homebridge's `config.json`
+already holds, so there is nothing new to set up:
 
-```
-GET /power?bridge=<ip:port>&aid=<accessory id>
-→ {"watts": ..., "volts": ..., "amps": ..., "kwh": ...}   (null where not reported)
-```
+| Plugs | How | Readings |
+|---|---|---|
+| Tapo P110, P115, P116M and other Matter Tapo plugs | Local Tapo protocol (KLAP), with the Tapo login of the Tapo platform in `config.json` (or `TAPO_USERNAME` / `TAPO_PASSWORD`). Found by trying each address on the Mac's /24 | W, V, A, kWh today |
+| Tuya (protocol 3.1 / 3.3) | TuyaLan devices with `voltsId`, `ampsId` or `wattsId` set, with their `id` and `key`. Asked for fresh values on every read. DPs 18 (mA), 19 (W ×10) and 20 (V ×10) are used when the plug sends them, otherwise the configured ones | W, V, A |
+| WiZ sockets | The WiZ platform's hosts, local UDP | W |
+| Homebridge accessories with Eve power readings | The bridges on this Mac (main and child bridges in `config.json`) | what the plugin publishes |
 
-The plugin works out the bridge and accessory id from the plug you pick, so
-you never type them in. To test by hand, use any bridge port and accessory id
-from Homebridge (a child bridge's port is on its page in Homebridge UI). A device
-that does not measure power returns all nulls, which still shows the endpoint works:
+The helper looks for plugs at start and every 10 minutes, and logs what it
+found (`Plugs found: …`). In Stream Deck, pick the plug from the action's
+**Plug** menu; **Find plugs again** makes the helper look again at once.
 
 ```sh
-curl "http://localhost:8765/power?bridge=<homebridge IP>:<bridge port>&aid=<accessory id>"
+curl -u streamdeck:'your password' http://localhost:8765/power/devices
+curl -u streamdeck:'your password' "http://localhost:8765/power?device=<id from the list>"
 ```
 
-- **Bridge PIN:** read from `~/.homebridge/config.json`. If your Homebridge
-  storage is elsewhere, add `--homebridge-config /path/to/config.json`, or give
-  the PIN with `--hap-pin 123-45-678`.
-- **Insecure mode:** Homebridge must run with `-I`. Homebridge UI turns it on
-  for accessory control, so it normally already is. Without it the action
-  shows "Bridge refused the PIN".
-- Only bridges on private network addresses are read.
-- The plug must measure power (e.g. Tapo P110, not P100). Otherwise the
-  action shows "No power readings".
+- **Other network:** if the plugs are not on the Mac's /24, add
+  `--power-subnet 192.168.x.0/24`.
+- **Tapo:** newer firmware needs **Third-Party Compatibility** on in the Tapo
+  app (Me → Third-Party Services). A plug on another Tapo account is skipped.
+- **Tuya protocol 3.4 / 3.5** plugs are not supported yet ("did not accept the key").
+- **Homebridge accessories:** the bridge PIN comes from `config.json` (or
+  `--hap-pin`), and Homebridge must run in insecure mode (`-I`, on when
+  Homebridge UI controls accessories). Energy actions set up before 1.15 keep
+  reading this way: `GET /power?bridge=<ip:port>&aid=<accessory id>`.
 
 ## Notes
 

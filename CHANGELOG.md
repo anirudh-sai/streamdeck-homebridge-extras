@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.15.0.0] - 2026-12-02
+
+- Energy Meter reads plugs directly through the helper, not through Homebridge: Tapo plugs (P110, P115, P116M and other Matter models; watts, volts, amps and today's kWh) with the Tapo login already in Homebridge's config, Tuya plugs with TuyaLan's ids and keys (standard power DPs 18/19/20 when the plug sends them), WiZ sockets (watts), and Homebridge accessories with Eve power readings. The action's **Plug** menu lists what the helper found; **Find plugs again** makes it look again. Energy actions set up before keep working. Needs the updated helper
+- TV Input: rename inputs (blank keeps the TV's name) and set their order with ↑ ↓, for the dial strip, the next-input key and the key menu
+
 ## [1.14.3.0] - 2026-12-02
 
 - Helper login: the helper can require a username and password (Basic auth), set with `NOWPLAYING_HELPER_USERNAME` / `NOWPLAYING_HELPER_PASSWORD` or `--username` / `--password`. Now Playing and Energy Meter actions have **Helper user** and **Helper password** fields under Helper URL, sent with every request. A wrong login shows "Helper login wrong". Without a login on the helper, nothing changes. Restart the helper after updating

@@ -9,20 +9,44 @@ const ACCENT = "#ffd54f";
 const COMPUTED = "#b0bec5";
 
 /**
- * Readings of one accessory (bridge "ip:port", accessory id) from the helper's /power.
- * Resolves to { watts, volts, amps, kwh } (missing ones null), or { error }.
+ * Readings of one plug from the helper's /power. query: "device=<id>" (a plug the helper
+ * reads itself) or "bridge=<ip:port>&aid=<n>" (a Homebridge accessory).
+ * Resolves to { name, watts, volts, amps, kwh } (missing ones null), or { error }.
  */
-export async function fetchPower(helperUrl, bridge, aid) {
+export async function fetchPower(helperUrl, query) {
     if (!helperUrl) return { error: "Set the helper URL" };
     const base = helperUrl.replace(/\/+$/, "");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     try {
-        const url = `${base}/power?bridge=${encodeURIComponent(bridge)}&aid=${aid}`;
+        const url = `${base}/power?${query}`;
         const response = await helperFetch(url, { signal: controller.signal, cache: "no-store" });
         if (response.status === 401) return { error: "Helper login wrong" };
         if (response.status === 404) return { error: "Helper too old: update it" };
         if (!response.ok) return { error: (await response.text()) || `Helper error ${response.status}` };
+        return await response.json();
+    } catch (e) {
+        return { error: "Helper offline" };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * The plugs the helper can read, for the settings page: { devices: [{ id, name, kind, model }] }
+ * or { error }. rescan: make the helper look for plugs again first (takes up to a minute).
+ */
+export async function fetchPowerDevices(helperUrl, rescan) {
+    if (!helperUrl) return { error: "Set the helper URL first" };
+    const base = helperUrl.replace(/\/+$/, "");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120000);
+    try {
+        const url = `${base}/power/devices${rescan ? "?rescan=1" : ""}`;
+        const response = await helperFetch(url, { signal: controller.signal, cache: "no-store" });
+        if (response.status === 401) return { error: "Helper login wrong" };
+        if (response.status === 404) return { error: "Helper too old: update it" };
+        if (!response.ok) return { error: `Helper error ${response.status}` };
         return await response.json();
     } catch (e) {
         return { error: "Helper offline" };

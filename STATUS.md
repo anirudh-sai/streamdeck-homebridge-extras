@@ -5,7 +5,7 @@ pushed to this branch but **not tested on the device and not released**. It gets
 released (GitHub release, README features, release notes) once testing confirms it
 works.
 
-Latest build: **1.14.3.0**. Build it with `dotnet fsi build.fsx -- -p build` or take
+Latest build: **1.15.0.0**. Build it with `dotnet fsi build.fsx -- -p build` or take
 the packed `.streamDeckPlugin` from the build PC.
 
 ## What is waiting for testing
@@ -21,6 +21,7 @@ the packed `.streamDeckPlugin` from the build PC.
 | 1.14.1.0 | Purifier air page looks like the Air Quality strip; the info page stays where you put it | No |
 | 1.14.2.0 | Purifier fan and Auto applied one command at a time, with a check 1.2 s after each (the Dyson drops commands under a second apart) | No |
 | 1.14.3.0 | Helper login (Basic auth) in the helper and the plugin | Yes |
+| 1.15.0.0 | Energy Meter reads Tapo (incl. Matter P116M), Tuya and WiZ plugs directly through the helper, picked from a **Plug** menu; TV Input rename and reorder | Yes (new helper) |
 
 ## Tasks on the Mac
 
@@ -52,13 +53,13 @@ the packed `.streamDeckPlugin` from the build PC.
 5. **Check it**
    - `curl -u streamdeck:'your password' http://localhost:8765/nowplaying` answers as before
    - `curl http://localhost:8765/nowplaying` (no login) returns `Helper login wrong`
-   - `curl -u streamdeck:'your password' "http://localhost:8765/power?bridge=<homebridge IP>:<bridge port>&aid=<accessory id>"`
-     returns `{"watts": null, ...}` for a device that does not measure power. That
-     still shows `/power` works. A child bridge's port is on its page in Homebridge UI.
+   - `curl -u streamdeck:'your password' http://localhost:8765/power/devices` lists
+     the plugs, and the log shows `Plugs found: …` (Tapo needs Third-Party
+     Compatibility on in the Tapo app)
 
 ## Tasks on the Stream Deck PC
 
-1. Install the 1.14.3.0 `.streamDeckPlugin`.
+1. Install the 1.15.0.0 `.streamDeckPlugin`.
 2. On every **Now Playing** and **Energy Meter** action, fill in **Helper user**
    and **Helper password** under Helper URL. URL and port are the same for both:
    `http://<mac name or IP>:8765`.
@@ -71,8 +72,11 @@ the packed `.streamDeckPlugin` from the build PC.
      Check Night mode (press-and-turn), info pages (tap) and monitoring (double tap).
    - **Air Quality:** 3-digit PM values fit.
    - **Now Playing:** still works with the login, and the skip arrows point the right way.
-   - **Energy Meter:** shows "No power readings" until a power-measuring plug
-     exists. "Helper login wrong" or "Helper offline" means a setup problem.
+   - **Energy Meter:** pick each plug from **Plug** (AC Main, PC main, wall unit
+     main, Fridge, Water Purifier, Radiator, Power Strip, WiZ socket). Check the
+     watts against the Tapo / Smart Life apps.
+   - **TV Input:** rename an input, move one with ↑ ↓, and check the strip and
+     the next-input key follow.
 
 ## Open points
 
@@ -81,8 +85,12 @@ the packed `.streamDeckPlugin` from the build PC.
 - **Dyson filters:** the Homebridge plugin publishes one filter life, so a carbon
   and electrostatic split is not shown. To get both, the helper would read the
   purifier directly. Not started.
-- **Energy Meter:** no plug in the house measures power yet (the AC Main plugs are
-  P100). A plug like the Tapo P110 is needed for real readings.
+- **Homebridge Tuya power DPs:** Fridge, Water Purifier and Bedroom Plug are set
+  to DPs 7/8/9 in TuyaLan, but the plugs report power on 18/19/20, so Homebridge
+  and HomeKit show 0. The helper ignores this; fixing the TuyaLan config is only
+  needed for Eve/Home. AC Main is set as 	ype: Plug (P100) in homebridge-tapo;
+  PowerPlug would publish its power in Homebridge too.
+- **Hairdryer, Bedroom Plug:** did not answer during the check (offline?).
 - **Purifier verification:** not yet known whether Homebridge UI's per-accessory
   read returns the Dyson's latest state or a cached one. If cached, the plugin may
   resend a command that already worked. That is harmless.
