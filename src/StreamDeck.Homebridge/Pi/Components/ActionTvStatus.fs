@@ -104,5 +104,5 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     yield! inputNames model dispatch
 
     hint
-        "Shows the TV's power, current input (renamed above; blank: the TV's name), SDR / HDR / DOLBY VISION, GAME when Game Optimizer is on (ALLM switches to it), and HGIG or DTM for tone mapping. The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. The signal format (resolution, refresh, chroma) and ALLM itself cannot be read over the network. Press or tap to refresh."
+        "Status pane: power, current input (renamed above; blank: the TV's name), picture mode, brightness (OLED Pixel Brightness), SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to), HGIG or DTM. Dial: tap for the Inputs pane; press and turn to pick an input, release to switch (in a Dial Stack, it switches 1.5 s after the dial stops). The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. Frame rate, QMS, VRR, ALLM and the signal format cannot be read over the TV's network API."
 ]

@@ -38,6 +38,27 @@ export async function fetchTvStatus(helperUrl) {
     }
 }
 
+/**
+ * Asks the helper to switch the TV to an input. Resolves to "" or an error text; never rejects.
+ */
+export async function switchTvInput(helperUrl, tvId, inputId) {
+    if (!helperUrl) return "Set the helper URL";
+    const base = helperUrl.replace(/\/+$/, "");
+    const query = `tv=${encodeURIComponent(tvId || "")}&input=${encodeURIComponent(inputId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+        const response = await helperFetch(`${base}/tv/input?${query}`, { method: "POST", signal: controller.signal });
+        if (response.ok) return "";
+        if (response.status === 404) return "Helper too old: update it";
+        return (await response.text()) || `Helper error ${response.status}`;
+    } catch (e) {
+        return "Helper offline";
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Changes whenever the drawing would change. */
 export function signature(model) {
     return JSON.stringify(model);
@@ -141,7 +162,8 @@ function powerTag(ctx, text, x, y, size) {
 }
 
 /**
- * model: { title, on, message, power, input, isApp, chips: [{ text, kind }] }
+ * model (status pane): { title, on, message, power, input, isApp, mode, brightness, chips: [{ text, kind }] }
+ * model (inputs pane): { title, on, page: "inputs", message, browsing, headline, focus, items: [{ name, active, cursor }] }
  * power: "OFF", "SCREEN OFF" or "". message: shown instead of the input when set.
  */
 export function renderDial(model) {
@@ -161,8 +183,71 @@ export function renderDial(model) {
         return canvas.toDataURL("image/png");
     }
 
-    fittedText(ctx, model.input || "—", 8, 52, "bold", 24, 13, 184, "#ffffff");
-    drawChips(ctx, model.chips, 8, 68, 186, 11, 3);
+    if (model.page === "inputs") return inputsDial(canvas, ctx, model);
+
+    fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184, "#ffffff");
+    modeLine(ctx, model, 8, 60, 186, 11);
+    drawChips(ctx, model.chips, 8, 67, 186, 11, 3);
+    return canvas.toDataURL("image/png");
+}
+
+/** "Filmmaker" on the left, "☀ 80%" on the right. */
+function modeLine(ctx, model, x, y, width, size) {
+    let right = 0;
+    if (model.brightness) {
+        ctx.textAlign = "right";
+        legibleText(ctx, `☀ ${model.brightness}`, x + width, y, `600 ${size}px ${FONT}`, "#d0d0d0");
+        ctx.textAlign = "left";
+        ctx.font = `600 ${size}px ${FONT}`;
+        right = ctx.measureText(`☀ ${model.brightness}`).width + 8;
+    }
+    if (model.mode) fittedText(ctx, model.mode, x, y, "500", size, 9, width - right, GREY);
+}
+
+/** Inputs pane: the picked (or current) input large, then a row of input chips. */
+function inputsDial(canvas, ctx, model) {
+    if (model.browsing) {
+        ctx.textAlign = "right";
+        legibleText(ctx, "Release to switch", 194, 19, `600 11px ${FONT}`, "#2f7bf5");
+        ctx.textAlign = "left";
+    }
+    if (model.message) {
+        fittedText(ctx, model.message, 8, 58, "bold", 16, 10, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    fittedText(ctx, model.headline || "—", 8, 46, "bold", 22, 13, 184, model.browsing ? "#2f7bf5" : "#ffffff");
+
+    // Up to 4 chips, keeping the focused input in view.
+    const max = 4;
+    const items = model.items;
+    const start = items.length <= max ? 0 : Math.max(0, Math.min(items.length - max, model.focus - Math.floor(max / 2)));
+    const shown = items.slice(start, start + max);
+    const gap = 4;
+    // Room at the ends for the arrows when there are more inputs than fit.
+    const left = items.length > max ? 12 : 8;
+    const width = items.length > max ? 176 : 184;
+    const w = (width - gap * (shown.length - 1)) / Math.max(1, shown.length);
+    shown.forEach((item, i) => {
+        const x = left + i * (w + gap);
+        const y = 60;
+        const h = 26;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y, w, h, 6);
+        else ctx.rect(x, y, w, h);
+        ctx.fillStyle = item.cursor ? "#2f7bf5" : "rgba(255,255,255,0.10)";
+        ctx.fill();
+        if (item.active) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = "#4caf50";
+            ctx.stroke();
+        }
+        ctx.textAlign = "center";
+        fittedText(ctx, item.name, x + w / 2, y + 17, "600", 11, 8, w - 6, "#ffffff");
+        ctx.textAlign = "left";
+    });
+    // More inputs than fit: small arrows at the ends.
+    if (start > 0) legibleText(ctx, "‹", 2, 78, `bold 13px ${FONT}`, GREY);
+    if (start + max < items.length) legibleText(ctx, "›", 192, 78, `bold 13px ${FONT}`, GREY);
     return canvas.toDataURL("image/png");
 }
 
@@ -183,13 +268,10 @@ export function renderKey(model) {
     }
 
     ctx.textAlign = "center";
-    fittedText(ctx, model.input || "—", 72, 66, "bold", 26, 12, 132, "#ffffff");
+    fittedText(ctx, model.input || "—", 72, 60, "bold", 24, 12, 132, "#ffffff");
     ctx.textAlign = "left";
-    if (model.power) {
-        ctx.textAlign = "center";
-        legibleText(ctx, model.power, 72, 84, `bold 11px ${FONT}`, GREY);
-        ctx.textAlign = "left";
-    }
-    drawChips(ctx, model.chips, 8, 94, 128, 12, 4);
+    // SCREEN OFF takes the picture mode's place on a key.
+    modeLine(ctx, model.power ? { ...model, mode: model.power } : model, 8, 80, 128, 12);
+    drawChips(ctx, model.chips, 8, 90, 128, 12, 4);
     return canvas.toDataURL("image/png");
 }

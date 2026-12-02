@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.18.0.0] - 2026-12-03
+
+- **TV Status**: the picture mode (Filmmaker, Game Optimizer, Cinema Home, ...) and brightness (OLED Pixel Brightness) on the status pane. A second pane, like the Air Purifier's: tap to flip between Status and Inputs. On Inputs, press and turn to pick an input and release to switch (through the helper)
+- **TV Input** and **TV Status** in a Dial Stack: Stream Deck does not send the release after a pressed turn there, so the input now switches 1.5 s after the dial stops turning. Dials that do send the release keep switching on release
+- **Now Playing** dial: the TV volume (or Muted) on the strip, updated at once while turning. Volume step setting (1-5 presses per detent). Optional press and turn to skip tracks (right: next, left: previous); with it on, play/pause happens on release when the dial was not turned
+- Helper: `/tv` adds picture mode brightness, volume and mute; `POST /tv/input` switches the TV's input (`tv/switchInput`, its only command to the TV); `/nowplaying` adds the TV's volume and mute when an LG TV is on (the Apple TV's volume buttons change the TV's volume over HDMI-CEC)
+- Checked again against bscpylgtv's list for the 2023 models: frame rate, QMS, VRR and ALLM settings are not in the network API, so they cannot be shown
+
 ## [1.17.0.0] - 2026-12-02
 
 - **TV Status** (dial strip or key) for LG webOS TVs: power (OFF, SCREEN OFF), the current input or app (inputs can be renamed), and chips for SDR / HDR / DOLBY VISION, GAME when Game Optimizer is on (ALLM switches to it), and HGIG or DTM for tone mapping. Press or tap to refresh

@@ -13,6 +13,10 @@ Built, pushed, waiting for testing (not released):
 - **1.17.0.0** TV Status action (LG webOS) and the helper's `/tv`. Needs the helper update
   below, then accepting the "Stream Deck helper" prompt on the TV once. Signal format and
   ALLM are not readable over the TV's network API (checked on the C3).
+- **1.18.0.0** TV Status: picture mode, brightness, an Inputs pane (press and turn, release to
+  switch). Dial Stack release fallback (TV Input too). Now Playing: TV volume on the strip,
+  volume step setting, optional press and turn to skip tracks. Needs the helper update.
+  Frame rate, QMS and VRR are not in the network API either (checked against bscpylgtv).
 ## Updating the Mac (helper)
 
 ```sh

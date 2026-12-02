@@ -17,10 +17,10 @@ Added in this fork:
 - **Sensor Readout**: any readable characteristic (temperature, humidity, battery, ...) on a key or dial strip.
 - **Air Quality**: rating, PM2.5 and PM10 of an air quality sensor on one dial strip. The rating is the sensor's own, unless PM2.5 or PM10 is worse. Long values shrink, then scroll once.
 - **Now Playing**: what an Apple TV is playing, with artwork, app icon and progress, through the helper (see below).
-  - Dial: press for play/pause, turn for volume.
+  - Dial: turn for volume (step configurable), press for play/pause, or press and turn to skip tracks (optional). The strip shows the TV volume.
   - Keys: play/pause, skip back/forward (seconds configurable), previous, next. A key shows the whole cover, one quarter of a cover across a 2 × 2 block of keys, or a button icon.
 - **TV Input**: switch a TV between its inputs (HDMI ports, apps), e.g. with homebridge-webos-tv.
-  - Dial: press and turn to pick, release to switch (a plain turn does nothing), or tap an input.
+  - Dial: press and turn to pick, release to switch (a plain turn does nothing), or tap an input. In a Dial Stack it switches 1.5 s after the dial stops.
   - Key: one input, or the next one.
   - Rename inputs, set their order, and leave some out. A TV that is off is turned on first.
 - **AC** (e.g. LG ThinQ): temperature, mode, fan speed and swing on a dial strip, or one control per key.
@@ -35,8 +35,9 @@ Added in this fork:
   - A switched-off plug shows OFF with its values greyed out. Watts or amps above zero while off are shown in red.
   - Press or tap to read it again at once.
 - **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
-- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), and chips for SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper.
-  - The signal format (resolution, refresh, chroma) and ALLM itself are not shown: the TV's network API does not give them.
+- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and chips for SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper.
+  - Dial: tap for the Inputs pane; press and turn to pick an input, release to switch.
+  - Frame rate, QMS, VRR, ALLM and the signal format are not shown: the TV's network API does not give them.
 
 The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing, Energy and TV Status action uses them.
 

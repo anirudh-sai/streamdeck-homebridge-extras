@@ -57,6 +57,7 @@ type PiMsg =
     | SelectAcKey of acKey: string option
     | SelectMainSwitch of uniqueId: string option
     | ChangeNowPlayingKey of command: string option * display: string option * skipSeconds: int option
+    | ChangeNowPlayingDial of volumeStep: int option * pressTurnSkip: bool option
     | ToggleTvInput of identifier: int
     | RenameTvInput of identifier: int * name: string
     | MoveTvInput of identifier: int * delta: int

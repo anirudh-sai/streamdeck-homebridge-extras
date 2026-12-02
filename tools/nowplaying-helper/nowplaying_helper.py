@@ -4,7 +4,9 @@
 Keeps a push connection to one Apple TV with pyatv and serves what it is
 playing over HTTP, for the plugin's Now Playing action:
 
-  GET  /nowplaying          JSON: app, title, artist, series, position, ...
+  GET  /nowplaying          JSON: app, title, artist, series, position, ...; volume and
+                            muted of the LG TV, when one is on (its volume is what the
+                            Apple TV's volume buttons change, over HDMI-CEC)
   GET  /artwork?v=<id>      current artwork, 404 if none
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
   POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
@@ -18,7 +20,10 @@ playing over HTTP, for the plugin's Now Playing action:
                             the same for one Homebridge accessory (Eve characteristics)
   GET  /tv                  JSON: {"tvs": [...]} status of each LG webOS TV (?tv=<id> for one):
                             on, input, inputs, picture mode, dynamic range (SDR / HDR /
-                            Dolby Vision), Game Optimizer, tone mapping (on / off / HGIG)
+                            Dolby Vision), Game Optimizer, tone mapping (on / off / HGIG),
+                            picture mode and brightness
+  POST /tv/input?tv=<id>&input=<HDMI_2>
+                            switches the TV to that input (the only command sent to it)
 
 LG TVs are those of Homebridge's webostv platform (or --lgtv-ip). The first
 connection shows a pairing prompt on the TV: accept it with the remote. The key
@@ -882,7 +887,7 @@ class PowerDevices:
 #
 # A persistent connection to each LG TV in Homebridge's webostv platform (port 3001,
 # the TV's self-signed certificate), with subscriptions, so changes arrive at once.
-# Only reads. What the network API gives on a C3 (checked live): power state, the
+# Reads, plus input switching (POST /tv/input). What the network API gives on a C3 (checked live): power state, the
 # foreground app (com.webos.app.hdmiN for an HDMI input), the TV's input names, and
 # the picture settings. The picture mode is kept per dynamic range, so its name tells
 # SDR / HDR / Dolby Vision, and "...game" means Game Optimizer (which ALLM switches to).
@@ -935,7 +940,7 @@ LGTV_MANIFEST = {
 }
 
 # What the plugin is told, per subscription.
-TV_PICTURE_KEYS = ["pictureMode", "hdrDynamicToneMapping", "peakBrightness", "colorGamut"]
+TV_PICTURE_KEYS = ["pictureMode", "hdrDynamicToneMapping", "peakBrightness", "colorGamut", "backlight"]
 
 
 def dynamic_range(picture_mode):
@@ -969,9 +974,12 @@ class LgTv:
         self.picture = {}
         self.inputs = []  # [{id, label, appId, connected}]
         self.apps = {}  # appId -> title
+        self.volume = None  # 0-100, also when the sound goes to eARC
+        self.muted = None
         self.updated_at = None
         self.error = None
         self._next_id = 0
+        self._ws = None  # the open connection, for switching inputs
 
     def _key(self):
         try:
@@ -1004,6 +1012,13 @@ class LgTv:
                 {"id": d.get("id"), "label": d.get("label"), "appId": d.get("appId"), "connected": bool(d.get("connected"))}
                 for d in payload.get("devices", [])
             ]
+        elif req_id == "volume":
+            status = payload.get("volumeStatus") or payload  # webOS 5+ nests it; older ones do not
+            if isinstance(status.get("volume"), (int, float)):
+                self.volume = status["volume"]
+            muted = status.get("muteStatus", status.get("muted"))
+            if isinstance(muted, bool):
+                self.muted = muted
         elif req_id == "apps":
             for point in payload.get("launchPoints", []) or []:
                 if point.get("id") and point.get("title"):
@@ -1048,6 +1063,7 @@ class LgTv:
 
             self.pairing = False
             self.connected = True
+            self._ws = ws
             self.error = None
             LOG.info("TV %s: connected", self.name)
             await self._request(ws, "com.webos.service.tvpower/power/getPowerState", kind="subscribe", req_id="power")
@@ -1055,6 +1071,7 @@ class LgTv:
             await self._request(
                 ws, "settings/getSystemSettings", {"category": "picture", "keys": TV_PICTURE_KEYS}, kind="subscribe", req_id="picture"
             )
+            await self._request(ws, "audio/getVolume", kind="subscribe", req_id="volume")
             await self._request(ws, "tv/getExternalInputList", req_id="inputs")
             await self._request(ws, "com.webos.applicationManager/listLaunchPoints", req_id="apps")
 
@@ -1095,7 +1112,16 @@ class LgTv:
                 LOG.debug("TV %s: %s", self.name, exc)
             self.connected = False
             self.pairing = False
+            self._ws = None
             await asyncio.sleep(TV_RECONNECT_SECONDS)
+
+    async def switch_input(self, input_id: str) -> None:
+        """Switches to one of the TV's inputs (HDMI_1, ...). The only command the helper sends."""
+        if not self._ws or not self.connected:
+            raise PlugError("TV off or not connected")
+        if not any(i["id"] == input_id for i in self.inputs):
+            raise PlugError("No such input on the TV")
+        await self._request(self._ws, "tv/switchInput", {"inputId": input_id}, req_id="switch")
 
     def status(self) -> dict:
         # Screen Off: the TV is on with its picture off (still shown as on, with screenOff).
@@ -1122,6 +1148,10 @@ class LgTv:
             "gameOptimizer": "game" in (picture_mode or "").lower() if picture_mode else None,
             "toneMapping": self.picture.get("hdrDynamicToneMapping"),
             "peakBrightness": self.picture.get("peakBrightness"),
+            # OLED Pixel Brightness on OLEDs (0-100).
+            "backlight": self.picture.get("backlight"),
+            "volume": self.volume,
+            "muted": self.muted,
             "updatedAt": self.updated_at,
         }
 
@@ -1176,7 +1206,14 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         return response
 
     async def nowplaying(_request):
-        return web.json_response(state.to_json())
+        info = state.to_json()
+        # The Apple TV's volume buttons drive the TV over HDMI-CEC, so the volume heard is
+        # the TV's: taken from the first LG TV that is on (none: no volume shown).
+        tv = next((t for t in tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
+        if tv is not None:
+            info["volume"] = tv.volume
+            info["muted"] = tv.muted
+        return web.json_response(info)
 
     async def artwork(_request):
         if not state.artwork:
@@ -1236,6 +1273,19 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         wanted = request.query.get("tv")
         listed = [tv.status() for tv in tvs if not wanted or tv.id == wanted]
         return web.json_response({"tvs": listed})
+
+    async def tv_input(request):
+        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+        if tv is None:
+            return web.Response(status=404, text="No LG TV")
+        try:
+            await tv.switch_input(request.query.get("input", ""))
+        except PlugError as exc:
+            return web.Response(status=409, text=str(exc))
+        except Exception as exc:
+            LOG.warning("TV %s: input switch failed: %s", tv.name, exc)
+            return web.Response(status=502, text="TV did not take the command")
+        return web.Response(status=204)
 
     async def power_devices(request):
         if request.query.get("rescan"):
@@ -1310,6 +1360,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/power", power)
     app.router.add_get("/power/devices", power_devices)
     app.router.add_get("/tv", tv_status)
+    app.router.add_post("/tv/input", tv_input)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

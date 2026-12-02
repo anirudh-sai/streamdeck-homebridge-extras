@@ -31,6 +31,10 @@ type Tv = {
     GameOptimizer: bool option
     /// on, off or HGIG.
     ToneMapping: string option
+    /// The picture mode as the TV names it internally (filmMaker, hdrGame, dolbyHdrCinemaBright).
+    PictureMode: string option
+    /// OLED Pixel Brightness (backlight on LCDs), 0-100, of the current picture mode.
+    Backlight: float option
 }
 
 [<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
@@ -75,6 +79,11 @@ let private parse(o: obj) : Tv =
         DynamicRange = text o "dynamicRange"
         GameOptimizer = flag o "gameOptimizer"
         ToneMapping = text o "toneMapping"
+        PictureMode = text o "pictureMode"
+        Backlight =
+            match o?backlight: obj with
+            | :? float as f -> Some f
+            | _ -> None
     }
 
 /// Every TV the helper reads, or why there is no answer.
@@ -114,12 +123,75 @@ let inputName (names: Domain.PlugRef[] option) (tv: Tv) =
     |> Option.orElse tv.Input
     |> Option.defaultValue ""
 
+/// LG's internal picture mode names, as the TV menu shows them (without the HDR prefix).
+let private knownModes =
+    Map [
+        "filmMaker", "Filmmaker"
+        "game", "Game Optimizer"
+        "cinema", "Cinema"
+        "cinemaBright", "Cinema Home"
+        "vivid", "Vivid"
+        "standard", "Standard"
+        "normal", "Standard"
+        "eco", "Eco"
+        "sports", "Sports"
+        "expert1", "Expert (Bright)"
+        "expert2", "Expert (Dark)"
+        "darkAmazon", "Amazon Dark"
+        "brightAmazon", "Amazon Bright"
+        "external", "PC"
+        "photo", "Photo"
+        "personalized", "Personalized"
+        "hdrEffect", "HDR Effect"
+    ]
+
+let private modePrefixes = [ "technicolorHdr"; "dolbyHdr"; "hdr"; "hlg" ]
+
+/// "dolbyHdrCinemaBright" -> "Cinema Home". Unknown names are split at capitals.
+let pictureModeName(mode: string) =
+    let rest =
+        modePrefixes
+        |> List.tryFind(fun p -> mode.StartsWith p && mode.Length > p.Length)
+        |> Option.map(fun p ->
+            let r = mode.Substring p.Length
+            string(System.Char.ToLower r.[0]) + r.Substring 1)
+        |> Option.defaultValue mode
+
+    match knownModes |> Map.tryFind rest with
+    | Some name -> name
+    | None ->
+        let spaced =
+            System.Text.RegularExpressions.Regex.Replace(rest, "([a-z])([A-Z0-9])", "$1 $2")
+
+        if spaced = "" then
+            mode
+        else
+            string(System.Char.ToUpper spaced.[0]) + spaced.Substring 1
+
+/// The inputs the Inputs pane steps through: the connected ones (all of them if none is).
+let switchable(tv: Tv) =
+    let connected = tv.Inputs |> Array.filter(fun i -> i.Connected)
+    if connected.Length > 0 then connected else tv.Inputs
+
+/// The user's name for an input, else the TV's.
+let nameOf (names: Domain.PlugRef[] option) (input: TvInput) =
+    names
+    |> Option.bind(Array.tryFind(fun n -> n.Id = input.Id && n.Name.Trim() <> ""))
+    |> Option.map(fun n -> n.Name)
+    |> Option.defaultValue input.Label
+
 /// The drawing model for TvStatusCanvas.js.
+/// page: 0 status, 1 inputs. cursor: the input picked with press-and-turn (index into
+/// switchable), which shows the inputs pane. pending: an input just switched to, shown
+/// as current until the TV confirms it.
 let model
     (title: string)
     (names: Domain.PlugRef[] option)
     (fetched: Result<Tv[], string> option)
     (tvId: string option)
+    (page: int)
+    (cursor: int option)
+    (pending: string option)
     : obj =
     let message text =
         box {|
@@ -145,6 +217,20 @@ let model
         | Some tv ->
             let title = if title = "" then tv.Name else title
 
+            // An input just switched to counts as current until the TV says otherwise.
+            let tv =
+                match pending with
+                | Some id ->
+                    match tv.Inputs |> Array.tryFind(fun i -> i.Id = id) with
+                    | Some input -> {
+                        tv with
+                            Input = Some input.Id
+                            InputLabel = Some input.Label
+                            IsApp = false
+                      }
+                    | None -> tv
+                | None -> tv
+
             if tv.Pairing then
                 box {|
                     title = title
@@ -161,6 +247,34 @@ let model
                     power = "OFF"
                     input = ""
                     chips = [||]
+                |}
+            elif page = 1 || cursor.IsSome then
+                let inputs = switchable tv
+
+                let items =
+                    inputs
+                    |> Array.mapi(fun i input -> {|
+                        name = nameOf names input
+                        active = tv.Input = Some input.Id
+                        cursor = cursor = Some i
+                    |})
+
+                let focus =
+                    cursor
+                    |> Option.orElse(inputs |> Array.tryFindIndex(fun i -> tv.Input = Some i.Id))
+
+                box {|
+                    title = title
+                    on = true
+                    page = "inputs"
+                    message = if inputs.Length = 0 then "No inputs" else ""
+                    browsing = cursor.IsSome
+                    headline =
+                        match focus with
+                        | Some i -> items[i].name
+                        | None -> inputName names tv
+                    focus = focus |> Option.defaultValue 0
+                    items = items
                 |}
             else
                 let chip (text: string) (kind: string) =
@@ -184,12 +298,22 @@ let model
                 box {|
                     title = title
                     on = true
+                    page = "status"
                     message = ""
                     power = if tv.ScreenOff then "SCREEN OFF" else ""
                     input = inputName names tv
                     isApp = tv.IsApp
+                    mode = tv.PictureMode |> Option.map pictureModeName |> Option.defaultValue ""
+                    brightness =
+                        tv.Backlight
+                        |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
+                        |> Option.defaultValue ""
                     chips = chips
                 |}
+
+/// Asks the helper to switch the TV to an input. Never rejects; resolves to an error text or "".
+[<Import("switchTvInput", "./TvStatusCanvas.js")>]
+let switchInput(helperUrl: string, tvId: string, inputId: string) : JS.Promise<string> = jsNative
 
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./TvStatusCanvas.js")>]

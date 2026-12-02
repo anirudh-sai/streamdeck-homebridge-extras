@@ -547,9 +547,28 @@ let renderReadouts(state: PluginInnerState) =
 
     { state with readouts = readouts }
 
+// Now Playing dials: the last helper answer per URL (redraws right after a turn use it),
+// the volume a turn has just set (shown until the helper catches up), and the press state for
+// press-and-turn skipping.
+let private npInfos = System.Collections.Generic.Dictionary<string, obj>()
+
+let private npVolumeShown =
+    System.Collections.Generic.Dictionary<string, float * DateTime>()
+
+let private npPressed = System.Collections.Generic.HashSet<string>()
+let private npPressTurned = System.Collections.Generic.HashSet<string>()
+let private npLastSkip = System.Collections.Generic.Dictionary<string, DateTime>()
+
+[<Emit("Object.assign({}, $0, { volume: $1, muted: false })")>]
+let private withVolume (info: obj) (volume: float) : obj = jsNative
+
+[<Emit("(typeof ($0 || {}).volume === 'number' ? $0.volume : null)")>]
+let private volumeOf(info: obj) : float option = jsNative
+
 /// Fetches from the Now Playing helper (once per helper URL) and redraws each
-/// Now Playing key or dial strip whose image would change.
-let renderNowPlaying(state: PluginInnerState) =
+/// Now Playing key or dial strip whose image would change. cached: redraw from the last
+/// answer instead of asking the helper (right after a dial turn).
+let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
     async {
         let infos = ref Map.empty
         let actions = ref state.nowPlaying
@@ -560,12 +579,24 @@ let renderNowPlaying(state: PluginInnerState) =
             let! info =
                 match infos.Value |> Map.tryFind url with
                 | Some info -> async { return info }
+                | None when cached && npInfos.ContainsKey url -> async { return npInfos[url] }
                 | None ->
                     async {
                         let! info = NowPlaying.fetchInfo url |> Async.AwaitPromise
                         infos.Value <- infos.Value |> Map.add url info
+                        npInfos[url] <- info
                         return info
                     }
+
+            // A volume the dial has just set wins for a few seconds.
+            let info =
+                match npVolumeShown.TryGetValue context with
+                | true, (volume, until) when until > DateTime.Now && volumeOf info |> Option.isSome ->
+                    withVolume info volume
+                | true, _ ->
+                    npVolumeShown.Remove context |> ignore
+                    info
+                | _ -> info
 
             let display = action.Setting.KeyDisplay |> Option.defaultValue "artwork"
             let command = action.Setting.KeyCommand |> Option.defaultValue "play_pause"
@@ -612,6 +643,8 @@ let renderNowPlaying(state: PluginInnerState) =
                 nowPlaying = actions.Value
         }
     }
+
+let renderNowPlaying = renderNowPlayingWith false
 
 // TV Input ------------------------------------------------------------------
 
@@ -1716,6 +1749,25 @@ let private tvStatusInFlight = System.Collections.Generic.HashSet<string>()
 let mutable private tvStatusRedrawPending = false
 let private postTvStatusRedraw = ref(fun () -> ())
 
+// TV Status dials: the pane shown (0 status, 1 inputs), the input picked with press-and-turn
+// (index into TvStatus.switchable, and when the pick lapses), and an input just switched to
+// (shown as current until the TV confirms, or the time passes).
+let private tvsPages = System.Collections.Generic.Dictionary<string, int>()
+
+let private tvsCursors =
+    System.Collections.Generic.Dictionary<string, int * DateTime>()
+
+let private tvsPending =
+    System.Collections.Generic.Dictionary<string, string * DateTime>()
+
+// Release after press-and-turn: some setups (a dial in a Dial Stack) never send dialUp after a
+// pressed turn. Dials that have sent one rely on it; the others switch once the turning has
+// stopped for releaseFallbackMs. The latest pressed turn per dial, to tell which timer is current.
+let private releaseSeen = System.Collections.Generic.HashSet<string>()
+let private lastPressedTurn = System.Collections.Generic.Dictionary<string, int>()
+let mutable private pressedTurnCounter = 0
+let private releaseFallbackMs = 1500
+
 let mutable private purifierVersion = 0
 
 /// Where the fan is going: the pending target, else what the purifier reports.
@@ -2216,7 +2268,40 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             else
                 cached |> Option.map fst
 
-        let model = TvStatus.model title setting.StatusInputNames fetched setting.StatusTv
+        let tv =
+            match fetched with
+            | Some(Ok tvs) -> TvStatus.pick tvs setting.StatusTv
+            | _ -> None
+
+        // A switched-to input stays shown until the TV reports it, or 8 s pass.
+        let pending =
+            match tvsPending.TryGetValue context with
+            | true, (id, until) when
+                until > DateTime.Now
+                && tv |> Option.forall(fun tv -> tv.Input <> Some id)
+                ->
+                Some id
+            | true, _ ->
+                tvsPending.Remove context |> ignore
+                None
+            | _ -> None
+
+        let cursor =
+            match tvsCursors.TryGetValue context with
+            | true, (index, until) when until > DateTime.Now -> Some index
+            | true, _ ->
+                tvsCursors.Remove context |> ignore
+                None
+            | _ -> None
+
+        let page =
+            match tvsPages.TryGetValue context with
+            | true, page when action.IsEncoder -> page
+            | _ -> 0
+
+        let model =
+            TvStatus.model title setting.StatusInputNames fetched setting.StatusTv page cursor pending
+
         let signature = TvStatus.signature model
 
         if signature <> action.LastRendered then
@@ -2237,6 +2322,69 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
     { state with tvStatusActions = actions }
 
 let renderTvStatus = renderTvStatusWith false
+
+/// The TV a TV Status action shows, from the last /tv answer.
+let private tvStatusTv (state: PluginInnerState) (context: string) =
+    state.tvStatusActions
+    |> Map.tryFind context
+    |> Option.bind(fun action ->
+        let url = Domain.helperBase state.globals action.Setting
+
+        match tvStatusResults.TryGetValue url with
+        | true, (Ok tvs, _) ->
+            TvStatus.pick tvs action.Setting.StatusTv
+            |> Option.map(fun tv -> action, url, tv)
+        | _ -> None)
+
+/// TV Status press-and-turn: moves the pick through the inputs, starting at the current one.
+let private moveTvsCursor (state: PluginInnerState) (context: string) (ticks: int) =
+    match tvStatusTv state context with
+    | Some(_, _, tv) when tv.On ->
+        let inputs = TvStatus.switchable tv
+
+        if inputs.Length > 0 then
+            let from =
+                match tvsCursors.TryGetValue context with
+                | true, (index, until) when until > DateTime.Now && index < inputs.Length -> index
+                | _ ->
+                    inputs
+                    |> Array.tryFindIndex(fun i -> tv.Input = Some i.Id)
+                    |> Option.defaultValue(if ticks > 0 then -1 else inputs.Length)
+
+            let index = ((from + ticks) % inputs.Length + inputs.Length) % inputs.Length
+            tvsCursors[context] <- (index, DateTime.Now + cursorTimeout)
+    | _ -> ()
+
+    renderTvStatus state
+
+/// TV Status release: switches the TV to the picked input (through the helper).
+let private switchTvsInput (state: PluginInnerState) (context: string) =
+    match tvsCursors.TryGetValue context with
+    | true, (index, until) when until > DateTime.Now ->
+        tvsCursors.Remove context |> ignore
+
+        match tvStatusTv state context with
+        | Some(_, url, tv) ->
+            let inputs = TvStatus.switchable tv
+
+            if index < inputs.Length then
+                let input = inputs[index]
+                tvsPending[context] <- (input.Id, DateTime.Now + TimeSpan.FromSeconds 8.0)
+
+                async {
+                    let! error = TvStatus.switchInput(url, tv.Id, input.Id) |> Async.AwaitPromise
+
+                    if error <> "" then
+                        console.warn("TV input switch failed", error)
+                        tvsPending.Remove context |> ignore
+
+                    postTvStatusRedraw.Value()
+                }
+                |> Async.StartImmediate
+        | None -> ()
+    | _ -> tvsCursors.Remove context |> ignore
+
+    renderTvStatus state
 
 let updateActions(state: PluginInnerState) =
     async {
@@ -2646,14 +2794,62 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Timer(_, "tvstatus") ->
                         tvStatusRedrawPending <- false
                         return! loop(renderTvStatus state)
-                    | PluginEvent.KeyUp(event, _)
-                    | PluginEvent.DialUp(event, _)
-                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.TvStatus ->
-                        // Status only: a press or tap asks the helper again now.
+                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.TvStatus ->
+                        // A key shows the status only: a press asks the helper again now.
                         return! loop(renderTvStatusWith true state)
-                    | PluginEvent.DialRotate(event, _)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.TvStatus ->
+                        // Tap: the other pane (status / inputs).
+                        let page =
+                            match tvsPages.TryGetValue event.context with
+                            | true, page -> page
+                            | _ -> 0
+
+                        tvsPages[event.context] <- 1 - page
+                        tvsCursors.Remove event.context |> ignore
+                        return! loop(renderTvStatusWith true state)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvStatus ->
-                        return! loop state
+                        // A new press starts from the current input.
+                        tvsCursors.Remove event.context |> ignore
+                        return! loop(renderTvStatus state)
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.TvStatus ->
+                        // Press and turn picks an input; a plain turn does nothing.
+                        if payload.pressed then
+                            pressedTurnCounter <- pressedTurnCounter + 1
+                            let turn = pressedTurnCounter
+                            lastPressedTurn[event.context] <- turn
+
+                            if not(releaseSeen.Contains event.context) then
+                                scheduleTimer.Value event.context $"tvsrel:{turn}" releaseFallbackMs
+
+                            return! loop(moveTvsCursor state event.context payload.ticks)
+                        else
+                            return! loop state
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->
+                        releaseSeen.Add event.context |> ignore
+
+                        // Released after turning: switch. A plain press: read the TV again now.
+                        if tvsCursors.ContainsKey event.context then
+                            return! loop(switchTvsInput state event.context)
+                        else
+                            return! loop(renderTvStatusWith true state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "tvsrel:" ->
+                        // No dialUp came (Dial Stack): the turning stopped, so switch now.
+                        if
+                            not(releaseSeen.Contains context)
+                            && lastPressedTurn.TryGetValue context = (true, int(name.Substring 7))
+                        then
+                            return! loop(switchTvsInput state context)
+                        else
+                            return! loop state
+                    | PluginEvent.Timer(context, name) when name.StartsWith "tvirel:" ->
+                        // TV Input: the same fallback when no dialUp comes.
+                        if
+                            not(releaseSeen.Contains context)
+                            && lastPressedTurn.TryGetValue context = (true, int(name.Substring 7))
+                        then
+                            return! loop(releaseTvDial state context |> renderTvActions)
+                        else
+                            return! loop state
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.TvStatus ->
                         let state = {
                             state with
@@ -2719,6 +2915,13 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.TvInput ->
                         // Press and turn picks an input; a plain turn does nothing.
                         if payload.pressed then
+                            pressedTurnCounter <- pressedTurnCounter + 1
+                            let turn = pressedTurnCounter
+                            lastPressedTurn[event.context] <- turn
+
+                            if not(releaseSeen.Contains event.context) then
+                                scheduleTimer.Value event.context $"tvirel:{turn}" releaseFallbackMs
+
                             let state = moveTvCursor state event.context payload.ticks |> renderTvActions
                             return! loop state
                         else
@@ -2734,6 +2937,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvInput ->
+                        releaseSeen.Add event.context |> ignore
                         let state = releaseTvDial state event.context |> renderTvActions
                         return! loop state
                     | PluginEvent.TouchTap(event, payload) when event.action = Domain.ActionName.TvInput ->
@@ -2772,24 +2976,84 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.TouchTap(event, _) when Domain.ActionName.isReadout event.action ->
                         let! state = updateActions(forceRefresh state)
                         return! loop state
-                    | PluginEvent.DialDown(event, _)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.NowPlaying ->
                         match state.nowPlaying |> Map.tryFind event.context with
                         | Some action ->
-                            let url = Domain.helperBase state.globals action.Setting
-                            NowPlaying.sendCommand(url, "play_pause")
+                            NowPlaying.sendCommand(Domain.helperBase state.globals action.Setting, "play_pause")
                         | None -> ()
 
                         return! loop state
-                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.NowPlaying ->
-                        // One volume step per tick, capped so a fast spin does not blast the volume.
-                        let url = helperUrl state payload.settings
-                        let command = if payload.ticks > 0 then "volume_up" else "volume_down"
-
-                        for _ in 1 .. min 5 (abs payload.ticks) do
-                            NowPlaying.sendCommand(url, command)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.NowPlaying ->
+                        match state.nowPlaying |> Map.tryFind event.context with
+                        | Some action when action.Setting.PressTurnSkip = Some true ->
+                            // Press-and-turn skips tracks: play/pause waits for the release, and
+                            // only happens if the dial was not turned meanwhile.
+                            npPressed.Add event.context |> ignore
+                            npPressTurned.Remove event.context |> ignore
+                        | Some action ->
+                            NowPlaying.sendCommand(Domain.helperBase state.globals action.Setting, "play_pause")
+                        | None -> ()
 
                         return! loop state
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.NowPlaying ->
+                        match state.nowPlaying |> Map.tryFind event.context with
+                        | Some action when npPressed.Remove event.context ->
+                            if not(npPressTurned.Remove event.context) then
+                                NowPlaying.sendCommand(Domain.helperBase state.globals action.Setting, "play_pause")
+                        | _ -> ()
+
+                        return! loop state
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.NowPlaying ->
+                        let url = helperUrl state payload.settings
+
+                        let setting =
+                            Domain.tryParse<Domain.ActionSetting> payload.settings
+                            |> Option.defaultValue Domain.emptyActionSetting
+
+                        if payload.pressed && setting.PressTurnSkip = Some true then
+                            // Press and turn: one skip per 400 ms, however fast the dial spins.
+                            npPressTurned.Add event.context |> ignore
+                            let now = DateTime.Now
+
+                            let last =
+                                match npLastSkip.TryGetValue event.context with
+                                | true, at -> at
+                                | _ -> DateTime.MinValue
+
+                            if (now - last).TotalMilliseconds >= 400.0 then
+                                npLastSkip[event.context] <- now
+                                NowPlaying.sendCommand(url, (if payload.ticks > 0 then "next" else "previous"))
+
+                            return! loop state
+                        else
+                            // Volume: the configured presses per detent, capped so a fast spin
+                            // does not blast the volume.
+                            let step = setting.VolumeStep |> Option.defaultValue 1 |> max 1 |> min 5
+                            let presses = min 20 (abs payload.ticks * step)
+                            let command = if payload.ticks > 0 then "volume_up" else "volume_down"
+
+                            for _ in 1..presses do
+                                NowPlaying.sendCommand(url, command)
+
+                            // Show the expected volume at once (one press is one TV volume step).
+                            let known =
+                                match npVolumeShown.TryGetValue event.context with
+                                | true, (volume, until) when until > DateTime.Now -> Some volume
+                                | _ ->
+                                    match npInfos.TryGetValue url with
+                                    | true, info -> volumeOf info
+                                    | _ -> None
+
+                            match known with
+                            | Some volume ->
+                                let delta = float(if payload.ticks > 0 then presses else -presses)
+
+                                npVolumeShown[event.context] <-
+                                    (max 0.0 (min 100.0 (volume + delta)), DateTime.Now.AddSeconds 4.0)
+                            | None -> ()
+
+                            let! state = renderNowPlayingWith true state
+                            return! loop state
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.NowPlaying ->
                         let! state =
                             {

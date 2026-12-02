@@ -174,6 +174,10 @@ the remote (the TV must be on). The key is saved in `~/.nowplaying-helper`
 (`--lgtv-key-dir`), so this happens once. The helper log says when it is
 waiting for the prompt.
 
+`POST /tv/input?tv=<id>&input=HDMI_2` switches the input (the TV Status dial's
+Inputs pane); it is the only command the helper sends to the TV. `/nowplaying`
+also carries the TV's volume and mute while an LG TV is on.
+
 What it can tell, checked on a C3:
 
 | Shown | From |
@@ -183,9 +187,13 @@ What it can tell, checked on a C3:
 | SDR / HDR / DOLBY VISION | the picture mode's name: LG keeps one mode per range (`filmMaker`, `hdrGame`, `dolbyHdrCinemaBright`) |
 | GAME | a Game Optimizer picture mode (ALLM switches to it) |
 | HGIG / DTM | the tone mapping setting (`hdrDynamicToneMapping`) |
+| Picture mode, brightness | `pictureMode`, `backlight` (OLED Pixel Brightness of that mode) |
+| Volume, mute | `audio/getVolume` (also with the sound on eARC) |
 
 Not available over the network on an unrooted TV: the signal format
-(resolution, refresh rate, RGB / YCbCr, bit depth) and ALLM itself.
+(resolution, refresh rate, RGB / YCbCr, bit depth), frame rate, QMS, VRR and
+ALLM. The TV refuses those keys, and bscpylgtv's list of what the network API
+returns on 2023 models does not have them either.
 
 ```
 curl -u user:pass http://localhost:8765/tv

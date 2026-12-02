@@ -617,6 +617,18 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ChangeNowPlayingDial(volumeStep, pressTurnSkip) ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        VolumeStep = volumeStep
+                        PressTurnSkip = pressTurnSkip
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeNowPlayingKey(command, display, skipSeconds) ->
         let model' = {
             model with

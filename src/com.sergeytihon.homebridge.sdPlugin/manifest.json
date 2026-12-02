@@ -49,7 +49,9 @@
     {
       "Icon": "resources/actions/adjust",
       "Name": "Adjust State",
-      "Controllers": ["Encoder"],
+      "Controllers": [
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "$B1"
       },
@@ -63,7 +65,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Sensor Readout",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "$A1",
         "TriggerDescription": {
@@ -84,7 +89,9 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Air Quality",
-      "Controllers": ["Encoder"],
+      "Controllers": [
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/airquality.json",
         "TriggerDescription": {
@@ -105,12 +112,15 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Now Playing",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/nowplaying.json",
         "TriggerDescription": {
+          "Rotate": "Volume (press and turn: skip tracks, if set)",
           "Push": "Play / Pause",
-          "Rotate": "Volume",
           "Touch": "Play / Pause"
         }
       },
@@ -127,7 +137,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "TV Input",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/tvinput.json",
         "TriggerDescription": {
@@ -149,7 +162,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "AC",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/ac.json",
         "TriggerDescription": {
@@ -171,7 +187,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Air Purifier",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/purifier.json",
         "TriggerDescription": {
@@ -193,7 +212,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Energy Meter",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/energy.json",
         "TriggerDescription": {
@@ -214,7 +236,10 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "Energy Total",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/energytotal.json",
         "TriggerDescription": {
@@ -235,12 +260,16 @@
     {
       "Icon": "resources/pluginIcon",
       "Name": "TV Status",
-      "Controllers": ["Keypad", "Encoder"],
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
       "Encoder": {
         "layout": "layouts/tvstatus.json",
         "TriggerDescription": {
-          "Push": "Refresh",
-          "Touch": "Refresh"
+          "Rotate": "Press and turn: pick an input",
+          "Push": "Release: switch input (press: refresh)",
+          "Touch": "Status / Inputs"
         }
       },
       "States": [
@@ -250,7 +279,7 @@
         }
       ],
       "SupportedInMultiActions": false,
-      "Tooltip": "An LG TV's power, current input, SDR / HDR / Dolby Vision, Game Optimizer and HGIG (read through the helper).",
+      "Tooltip": "An LG TV's power, input, picture mode, brightness, SDR / HDR / Dolby Vision, Game Optimizer and HGIG, and an inputs pane to switch input (through the helper).",
       "UUID": "com.sergeytihon.homebridge.tvstatus"
     }
   ],

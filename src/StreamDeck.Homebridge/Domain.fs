@@ -63,6 +63,10 @@ type ActionSetting = {
     StatusTv: string option
     /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
     StatusInputNames: PlugRef[] option
+    /// Now Playing dial only: volume presses per dial detent (1-5). None: 1.
+    VolumeStep: int option
+    /// Now Playing dial only: press and turn skips to the next / previous track.
+    PressTurnSkip: bool option
 }
 
 /// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
@@ -95,6 +99,8 @@ let emptyActionSetting = {
     PowerDeviceList = None
     StatusTv = None
     StatusInputNames = None
+    VolumeStep = None
+    PressTurnSkip = None
 }
 
 module ActionName =

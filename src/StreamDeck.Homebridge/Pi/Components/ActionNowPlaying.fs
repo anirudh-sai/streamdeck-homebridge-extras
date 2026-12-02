@@ -93,6 +93,67 @@ let private keySettings (model: PiModel) (dispatch: PiMsg -> unit) = [
         "For a cover across four keys, add four Now Playing keys in a square and set them to top-left, top-right, bottom-left and bottom-right. Each key can do any press."
 ]
 
+/// Dial: volume step and what press-and-turn does.
+let private dialSettings (model: PiModel) (dispatch: PiMsg -> unit) = [
+    let setting = model.ActionSetting
+    let step = setting.VolumeStep |> Option.defaultValue 1
+    let skip = setting.PressTurnSkip = Some true
+
+    let change step skip =
+        dispatch
+        <| PiMsg.ChangeNowPlayingDial((if step = 1 then None else Some step), (if skip then Some true else None))
+
+    Pi.select "Volume step" [
+        prop.value(string step)
+        prop.children [
+            for n in 1..5 do
+                Html.option [
+                    prop.value(string n)
+                    prop.text(if n = 1 then "1 per detent" else $"{n} per detent")
+                ]
+        ]
+        prop.onChange(fun (value: string) ->
+            match System.Int32.TryParse value with
+            | true, n -> change n skip
+            | _ -> ())
+    ]
+
+    Html.div [
+        prop.className SdPi.Item
+        prop.type' "checkbox"
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel; prop.text "Press + turn" ]
+            Html.div [
+                prop.className SdPi.ItemValue
+                prop.children [
+                    Html.span [
+                        prop.className "sdpi-item-child"
+                        prop.children [
+                            Html.input [
+                                prop.id "np-press-turn-skip"
+                                prop.type' "checkbox"
+                                prop.isChecked skip
+                                prop.onChange(fun (on: bool) -> change step on)
+                            ]
+                            Html.label [
+                                prop.htmlFor "np-press-turn-skip"
+                                prop.children [ Html.span []; Html.text "Skips tracks (right: next, left: previous)" ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    hint(
+        if skip then
+            "Dial: turn for volume, press and turn to skip tracks, press (and release without turning) for play/pause, tap for play/pause. The TV volume shows on the strip when an LG TV is on."
+        else
+            "Dial: turn for volume, press or tap for play/pause. The TV volume shows on the strip when an LG TV is on."
+    )
+]
+
 /// Helper URL plus its login (the helper's --username / --password). Stored once in the
 /// plugin's shared settings, like the Homebridge login: every Now Playing and Energy action
 /// uses them. Shared with Energy.
@@ -143,8 +204,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     yield! helperFields model dispatch
 
     if model.IsEncoder then
-        hint
-            "The Now Playing helper on the Homebridge Mac (tools/nowplaying-helper). Dial: press for play/pause, turn for volume."
+        yield! dialSettings model dispatch
     else
         yield! keySettings model dispatch
 ]
