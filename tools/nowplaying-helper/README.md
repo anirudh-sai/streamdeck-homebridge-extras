@@ -189,6 +189,7 @@ What it can tell, checked on a C3:
 | HGIG / DTM | the tone mapping setting (`hdrDynamicToneMapping`) |
 | Picture mode, brightness | `pictureMode`, `backlight` (OLED Pixel Brightness of that mode) |
 | Volume, mute | `audio/getVolume` (also with the sound on eARC) |
+| eARC, sound output | sound settings `eArcSupport`, `soundOutput` |
 
 Not available over the network on an unrooted TV: the signal format
 (resolution, refresh rate, RGB / YCbCr, bit depth), frame rate, QMS, VRR and

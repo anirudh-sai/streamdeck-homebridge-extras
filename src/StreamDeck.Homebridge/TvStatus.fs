@@ -35,6 +35,10 @@ type Tv = {
     PictureMode: string option
     /// OLED Pixel Brightness (backlight on LCDs), 0-100, of the current picture mode.
     Backlight: float option
+    /// The eARC setting: "on" or "off".
+    EArc: string option
+    /// Where the sound goes: tv_speaker, external_arc, external_optical, ...
+    SoundOutput: string option
 }
 
 [<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
@@ -84,6 +88,8 @@ let private parse(o: obj) : Tv =
             match o?backlight: obj with
             | :? float as f -> Some f
             | _ -> None
+        EArc = text o "eArc"
+        SoundOutput = text o "soundOutput"
     }
 
 /// Every TV the helper reads, or why there is no answer.
@@ -180,6 +186,31 @@ let nameOf (names: Domain.PlugRef[] option) (input: TvInput) =
     |> Option.map(fun n -> n.Name)
     |> Option.defaultValue input.Label
 
+/// The dial's pages, in tap order. Brightness only with a brightness accessory picked.
+let pages(hasBrightness: bool) = [|
+    "status"
+    "inputs"
+    if hasBrightness then
+        "brightness"
+    "info"
+|]
+
+/// "HDMI_1" -> "HDMI 1".
+let portName(id: string) =
+    id.Replace("_", " ")
+
+let private soundOutputName(output: string) =
+    match output with
+    | "tv_speaker" -> "TV speakers"
+    | "external_arc" -> "eARC device"
+    | "external_optical" -> "Optical"
+    | "tv_external_speaker" -> "TV + optical"
+    | "tv_speaker_headphone" -> "TV + headphones"
+    | "headphone" -> "Headphones"
+    | "bt_soundbar" -> "Bluetooth"
+    | "lineout" -> "Line out"
+    | other -> other
+
 /// The drawing model for TvStatusCanvas.js.
 /// page: 0 status, 1 inputs. cursor: the input picked with press-and-turn (index into
 /// switchable), which shows the inputs pane. pending: an input just switched to, shown
@@ -189,9 +220,10 @@ let model
     (names: Domain.PlugRef[] option)
     (fetched: Result<Tv[], string> option)
     (tvId: string option)
-    (page: int)
+    (page: string)
     (cursor: int option)
     (pending: string option)
+    (brightness: float option)
     : obj =
     let message text =
         box {|
@@ -248,7 +280,48 @@ let model
                     input = ""
                     chips = [||]
                 |}
-            elif page = 1 || cursor.IsSome then
+            elif page = "brightness" && cursor.IsNone then
+                let level = brightness |> Option.orElse tv.Backlight
+
+                box {|
+                    title = title
+                    on = true
+                    page = "brightness"
+                    message = if level.IsNone then "No brightness" else ""
+                    level = level |> Option.defaultValue 0.0
+                    text =
+                        level
+                        |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
+                        |> Option.defaultValue ""
+                    mode = tv.PictureMode |> Option.map pictureModeName |> Option.defaultValue ""
+                |}
+            elif page = "info" && cursor.IsNone then
+                let port, name =
+                    match tv.Input with
+                    | Some id when not tv.IsApp ->
+                        let input = tv.Inputs |> Array.tryFind(fun i -> i.Id = id)
+
+                        portName id,
+                        (match input with
+                         | Some input -> nameOf names input
+                         | None -> inputName names tv)
+                    | _ -> "App", inputName names tv
+
+                box {|
+                    title = title
+                    on = true
+                    page = "info"
+                    message = ""
+                    port = port
+                    name = name
+                    earc =
+                        match tv.EArc with
+                        | Some "on" -> "on"
+                        | Some "off" -> "off"
+                        | _ -> ""
+                    sound = tv.SoundOutput |> Option.map soundOutputName |> Option.defaultValue ""
+                |}
+            elif page = "inputs" || cursor.IsSome then
                 let inputs = switchable tv
 
                 let items =
@@ -281,6 +354,8 @@ let model
                     box {| text = text; kind = kind |}
 
                 let chips = [|
+                    if tv.ScreenOff then
+                        chip "SCREEN OFF" "off"
                     match tv.DynamicRange with
                     | Some "Dolby Vision" -> chip "DOLBY VISION" "dv"
                     | Some "HDR" -> chip "HDR" "hdr"
@@ -300,12 +375,13 @@ let model
                     on = true
                     page = "status"
                     message = ""
-                    power = if tv.ScreenOff then "SCREEN OFF" else ""
+                    power = ""
                     input = inputName names tv
                     isApp = tv.IsApp
                     mode = tv.PictureMode |> Option.map pictureModeName |> Option.defaultValue ""
                     brightness =
-                        tv.Backlight
+                        brightness
+                        |> Option.orElse tv.Backlight
                         |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
                         |> Option.defaultValue ""
                     chips = chips

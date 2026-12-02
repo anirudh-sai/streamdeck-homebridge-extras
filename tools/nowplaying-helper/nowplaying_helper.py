@@ -88,7 +88,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.18.2"
+HELPER_VERSION = "1.19.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -943,6 +943,8 @@ LGTV_MANIFEST = {
 }
 
 # What the plugin is told, per subscription.
+# eARC setting (on / off) and where the sound goes (tv_speaker, external_arc, external_optical, ...).
+TV_SOUND_KEYS = ["eArcSupport", "soundOutput"]
 TV_PICTURE_KEYS = ["pictureMode", "hdrDynamicToneMapping", "peakBrightness", "colorGamut", "backlight"]
 
 
@@ -978,6 +980,7 @@ class LgTv:
         self.inputs = []  # [{id, label, appId, connected}]
         self.apps = {}  # appId -> title
         self.volume = None  # 0-100, also when the sound goes to eARC
+        self.sound = {}  # eArcSupport, soundOutput
         self.muted = None
         self.updated_at = None
         self.error = None
@@ -1010,6 +1013,8 @@ class LgTv:
             self.app_id = payload.get("appId") or None
         elif req_id == "picture":
             self.picture.update(payload.get("settings") or {})
+        elif req_id == "sound":
+            self.sound.update(payload.get("settings") or {})
         elif req_id == "inputs":
             self.inputs = [
                 {"id": d.get("id"), "label": d.get("label"), "appId": d.get("appId"), "connected": bool(d.get("connected"))}
@@ -1022,6 +1027,8 @@ class LgTv:
             muted = status.get("muteStatus", status.get("muted"))
             if isinstance(muted, bool):
                 self.muted = muted
+            if status.get("soundOutput"):
+                self.sound["soundOutput"] = status["soundOutput"]
         elif req_id == "apps":
             for point in payload.get("launchPoints", []) or []:
                 if point.get("id") and point.get("title"):
@@ -1075,6 +1082,9 @@ class LgTv:
                 ws, "settings/getSystemSettings", {"category": "picture", "keys": TV_PICTURE_KEYS}, kind="subscribe", req_id="picture"
             )
             await self._request(ws, "audio/getVolume", kind="subscribe", req_id="volume")
+            await self._request(
+                ws, "settings/getSystemSettings", {"category": "sound", "keys": TV_SOUND_KEYS}, kind="subscribe", req_id="sound"
+            )
             await self._request(ws, "tv/getExternalInputList", req_id="inputs")
             await self._request(ws, "com.webos.applicationManager/listLaunchPoints", req_id="apps")
 
@@ -1155,6 +1165,9 @@ class LgTv:
             "backlight": self.picture.get("backlight"),
             "volume": self.volume,
             "muted": self.muted,
+            # eARC setting ("on" / "off") and the sound output (external_arc: to the eARC device).
+            "eArc": self.sound.get("eArcSupport"),
+            "soundOutput": self.sound.get("soundOutput"),
             "updatedAt": self.updated_at,
         }
 

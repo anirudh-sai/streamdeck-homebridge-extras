@@ -15,6 +15,7 @@ const CHIP = {
     game: ["rgba(76,175,80,0.32)", "#a5d6a7"],
     hgig: ["rgba(0,188,212,0.32)", "#80deea"],
     tm: ["rgba(120,144,156,0.32)", "#cfd8dc"],
+    off: ["rgba(239,83,80,0.32)", "#ef9a9a"],
 };
 
 /**
@@ -184,6 +185,8 @@ export function renderDial(model) {
     }
 
     if (model.page === "inputs") return inputsDial(canvas, ctx, model);
+    if (model.page === "brightness") return brightnessDial(canvas, ctx, model);
+    if (model.page === "info") return infoDial(canvas, ctx, model);
 
     fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184, "#ffffff");
     modeLine(ctx, model, 8, 60, 186, 11);
@@ -204,8 +207,55 @@ function modeLine(ctx, model, x, y, width, size) {
     if (model.mode) fittedText(ctx, model.mode, x, y, "500", size, 9, width - right, GREY);
 }
 
+/** Page name at the top right. */
+function pageTag(ctx, text) {
+    ctx.textAlign = "right";
+    legibleText(ctx, text, 194, 19, `600 10px ${FONT}`, GREY);
+    ctx.textAlign = "left";
+}
+
+/** Brightness page: the level large, a bar, and the picture mode it belongs to. */
+function brightnessDial(canvas, ctx, model) {
+    pageTag(ctx, "BRIGHTNESS");
+    if (model.message) {
+        fittedText(ctx, model.message, 8, 58, "bold", 16, 10, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    legibleText(ctx, `☀ ${model.text}`, 8, 50, `bold 26px ${FONT}`, "#ffffff");
+    if (model.mode) {
+        ctx.textAlign = "right";
+        fittedText(ctx, model.mode, 194, 50, "500", 11, 9, 90, GREY);
+        ctx.textAlign = "left";
+    }
+    // Bar: track, then the level.
+    const x = 8, y = 66, w = 184, h = 8;
+    pill(ctx, x, y, w, h, "rgba(255,255,255,0.18)");
+    const level = Math.max(0, Math.min(100, model.level || 0));
+    if (level > 0) pill(ctx, x, y, Math.max(h, (w * level) / 100), h, "#ffd54f");
+    legibleText(ctx, "Turn to adjust", 8, 92, `500 10px ${FONT}`, GREY);
+    return canvas.toDataURL("image/png");
+}
+
+/** Input info page: the port (HDMI 1), the input's name, eARC and where the sound goes. */
+function infoDial(canvas, ctx, model) {
+    pageTag(ctx, "INPUT");
+    fittedText(ctx, model.port || "—", 8, 45, "bold", 22, 13, 110, "#ffffff");
+    if (model.name) {
+        ctx.textAlign = "right";
+        fittedText(ctx, model.name, 194, 45, "600", 14, 10, 80, "#d0d0d0");
+        ctx.textAlign = "left";
+    }
+    const chips = [];
+    if (model.earc === "on") chips.push({ text: "eARC ON", kind: "game" });
+    else if (model.earc === "off") chips.push({ text: "eARC OFF", kind: "sdr" });
+    drawChips(ctx, chips, 8, 58, 186, 11, 3);
+    if (model.sound) legibleText(ctx, `🔊 ${model.sound}`, 8, 94, `500 11px ${FONT}`, "#d0d0d0");
+    return canvas.toDataURL("image/png");
+}
+
 /** Inputs pane: the picked (or current) input large, then a row of input chips. */
 function inputsDial(canvas, ctx, model) {
+    if (!model.browsing) pageTag(ctx, "INPUTS");
     if (model.browsing) {
         ctx.textAlign = "right";
         legibleText(ctx, "Release to switch", 194, 19, `600 11px ${FONT}`, "#2f7bf5");

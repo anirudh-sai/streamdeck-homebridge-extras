@@ -36,7 +36,7 @@ Added in this fork:
   - Press or tap to read it again at once.
 - **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
 - **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and chips for SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper.
-  - Dial: tap for the Inputs pane; press and turn to pick an input, release to switch.
+  - Dial: tap to step through Status, Inputs (press and turn to pick, release to switch), Brightness (a Homebridge backlight bulb; turn to adjust) and Input (HDMI port, name, eARC, sound output).
   - Frame rate, QMS, VRR, ALLM and the signal format are not shown: the TV's network API does not give them.
 
 The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing, Energy and TV Status action uses them.

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.19.0.0] - 2026-12-03
+
+- **TV Status** dial pages, stepped through with a tap: Status, Inputs, Brightness, Input
+  - Brightness: pick the TV's backlight bulb from Homebridge (Brightness from); turning sets it directly, like the Adjust dial (no waiting in the plugin, Adjust dials on the same bulb follow at once). The status pane shows that brightness too
+  - Input: the HDMI port (HDMI 1), its configured name, eARC on / off and where the sound goes (eARC device, TV speakers, optical, ...)
+  - SCREEN OFF is now a red badge next to SDR / GAME
+- Helper 1.19.0: `/tv` adds `eArc` and `soundOutput` (sound settings `eArcSupport`, `soundOutput`, read live from a C3)
+
 ## [1.18.7.0] - 2026-12-03
 
 - Now Playing and Adjust dials on the same fan (e.g. the HomePod volume) follow each other at once: turning either redraws the other straight away instead of after the hold and the next Homebridge poll

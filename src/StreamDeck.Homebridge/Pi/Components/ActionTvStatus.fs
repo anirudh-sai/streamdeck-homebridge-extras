@@ -103,6 +103,29 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
     yield! inputNames model dispatch
 
+    if model.IsEncoder then
+        // Any Homebridge accessory with a brightness (the webOS TV plugin's backlight bulb).
+        let bulbs =
+            model.Accessories
+            |> Map.toArray
+            |> Array.map snd
+            |> Array.filter(fun s ->
+                s.serviceCharacteristics
+                |> Array.exists(fun c -> c.``type`` = "Brightness"))
+            |> Array.sortBy(fun s -> s.serviceName.ToLower())
+
+        Pi.select "Brightness from" [
+            prop.value(model.ActionSetting.AccessoryId |> Option.defaultValue "")
+            prop.children [
+                Html.option [ prop.value ""; prop.text "None (no Brightness page)" ]
+                for s in bulbs do
+                    Html.option [ prop.value s.uniqueId; prop.text s.serviceName ]
+            ]
+            prop.onChange(fun (value: string) ->
+                dispatch
+                <| PiMsg.SelectAccessory(if value = "" then None else Some value))
+        ]
+
     hint
-        "Status pane: power, current input (renamed above; blank: the TV's name), picture mode, brightness (OLED Pixel Brightness), SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to), HGIG or DTM. Dial: tap for the Inputs pane; press and turn to pick an input, release to switch (in a Dial Stack, it switches 1.5 s after the dial stops). The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. Frame rate, QMS, VRR, ALLM and the signal format cannot be read over the TV's network API."
+        "Dial: tap to step through the pages. Status: power, input (renamed above), picture mode, brightness, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to), HGIG or DTM, SCREEN OFF. Inputs: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops). Brightness (with a bulb picked above): turn to adjust. Input: the HDMI port, its name, eARC and where the sound goes. The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. Frame rate, QMS, VRR, ALLM and the signal format cannot be read over the TV's network API."
 ]
