@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.19.3.0] - 2026-12-03
+
+- TV Status Input page: the eARC badge shows whether the sound goes out over eARC now (eARC, ARC, or NO eARC), from the sound output. It showed the TV's eARC Support setting, which stays on with nothing connected
+
 ## [1.19.2.0] - 2026-12-03
 
 - Release of 1.16.0.0 to 1.19.1.0 (tested). The temporary TV Status event logging from 1.19.1.0 is removed

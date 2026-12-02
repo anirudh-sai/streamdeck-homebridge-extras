@@ -314,11 +314,14 @@ let model
                     message = ""
                     port = port
                     name = name
+                    // In use only when the sound goes out over (e)ARC: eArcSupport is just the
+                    // menu setting, on even with nothing connected.
                     earc =
-                        match tv.EArc with
-                        | Some "on" -> "on"
-                        | Some "off" -> "off"
-                        | _ -> ""
+                        match tv.SoundOutput, tv.EArc with
+                        | Some out, Some "on" when out.StartsWith "external_arc" -> "earc"
+                        | Some out, _ when out.StartsWith "external_arc" -> "arc"
+                        | Some _, _ -> "none"
+                        | None, _ -> ""
                     sound = tv.SoundOutput |> Option.map soundOutputName |> Option.defaultValue ""
                 |}
             elif page = "inputs" || cursor.IsSome then
