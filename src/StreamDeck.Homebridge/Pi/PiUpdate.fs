@@ -80,7 +80,8 @@ let update (msg: PiMsg) (model: PiModel) =
                 | Some x -> { model' with ActionSetting = x }
                 | None -> model'
 
-        model', Cmd.none
+        // Opening the settings page: ask the helper for its plugs (the list it already has, no new search).
+        model', loadPowerDevicesOnce model'
     | PiMsg.GlobalSettingsReceived settings ->
         let model' = {
             model with

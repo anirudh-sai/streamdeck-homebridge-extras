@@ -80,7 +80,15 @@ let private plugPicker (model: PiModel) (dispatch: PiMsg -> unit) =
         prop.children [
             Html.option [ prop.value ""; prop.text "Pick a plug" ]
             match missing with
-            | Some name -> Html.option [ prop.value selected; prop.text $"{name} (not found now)" ]
+            | Some name ->
+                // Only "not found" once the helper has answered without it.
+                let note =
+                    match model.PowerDevices with
+                    | Some(Ok _) -> " (not found now)"
+                    | Some(Error _) -> " (helper not answering)"
+                    | None -> ""
+
+                Html.option [ prop.value selected; prop.text(name + note) ]
             | None -> ()
             for device in devices do
                 Html.option [ prop.value device.Id; prop.text $"{device.Name} ({device.Kind})" ]

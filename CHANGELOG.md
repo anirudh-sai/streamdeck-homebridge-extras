@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.15.1.0] - 2026-12-02
+
+- Energy Meter settings: opening the settings page loads the helper's plug list straight away, so the chosen plug no longer shows "(not found now)" until **Find plugs again**. A plug is only marked not found once the helper has answered without it
+- Helper: a Tapo plug that misses one 10-minute search stays in the list
+
 ## [1.15.0.0] - 2026-12-02
 
 - Energy Meter reads plugs directly through the helper, not through Homebridge: Tapo plugs (P110, P115, P116M and other Matter models; watts, volts, amps and today's kWh) with the Tapo login already in Homebridge's config, Tuya plugs with TuyaLan's ids and keys (standard power DPs 18/19/20 when the plug sends them), WiZ sockets (watts), and Homebridge accessories with Eve power readings. The action's **Plug** menu lists what the helper found; **Find plugs again** makes it look again. Energy actions set up before keep working. Needs the updated helper

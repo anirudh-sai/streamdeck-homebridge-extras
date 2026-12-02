@@ -718,6 +718,10 @@ class PowerDevices:
                 for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
                     if result:
                         found[result[0]] = result[1]
+                # A plug that missed this scan (busy, Wi-Fi blip) stays listed; reads report it.
+                for key, device in self.devices.items():
+                    if device["kind"] == "Tapo" and key not in found:
+                        found[key] = device
             else:
                 LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
 
