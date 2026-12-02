@@ -654,6 +654,62 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
 
 let renderNowPlaying = renderNowPlayingWith false
 
+/// A fan's rotation speed (e.g. the HomePod volume) was just set from one dial: redraw at once
+/// every Adjust dial on it and every Now Playing strip that shows it as its volume, without
+/// waiting for the poll. Strips are drawn in the background, so the agent never waits.
+let private showFanVolume (state: PluginInnerState) (accessoryId: string) (value: int) =
+    let key = accessoryId, "RotationSpeed"
+
+    let dials =
+        match state.characteristics |> Map.tryFind key with
+        | Some ch ->
+            state.dials
+            |> Map.map(fun context dial ->
+                if
+                    dial.Setting.AccessoryId = Some accessoryId
+                    && dial.Setting.CharacteristicType = Some "RotationSpeed"
+                    && dial.LastRendered <> string value
+                then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(context, adjustFeedback ch value)
+
+                    {
+                        dial with
+                            LastRendered = string value
+                    }
+                else
+                    dial)
+        | None -> state.dials
+
+    for KeyValue(context, action) in state.nowPlaying do
+        if action.IsEncoder && action.Setting.AccessoryId = Some accessoryId then
+            let url = Domain.helperBase state.globals action.Setting
+
+            match npInfos.TryGetValue url with
+            | true, info ->
+                let replyAgent = state.replyAgent
+                let info = withVolume info (float value)
+
+                async {
+                    let! image =
+                        NowPlaying.renderDial(
+                            info,
+                            url,
+                            context,
+                            fun frame ->
+                                replyAgent.Post
+                                <| PluginCommand.SetFeedback(context, box {| canvas = frame |})
+                        )
+                        |> Async.AwaitPromise
+
+                    replyAgent.Post
+                    <| PluginCommand.SetFeedback(context, box {| canvas = image |})
+                }
+                |> Async.StartImmediate
+            | _ -> ()
+
+    { state with dials = dials }
+
 // TV Input ------------------------------------------------------------------
 
 /// How long a dial's highlighted input stays up without a press.
@@ -3101,32 +3157,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.optimisticUntil |> Map.add key (DateTime.Now + optimisticWindow)
                                 }
 
-                                // Redraw the strip from the cached answer, outside the loop.
-                                match state.nowPlaying |> Map.tryFind event.context, npInfos.TryGetValue url with
-                                | Some action, (true, info) when action.IsEncoder ->
-                                    let context = event.context
-                                    let replyAgent = state.replyAgent
-                                    let info = withVolume info target
-
-                                    async {
-                                        let! image =
-                                            NowPlaying.renderDial(
-                                                info,
-                                                url,
-                                                context,
-                                                fun frame ->
-                                                    replyAgent.Post
-                                                    <| PluginCommand.SetFeedback(context, box {| canvas = frame |})
-                                            )
-                                            |> Async.AwaitPromise
-
-                                        replyAgent.Post
-                                        <| PluginCommand.SetFeedback(context, box {| canvas = image |})
-                                    }
-                                    |> Async.StartImmediate
-                                | _ -> ()
-
-                                return! loop(renderDials state)
+                                return! loop(showFanVolume state id (int target))
                             | None ->
 
                                 let presses = min 20 (abs payload.ticks * step)
@@ -3186,6 +3217,19 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // Handle dial rotation synchronously with fire-and-forget API calls
                         // No updateActions call - use cached values for responsiveness
                         let state = processDialRotate state event payload
+
+                        // An Adjust dial on a fan: Now Playing strips showing it follow at once.
+                        let state =
+                            match Domain.tryParse<Domain.ActionSetting> payload.settings with
+                            | Some {
+                                       AccessoryId = Some id
+                                       CharacteristicType = Some "RotationSpeed"
+                                   } when event.action = Domain.ActionName.Adjust ->
+                                match Climate.number state.characteristics id "RotationSpeed" with
+                                | Some value -> showFanVolume state id (int value)
+                                | None -> state
+                            | _ -> state
+
                         return! loop state
                     | PluginEvent.SystemDidWakeUp ->
                         // Fake action triggered by timer to update buttons state

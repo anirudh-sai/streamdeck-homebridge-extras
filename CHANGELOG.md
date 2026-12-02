@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.7.0] - 2026-12-03
+
+- Now Playing and Adjust dials on the same fan (e.g. the HomePod volume) follow each other at once: turning either redraws the other straight away instead of after the hold and the next Homebridge poll
+
 ## [1.18.6.0] - 2026-12-03
 
 - Fix (1.18.5 regression): turning the Now Playing dial with a Homebridge fan as its volume made the other dials lag. It now writes the fan exactly as the Adjust dial does: sent without waiting, the value held for 3 s instead of 8 s, and the strip redrawn without holding up other dial events
