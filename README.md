@@ -1,25 +1,67 @@
-# streamdeck-homebridge
+# streamdeck-homebridge (extras)
 
-Elgato Stream Deck plugin that allow to control devices connected to Homebridge server.
+Elgato Stream Deck plugin that controls devices connected to a Homebridge server.
+This is a private fork of [sergey-tihon/streamdeck-homebridge](https://github.com/sergey-tihon/streamdeck-homebridge)
+(based on upstream 1.6.1) with extra actions for the Stream Deck+ dials and keys.
 
-Plugin allows:
+## Actions
 
-- Turn on/off devices
-- Set state of different characteristics (for example brightness, hue, saturation, color temperature, etc.)
+From upstream:
+
+- **Switch**: turn a device on or off.
+- **Set** / **Adjust**: set a characteristic (brightness, hue, saturation, colour temperature, ...) to a value, or step it.
+- **Config UI**: open Homebridge UI.
+
+Added in this fork:
+
+- **Sensor Readout**: any readable characteristic (temperature, humidity, battery, ...) on a key or dial strip.
+- **Air Quality**: rating, PM2.5 and PM10 of an air quality sensor on one dial strip. The rating is the sensor's own, unless PM2.5 or PM10 is worse. Long values shrink, then scroll once.
+- **Now Playing**: what an Apple TV is playing, with artwork, app icon and progress, through the helper (see below).
+  - Dial: press for play/pause, turn for volume.
+  - Keys: play/pause, skip back/forward (seconds configurable), previous, next. A key shows the whole cover, one quarter of a cover across a 2 × 2 block of keys, or a button icon.
+- **TV Input**: switch a TV between its inputs (HDMI ports, apps), e.g. with homebridge-webos-tv.
+  - Dial: turn to pick, press or tap to switch.
+  - Key: one input, or the next one.
+  - Rename inputs, set their order, and leave some out. A TV that is off is turned on first.
+- **AC** (e.g. LG ThinQ): temperature, mode, fan speed and swing on a dial strip, or one control per key.
+  - Power only by press-and-turn: right turns on (the AC's main switch first, if it has one), left at the lowest fan speed asks "Turn off the AC?".
+  - Tap for swing, double tap for the next mode (Cool, Dry, Viraat, Diet Cool, Fan).
+  - The mode switches are the truth for the mode. A display-light chip shows the AC's light.
+- **Air Purifier** (e.g. Dyson): fan speed 1–10 and Auto on the dial, Night mode (press-and-turn), continuous monitoring (double tap), and info pages (tap): air quality and filter life.
+  - Commands go one at a time and are checked 1 s after the dial stops, because the Dyson drops commands sent less than a second apart. While on, the fan speed decides what is shown: 0% is Auto.
+- **Energy Meter**: watts, volts, amps and kWh of one plug, read through the helper.
+  - Works with Tapo plugs (P110, P115, P116M and other Matter models), Tuya plugs, WiZ sockets and Homebridge accessories with Eve power readings.
+  - A missing reading is calculated with P = V × I and marked ≈.
+  - A switched-off plug shows OFF with its values greyed out. Watts or amps above zero while off are shown in red.
+  - Press or tap to read it again at once.
+
+The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing and Energy Meter action uses them.
+
+## The helper
+
+Now Playing and Energy Meter need a small helper on the Homebridge Mac:
+[tools/nowplaying-helper](tools/nowplaying-helper/README.md). It talks to the Apple TV
+with pyatv and reads the plugs directly, because Homebridge UI's API does not pass either on.
+It can require a username and password (Basic auth). Setup and updating are in its README.
 
 ## Installation
 
-Install from [Stream Deck App Store](https://apps.elgato.com/plugins/com.sergeytihon.homebridge) or download the `com.sergeytihon.homebridge.streamDeckPlugin` file from the [releases page](https://github.com/sergey-tihon/streamdeck-homebridge/releases), and double-click it.
+Download `com.sergeytihon.homebridge.streamDeckPlugin` from this fork's
+[releases](https://github.com/anirudh-sai/streamdeck-homebridge-extras/releases) and
+double-click it. It replaces the Homebridge plugin and keeps your existing buttons.
+For Now Playing or Energy Meter, also install `nowplaying-helper.zip` from the same
+release on the Homebridge Mac.
 
 ## Compatibility
 
-- Tested with Homebridge 1.6.0
-- Support macOS 13.1 and higher
-- Support Windows 11 and higher
-- Support Elgato Stream Deck 6.0.1 and higher
+- Homebridge 1.6 or later, with Homebridge UI
+- Stream Deck 6.5 or later, on macOS 12+ or Windows 10+. The dial actions need a Stream Deck+.
+- Helper: macOS, with the Python of Apple TV Enhanced's venv (it already has pyatv, aiohttp and cryptography)
 
 ## Credits
 
+- [sergey-tihon/streamdeck-homebridge](https://github.com/sergey-tihon/streamdeck-homebridge), the upstream plugin
 - [Homebridge](https://homebridge.io)
+- [pyatv](https://pyatv.dev)
 - [elgatosf/streamdeck-plugintemplate](https://github.com/elgatosf/streamdeck-plugintemplate)
 - [sieteunoseis/streamdeck-homebridge-switch](https://github.com/sieteunoseis/streamdeck-homebridge-switch)
