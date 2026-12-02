@@ -488,7 +488,11 @@ class TapoPlug:
             except PlugError:
                 kwh = None
             self.today = (time.monotonic(), kwh)
-        return {**readings, "kwh": kwh}
+        try:
+            on = (await self.call(session, "get_device_info")).get("device_on")
+        except PlugError:
+            on = None
+        return {**readings, "kwh": kwh, "on": on if isinstance(on, bool) else None}
 
 
 class TuyaPlug:
@@ -501,21 +505,28 @@ class TuyaPlug:
         self.version = str(conf.get("version") or "3.3")
         self.ip = conf.get("ip")
         self.lock = asyncio.Lock()  # most Tuya plugs take few connections at a time
+        outlets = conf.get("outletCount") if conf.get("type") == "MultiOutlet" else None
+        self.power_dps = (
+            [str(i) for i in range(1, int(outlets) + 1)] if outlets else [str(conf.get("dpPower") or 1)]
+        )
         self.configured = (
             (conf.get("wattsId"), conf.get("wattsDivisor") or 10),
             (conf.get("voltsId"), conf.get("voltsDivisor") or 10),
             (conf.get("ampsId"), conf.get("ampsDivisor") or 1000),
         )
 
-    def _frame(self) -> bytes:
-        payload = json.dumps(
-            {"gwId": self.dev_id, "devId": self.dev_id, "uid": self.dev_id, "t": str(int(time.time())), "dps": {}},
-            separators=(",", ":"),
-        ).encode()
+    def _frame(self, command: int = 10, seq: int = 1) -> bytes:
+        """10: DP query. 18: UPDATEDPS, which makes the plug measure power again and push it;
+        without it the plug answers DP queries with values it measured a while ago."""
+        if command == 18:
+            body = {"dpId": [18, 19, 20]}
+        else:
+            body = {"gwId": self.dev_id, "devId": self.dev_id, "uid": self.dev_id, "t": str(int(time.time())), "dps": {}}
+        payload = json.dumps(body, separators=(",", ":")).encode()
         if self.version == "3.3":
             encryptor = Cipher(algorithms.AES(self.key), modes.ECB()).encryptor()
             payload = encryptor.update(_pad(payload)) + encryptor.finalize()
-        head = struct.pack(">IIII", 0x000055AA, 1, 10, len(payload) + 8)
+        head = struct.pack(">IIII", 0x000055AA, seq, command, len(payload) + 8)
         crc = zlib.crc32(head + payload) & 0xFFFFFFFF
         return head + payload + struct.pack(">II", crc, 0x0000AA55)
 
@@ -533,8 +544,9 @@ class TuyaPlug:
         except ValueError:
             return None
 
-    async def dps(self, host=None) -> dict:
-        """The device's data points, or PlugError. host: try this address instead of the known one."""
+    async def dps(self, host=None, refresh: bool = False) -> dict:
+        """The device's data points, or PlugError. host: try this address instead of the known one.
+        refresh: ask the plug to measure power again first (3.3 only)."""
         if self.version not in ("3.1", "3.3"):
             raise PlugError(f"Tuya protocol {self.version} is not supported")
         host = host or self.ip
@@ -543,7 +555,12 @@ class TuyaPlug:
         async with self.lock:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(host, 6668), 3)
             try:
-                writer.write(self._frame())
+                pushed = {}  # fresh values the plug pushes (command 8) after UPDATEDPS
+                if refresh and self.version == "3.3":
+                    writer.write(self._frame(18, 1))
+                    await writer.drain()
+                    await asyncio.sleep(0.4)  # measured: the push comes ~0.3 s later
+                writer.write(self._frame(10, 2))
                 await writer.drain()
                 data = b""
                 while True:
@@ -556,7 +573,7 @@ class TuyaPlug:
                         if start < 0:
                             data = b""
                             break
-                        _, _, length = struct.unpack(">III", data[start + 4 : start + 16])
+                        _, command, length = struct.unpack(">III", data[start + 4 : start + 16])
                         end = start + 16 + length
                         if end > len(data):
                             break
@@ -566,7 +583,10 @@ class TuyaPlug:
                             continue  # an empty acknowledgement
                         decoded = self._decode(body)
                         if isinstance(decoded, dict) and isinstance(decoded.get("dps"), dict):
-                            return decoded["dps"]
+                            if command == 10:
+                                return {**decoded["dps"], **pushed}
+                            pushed.update(decoded["dps"])
+                            continue
                         if decoded is None:
                             raise PlugError("Tuya plug did not accept the key")
             finally:
@@ -589,8 +609,18 @@ class TuyaPlug:
             "kwh": None,
         }
 
+    def is_on(self, dps: dict):
+        """On when its power DP is on (a strip: any outlet). None when the plug does not say."""
+        states = [dps.get(dp) for dp in self.power_dps]
+        states = [s for s in states if isinstance(s, bool)]
+        return any(states) if states else None
+
     async def read(self, _session) -> dict:
-        return self.readings(await self.dps())
+        try:
+            dps = await self.dps(refresh=True)
+        except Exception:
+            dps = await self.dps()  # a plug that does not take UPDATEDPS: values as they are
+        return {**self.readings(dps), "on": self.is_on(dps)}
 
 
 def _wiz_request(host: str, method: str) -> dict:
@@ -615,7 +645,15 @@ class WizSocket:
 
     async def read(self, _session) -> dict:
         result = await self.call("getPower")
-        return {**NO_READINGS, "watts": _number(result.get("power"), 1000)}
+        try:
+            state = (await self.call("getPilot")).get("state")
+        except PlugError:
+            state = None
+        return {
+            **NO_READINGS,
+            "watts": _number(result.get("power"), 1000),
+            "on": state if isinstance(state, bool) else None,
+        }
 
 
 class HapPlug:
@@ -629,7 +667,14 @@ class HapPlug:
             data = await self.hap.accessories(session, "127.0.0.1", self.port)
         except web.HTTPException as exc:
             raise PlugError(exc.text) from exc
-        return power_of(data, self.aid)
+        on = None
+        for accessory in data.get("accessories", []):
+            if accessory.get("aid") == self.aid:
+                for service in accessory.get("services", []):
+                    for c in service.get("characteristics", []):
+                        if str(c.get("type", "")).upper() in ("25", "00000025-0000-1000-8000-0026BB765291"):
+                            on = bool(c.get("value")) if c.get("value") is not None else None
+        return {**power_of(data, self.aid), "on": on}
 
 
 def local_subnet() -> str:

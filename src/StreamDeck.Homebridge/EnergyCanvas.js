@@ -7,6 +7,8 @@ const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
 const ACCENT = "#ffd54f";
 const COMPUTED = "#b0bec5";
+const DIM = "#6b6b6b";
+const ALERT = "#ff5252";
 
 /**
  * Readings of one plug from the helper's /power. query: "device=<id>" (a plug the helper
@@ -141,20 +143,47 @@ function valueWithUnit(ctx, r, x, y, size, maxWidth, align) {
     const total = vw + 3 + uw2;
     const left = align === "right" ? x - total : align === "center" ? x - total / 2 : x;
     ctx.textAlign = "left";
-    legibleText(ctx, shown(r), left, y, vFont, r.computed ? COMPUTED : "#ffffff");
-    legibleText(ctx, r.unit, left + vw + 3, y, uFont, GREY);
+    // Plug off: values greyed out, except power still flowing, which is red.
+    const color = r.alert ? ALERT : r.dim ? DIM : r.computed ? COMPUTED : "#ffffff";
+    legibleText(ctx, shown(r), left, y, vFont, color);
+    legibleText(ctx, r.unit, left + vw + 3, y, uFont, r.alert ? ALERT : r.dim ? DIM : GREY);
     return total;
 }
 
 /**
- * model: { title, readings: [{ key, text, unit, computed }], message }
- * The first reading is the large one; the rest are listed beside it.
+ * model: { title, readings: [{ key, text, unit, computed, dim, alert }], message, off }
+ * The first reading is the large one; the rest are listed beside it. off: the plug is
+ * switched off (an OFF badge; the plugin marks readings dim, or alert if power still flows).
  */
+
+/** "OFF" pill whose right edge is at x. Returns its width. */
+function offBadge(ctx, x, y, size, alert) {
+    ctx.save();
+    ctx.font = `bold ${size}px ${FONT}`;
+    const w = ctx.measureText("OFF").width + size;
+    const h = size + 6;
+    ctx.fillStyle = alert ? "rgba(255,82,82,0.25)" : "rgba(158,158,158,0.25)";
+    const r = h / 2;
+    const top = y - h + 3;
+    ctx.beginPath();
+    ctx.arc(x - w + r, top + r, r, Math.PI / 2, (3 * Math.PI) / 2);
+    ctx.arc(x - r, top + r, r, (3 * Math.PI) / 2, Math.PI / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = alert ? ALERT : "#bdbdbd";
+    ctx.textAlign = "center";
+    ctx.fillText("OFF", x - w / 2, y - 1);
+    ctx.restore();
+    return w;
+}
+
 export function renderDial(model) {
     const [canvas, ctx] = newCanvas(200, 100);
-    bolt(ctx, 6, 6, 15, ACCENT);
+    const alert = model.readings.some((r) => r.alert);
+    bolt(ctx, 6, 6, 15, model.off ? (alert ? ALERT : DIM) : ACCENT);
+    const badge = model.off ? offBadge(ctx, 194, 19, 10, alert) + 6 : 0;
     ctx.textAlign = "left";
-    fittedText(ctx, model.title, 24, 19, "500", 12, 10, 168, "#d0d0d0");
+    fittedText(ctx, model.title, 24, 19, "500", 12, 10, 168 - badge, "#d0d0d0");
 
     if (model.message) {
         fittedText(ctx, model.message, 8, 62, "bold", 18, 11, 184, GREY);
@@ -171,7 +200,7 @@ export function renderDial(model) {
         const ys = rest.length === 1 ? [72] : rest.length === 2 ? [52, 80] : [44, 66, 88];
         rest.slice(0, 3).forEach((r, i) => valueWithUnit(ctx, r, 194, ys[i], 18, 76, "right"));
     }
-    if (model.readings.some((r) => r.computed)) {
+    if (!model.off && model.readings.some((r) => r.computed)) {
         ctx.textAlign = "right";
         legibleText(ctx, "≈ calculated", 194, 19, `500 10px ${FONT}`, COMPUTED);
         ctx.textAlign = "left";
@@ -181,9 +210,11 @@ export function renderDial(model) {
 
 export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
-    bolt(ctx, 10, 10, 20, ACCENT);
+    const alert = model.readings.some((r) => r.alert);
+    bolt(ctx, 10, 10, 20, model.off ? (alert ? ALERT : DIM) : ACCENT);
+    const badge = model.off ? offBadge(ctx, 138, 27, 12, alert) + 4 : 0;
     ctx.textAlign = "left";
-    fittedText(ctx, model.title, 34, 27, "600", 16, 10, 104, "#d0d0d0");
+    fittedText(ctx, model.title, 34, 27, "600", 16, 10, 104 - badge, "#d0d0d0");
 
     if (model.message) {
         ctx.textAlign = "center";

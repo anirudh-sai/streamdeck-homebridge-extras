@@ -1913,6 +1913,10 @@ let renderEnergy(state: PluginInnerState) =
 
                             let chosen = setting.EnergyReadings |> Option.defaultValue Energy.readingKeys
 
+                            // Switched off: values greyed out, except watts or amps above zero (power
+                            // still flowing), which are red. Volts stay grey: an off plug still sees the mains.
+                            let off = power.On = Some false
+
                             let readings =
                                 Energy.readingKeys
                                 |> Array.filter(fun k -> Array.contains k chosen)
@@ -1920,11 +1924,15 @@ let renderEnergy(state: PluginInnerState) =
                                     values
                                     |> Map.tryFind k
                                     |> Option.map(fun (value, computed) ->
+                                        let alert = off && (k = "W" || k = "A") && value > 0.0
+
                                         box {|
                                             key = k
                                             text = Energy.format k value
                                             unit = k
                                             computed = computed
+                                            dim = off && not alert
+                                            alert = alert
                                         |}))
 
                             // The helper's current name for the plug, unless the action has a label.
@@ -1938,7 +1946,8 @@ let renderEnergy(state: PluginInnerState) =
                                     box {|
                                         title = title
                                         readings = [||]
-                                        message = "Not reported"
+                                        message = (if off then "Off" else "Not reported")
+                                        off = off
                                     |}
                             else
                                 return
@@ -1946,6 +1955,7 @@ let renderEnergy(state: PluginInnerState) =
                                         title = title
                                         readings = readings
                                         message = ""
+                                        off = off
                                     |}
                     }
 

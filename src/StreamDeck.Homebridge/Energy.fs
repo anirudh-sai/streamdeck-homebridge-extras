@@ -21,6 +21,8 @@ let readingName(key: string) =
 type Power = {
     /// The plug's name, when the helper reads the plug itself.
     Name: string option
+    /// Whether the plug is switched on. None: the plug does not say.
+    On: bool option
     Watts: float option
     Volts: float option
     Amps: float option
@@ -58,6 +60,10 @@ let fetchPower (helperUrl: string) (query: string) =
                 Name =
                     match name with
                     | :? string as n when n <> "" -> Some n
+                    | _ -> None
+                On =
+                    match result?on: obj with
+                    | :? bool as b -> Some b
                     | _ -> None
                 Watts = field result "watts"
                 Volts = field result "volts"

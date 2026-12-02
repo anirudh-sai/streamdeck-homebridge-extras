@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.15.2.0] - 2026-12-02
+
+- Energy Meter, Tuya plugs: readings now change. A Tuya plug answers a plain query with values it measured a while ago, so the helper asks it to measure again (UPDATEDPS) before every read
+- Energy Meter: a switched-off plug shows an **OFF** badge with its values greyed out. If it still shows watts or amps above zero while off, those are red (volts stay grey: an off plug still sees the mains). Needs the updated helper, which now reports on/off for Tapo, Tuya, WiZ and Homebridge plugs
+
 ## [1.15.1.0] - 2026-12-02
 
 - Energy Meter settings: opening the settings page loads the helper's plug list straight away, so the chosen plug no longer shows "(not found now)" until **Find plugs again**. A plug is only marked not found once the helper has answered without it
