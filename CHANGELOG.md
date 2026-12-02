@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.16.1.0] - 2026-12-02
+
+- Lower memory use: the plugin no longer logs every event and command to its console. Most commands carry a key or strip image, and the console kept everything logged, so memory grew all the time (faster since the Energy reads run in the background)
+- Short delays (dial sends, double-tap windows, purifier checks) share one background timer instead of starting a new one each time
+
 ## [1.16.0.0] - 2026-12-02
 
 - **Energy Total** (dial strip or key): tick any number of plugs the helper can read, and see their total power, current and energy, with the average voltage. A total that covers only some of the plugs, or was calculated, is marked ≈. The strip shows how many plugs answered ("3 of 4 plugs"), and OFF when every plug is off. Press or tap to read them all again at once

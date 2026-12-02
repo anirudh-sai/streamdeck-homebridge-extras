@@ -131,15 +131,28 @@ let private startTicker (ms: int) (onTick: unit -> unit) : (unit -> unit) = jsNa
 /// Calls onDone once after ms milliseconds. Runs in a Web Worker for the same reason as
 /// startTicker: window.setTimeout in the hidden plugin page fires late. Short delays
 /// (double-tap window, temperature send) must be on time.
+/// One shared Worker runs every delay (a new Worker per delay cost memory on every dial tick).
 [<Emit("""(function (ms, onDone) {
-    try {
-        var src = "setTimeout(function () { postMessage(0); }, " + ms + ");";
-        var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-        var worker = new Worker(url);
-        worker.onmessage = function () { worker.terminate(); URL.revokeObjectURL(url); onDone(); };
-    } catch (e) {
-        setTimeout(onDone, ms);
+    var t = globalThis.__homebridgeDelays;
+    if (!t) {
+        t = globalThis.__homebridgeDelays = { worker: null, next: 1, pending: new Map() };
+        try {
+            var src = "onmessage = function (e) { var d = e.data; setTimeout(function () { postMessage(d.id); }, d.ms); };";
+            var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+            t.worker = new Worker(url);
+            t.worker.onmessage = function (e) {
+                var done = t.pending.get(e.data);
+                t.pending.delete(e.data);
+                if (done) done();
+            };
+        } catch (e) {
+            t.worker = null;
+        }
     }
+    if (!t.worker) { setTimeout(onDone, ms); return; }
+    var id = t.next++;
+    t.pending.set(id, onDone);
+    t.worker.postMessage({ id: id, ms: ms });
 })($0, $1)""")>]
 let private afterDelay (ms: int) (onDone: unit -> unit) : unit = jsNative
 
@@ -2331,8 +2344,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
             and loop state =
                 async {
+                    // Not logged: events arrive many times a second (dials, timers, background
+                    // reads), and the console keeps every logged object, so the plugin's memory grew.
                     let! msg = inbox.Receive()
-                    console.log($"Plugin message is: %A{msg}", msg)
 
                     match msg with
                     | PluginEvent.DidReceiveGlobalSettings settings ->

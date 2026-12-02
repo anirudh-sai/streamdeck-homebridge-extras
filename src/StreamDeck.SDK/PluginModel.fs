@@ -95,8 +95,9 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
 
         let rec loop() =
             async {
+                // Not logged: most commands carry a key or strip image (a PNG data URL), and the
+                // console keeps everything logged, so logging them grew the plugin's memory steadily.
                 let! msg = inbox.Receive()
-                console.log($"Plugin sent event %A{msg}", msg)
 
                 match msg with
                 | PluginCommand.GetGlobalSettings ->
