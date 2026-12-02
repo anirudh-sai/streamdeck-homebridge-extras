@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.6.0] - 2026-12-03
+
+- Fix (1.18.5 regression): turning the Now Playing dial with a Homebridge fan as its volume made the other dials lag. It now writes the fan exactly as the Adjust dial does: sent without waiting, the value held for 3 s instead of 8 s, and the strip redrawn without holding up other dial events
+
 ## [1.18.5.0] - 2026-12-03
 
 - Now Playing dial with **Volume from** set to a Homebridge fan: turning sets that fan's rotation speed directly, like the Adjust dial (characteristic step x the Volume step setting per detent), instead of sending Apple TV volume presses

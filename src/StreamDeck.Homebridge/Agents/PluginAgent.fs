@@ -3075,9 +3075,58 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                     |> min(ch.maxValue |> Option.map float |> Option.defaultValue 100.0)
                                     |> max(ch.minValue |> Option.map float |> Option.defaultValue 0.0)
 
-                                let state = writeAc state event.context id "RotationSpeed" target
-                                let! state = renderNowPlayingWith true state
-                                return! loop state
+                                // Exactly as the Adjust dial: send without waiting, keep the value for
+                                // optimisticWindow, and never wait in this loop (other dials queue behind it).
+                                match state.client with
+                                | Some client ->
+                                    async {
+                                        match! client.SetAccessoryCharacteristic id "RotationSpeed" (int target) with
+                                        | Ok _ -> ()
+                                        | Error e -> console.error($"Now Playing volume error: {e}")
+                                    }
+                                    |> Async.StartImmediate
+                                | None -> ()
+
+                                let key = id, "RotationSpeed"
+
+                                let state = {
+                                    state with
+                                        characteristics =
+                                            state.characteristics
+                                            |> Map.add key {
+                                                ch with
+                                                    value = Some(box(int target))
+                                            }
+                                        optimisticUntil =
+                                            state.optimisticUntil |> Map.add key (DateTime.Now + optimisticWindow)
+                                }
+
+                                // Redraw the strip from the cached answer, outside the loop.
+                                match state.nowPlaying |> Map.tryFind event.context, npInfos.TryGetValue url with
+                                | Some action, (true, info) when action.IsEncoder ->
+                                    let context = event.context
+                                    let replyAgent = state.replyAgent
+                                    let info = withVolume info target
+
+                                    async {
+                                        let! image =
+                                            NowPlaying.renderDial(
+                                                info,
+                                                url,
+                                                context,
+                                                fun frame ->
+                                                    replyAgent.Post
+                                                    <| PluginCommand.SetFeedback(context, box {| canvas = frame |})
+                                            )
+                                            |> Async.AwaitPromise
+
+                                        replyAgent.Post
+                                        <| PluginCommand.SetFeedback(context, box {| canvas = image |})
+                                    }
+                                    |> Async.StartImmediate
+                                | _ -> ()
+
+                                return! loop(renderDials state)
                             | None ->
 
                                 let presses = min 20 (abs payload.ticks * step)
