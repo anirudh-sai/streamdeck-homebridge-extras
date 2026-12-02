@@ -212,6 +212,10 @@ let pages(hasBrightness: bool) = [|
     "info"
 |]
 
+/// The TV's eARC port (HDMI 2 on LG's 2020-2024 OLEDs). Sound sent over eARC is named after
+/// what is on it.
+let earcPort = "HDMI_2"
+
 /// "HDMI_1" -> "HDMI 1".
 let portName(id: string) =
     id.Replace("_", " ")
@@ -341,7 +345,16 @@ let model
                         | Some out, _ when out.StartsWith "external_arc" -> "arc"
                         | Some _, _ -> "none"
                         | None, _ -> ""
-                    sound = tv.SoundOutput |> Option.map soundOutputName |> Option.defaultValue ""
+                    sound =
+                        match tv.SoundOutput with
+                        | Some out when out.StartsWith "external_arc" ->
+                            // Over eARC: the name of the eARC port's input (the receiver or soundbar).
+                            tv.Inputs
+                            |> Array.tryFind(fun i -> i.Id = earcPort)
+                            |> Option.map(nameOf names)
+                            |> Option.defaultValue(soundOutputName out)
+                        | Some out -> soundOutputName out
+                        | None -> ""
                 |}
             elif page = "inputs" || cursor.IsSome then
                 let inputs = switchable order hidden tv

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.19.5.0] - 2026-12-03
+
+- TV Status Input page: with the sound on eARC, the sound line names the device on the eARC port (HDMI 2): your name for that input, else the TV's
+
 ## [1.19.4.0] - 2026-12-03
 
 - TV Status: reorder, rename and hide inputs. The settings list the TV's inputs with a checkbox (on the Inputs page or not), a name box and up / down buttons; the Inputs page follows that order
