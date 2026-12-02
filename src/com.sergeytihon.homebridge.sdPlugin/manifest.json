@@ -210,6 +210,27 @@
       "SupportedInMultiActions": false,
       "Tooltip": "Power, voltage, current and energy of a plug that measures them (read through the helper).",
       "UUID": "com.sergeytihon.homebridge.energy"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Energy Total",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/energytotal.json",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Total power, current and energy of a list of plugs, with their average voltage (read through the helper).",
+      "UUID": "com.sergeytihon.homebridge.energytotal"
     }
   ],
   "Category": "Homebridge",

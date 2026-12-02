@@ -62,6 +62,7 @@ type PiMsg =
     | LoadPowerDevices of rescan: bool
     | SetPowerDevices of Result<Energy.PowerDevice[], string>
     | SelectPowerDevice of Energy.PowerDevice option
+    | TogglePowerDeviceInList of Energy.PowerDevice
     | SelectKeyInput of inputId: int option
     | EmitEvent of payload: int option
 

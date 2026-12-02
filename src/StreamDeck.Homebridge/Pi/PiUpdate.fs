@@ -51,7 +51,7 @@ let sdDispatch msg (model: PiModel) =
 /// Energy: asks the helper for its plugs the first time the settings page has what it needs.
 let loadPowerDevicesOnce(model: PiModel) =
     if
-        model.ActionType = Some Domain.ActionName.Energy
+        (model.ActionType |> Option.exists Domain.ActionName.isEnergy)
         && model.PowerDevices.IsNone
         && not model.PowerDevicesLoading
         && model.GlobalsLoaded
@@ -448,6 +448,30 @@ let update (msg: PiMsg) (model: PiModel) =
                 PowerDevicesLoading = false
         },
         Cmd.none
+    | PiMsg.TogglePowerDeviceInList device ->
+        let current = model.ActionSetting.PowerDeviceList |> Option.defaultValue [||]
+
+        let list =
+            if current |> Array.exists(fun p -> p.Id = device.Id) then
+                current |> Array.filter(fun p -> p.Id <> device.Id)
+            else
+                Array.append current [|
+                    {
+                        Domain.PlugRef.Id = device.Id
+                        Domain.PlugRef.Name = device.Name
+                    }
+                |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        PowerDeviceList = Some list
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.SelectPowerDevice device ->
         let model' = {
             model with

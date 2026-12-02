@@ -37,6 +37,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                                 Html.option [ prop.value Domain.ActionName.Ac; prop.text "AC" ]
                                 Html.option [ prop.value Domain.ActionName.Purifier; prop.text "Air Purifier" ]
                                 Html.option [ prop.value Domain.ActionName.Energy; prop.text "Energy Meter" ]
+                                Html.option [ prop.value Domain.ActionName.EnergyTotal; prop.text "Energy Total" ]
                             ]
                             prop.onChange(fun value ->
                                 let msg = if value = "DEFAULT" then None else Some value
@@ -53,6 +54,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                     | Some Domain.ActionName.Ac -> yield! PiActionAc.view model dispatch
                     | Some Domain.ActionName.Purifier -> yield! PiActionPurifier.view model dispatch
                     | Some Domain.ActionName.Energy -> yield! PiActionEnergy.view model dispatch
+                    | Some Domain.ActionName.EnergyTotal -> yield! PiActionEnergy.totalView model dispatch
                     | Some ty -> Html.p [ prop.text $"Unsupported action type {ty}" ]
 
                     Pi.button "Logout" (fun _ -> dispatch <| PiMsg.Logout)

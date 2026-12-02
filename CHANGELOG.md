@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.16.0.0] - 2026-12-02
+
+- **Energy Total** (dial strip or key): tick any number of plugs the helper can read, and see their total power, current and energy, with the average voltage. A total that covers only some of the plugs, or was calculated, is marked ≈. The strip shows how many plugs answered ("3 of 4 plugs"), and OFF when every plug is off. Press or tap to read them all again at once
+- Energy Meter: no more lag. Readings were fetched one plug after another while the whole plugin waited (several seconds with many plugs, freezing every dial and key, e.g. the Air Purifier strip). They are now fetched in the background, all at once, and each button redraws when its reading arrives
+
 ## [1.15.5.0] - 2026-12-02
 
 - Energy Meter: pressing the key, or pressing or tapping the dial, shows "Refreshing…" at once and reads that plug fresh (the helper skips its 2 s cache; Tuya plugs re-measure), then redraws. With an older helper the press still refreshes, from its cache

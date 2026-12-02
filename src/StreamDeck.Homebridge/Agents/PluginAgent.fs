@@ -1668,6 +1668,18 @@ let private purifierMaxCommands = 6
 /// Set by the agent: posts a Timer event for a context after a delay (ms).
 let private scheduleTimer = ref(fun (_: string) (_: string) (_: int) -> ())
 
+// Energy readings are fetched in the background so the agent never waits on the network
+// (with many plugs, waiting froze every dial and key for seconds). Each answer lands here,
+// keyed "helper url|query", and an "energy" Timer event redraws from it.
+let private energyResults =
+    System.Collections.Generic.Dictionary<string, Energy.Fetched * DateTime>()
+
+let private energyInFlight = System.Collections.Generic.HashSet<string>()
+/// Energy actions pressed: they show "Refreshing…" until their fresh reads are back.
+let private energyRefreshing = System.Collections.Generic.HashSet<string>()
+let mutable private energyRedrawPending = false
+let private postEnergyRedraw = ref(fun () -> ())
+
 let mutable private purifierVersion = 0
 
 /// Where the fan is going: the pending target, else what the purifier reports.
@@ -1864,7 +1876,6 @@ let private postEnergy (state: PluginInnerState) (context: string) (isEncoder: b
 /// fresh: actions just pressed, whose plug the helper reads now rather than from its cache.
 let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
     async {
-        let fetched = ref Map.empty
         let actions = ref state.energyActions
 
         for context, action in Map.toList state.energyActions do
@@ -1886,96 +1897,179 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                     message = text
                 |}
 
-            // A plug the helper reads itself, else (settings from before 1.15) a Homebridge accessory.
-            let query =
-                match setting.PowerDevice with
-                | Some device -> Some("device=" + Uri.EscapeDataString device)
-                | None ->
-                    setting.AccessoryId
-                    |> Option.bind(fun id -> state.serviceBridges.TryFind id)
-                    |> Option.map(fun (bridge, aid) -> $"bridge={Uri.EscapeDataString bridge}&aid={aid}")
+            let url = Domain.helperBase state.globals setting
+
+            // The latest answer for a plug, never waiting: a stale one (or a pressed action's)
+            // is fetched again in the background, and its arrival redraws. One fetch per plug at
+            // a time, shared by every action showing that plug.
+            let keys = ResizeArray<string>()
+
+            let fetch(query: string) =
+                async {
+                    let key = $"{url}|{query}"
+                    keys.Add key
+
+                    let cached =
+                        match energyResults.TryGetValue key with
+                        | true, value -> Some value
+                        | _ -> None
+
+                    let maxAge = max 1.0 (float state.updateInterval - 0.5)
+
+                    let stale =
+                        fresh.Contains context
+                        || cached
+                           |> Option.forall(fun (_, at) -> (DateTime.Now - at).TotalSeconds >= maxAge)
+
+                    if stale && not(energyInFlight.Contains key) then
+                        energyInFlight.Add key |> ignore
+
+                        let query = if fresh.Contains context then query + "&fresh=1" else query
+
+                        async {
+                            let! result = Energy.fetchPower url query
+                            energyResults[key] <- (result, DateTime.Now)
+                            energyInFlight.Remove key |> ignore
+                            postEnergyRedraw.Value()
+                        }
+                        |> Async.StartImmediate
+
+                    return cached |> Option.map fst
+                }
+
+            let chosen = setting.EnergyReadings |> Option.defaultValue Energy.readingKeys
+
+            // Switched off: values greyed out, except watts or amps above zero (power still
+            // flowing), which are red. Volts stay grey: an off plug still sees the mains.
+            let readingsOf (values: Map<string, float * bool>) (off: bool) =
+                Energy.readingKeys
+                |> Array.filter(fun k -> Array.contains k chosen)
+                |> Array.choose(fun k ->
+                    values
+                    |> Map.tryFind k
+                    |> Option.map(fun (value, computed) ->
+                        let alert = off && (k = "W" || k = "A") && value > 0.0
+
+                        box {|
+                            key = k
+                            text = Energy.format k value
+                            unit = k
+                            computed = computed
+                            dim = off && not alert
+                            alert = alert
+                        |}))
+
+            let shown (title: string) (readings: obj[]) (off: bool) (note: string) =
+                box {|
+                    title = title
+                    readings = readings
+                    message =
+                        if readings.Length > 0 then ""
+                        elif off then "Off"
+                        else "Not reported"
+                    off = off
+                    note = note
+                |}
 
             let! model =
-                match query with
-                | None ->
+                match setting.PowerDeviceList with
+                | Some plugs when plugs.Length > 0 ->
+                    // Energy Total: the listed plugs added up.
                     async {
-                        return
-                            message(
-                                if setting.AccessoryId.IsSome then
-                                    "Plug not found"
+                        let title = label |> Option.defaultValue "Total"
+                        let results = ResizeArray()
+
+                        for plug in plugs do
+                            match! fetch("device=" + Uri.EscapeDataString plug.Id) with
+                            | Some result -> results.Add result
+                            | None -> () // not answered yet
+
+                        let powers =
+                            results
+                            |> Seq.choose (function
+                                | Energy.Readings p -> Some p
+                                | _ -> None)
+                            |> List.ofSeq
+
+                        let firstError =
+                            results
+                            |> Seq.tryPick (function
+                                | Energy.HelperOffline e -> Some e
+                                | _ -> None)
+
+                        if powers.IsEmpty then
+                            return
+                                box {|
+                                    title = title
+                                    readings = [||]
+                                    message =
+                                        if results.Count = 0 then
+                                            "Loading…"
+                                        else
+                                            firstError |> Option.defaultValue "No power readings"
+                                |}
+                        else
+                            // Off only when every plug that answered is off.
+                            let off = powers |> List.forall(fun p -> p.On = Some false)
+
+                            let note =
+                                if powers.Length = plugs.Length then
+                                    $"{plugs.Length} plugs"
                                 else
-                                    "Pick a plug"
-                            )
+                                    $"{powers.Length} of {plugs.Length} plugs"
+
+                            return shown title (readingsOf (Energy.total powers) off) off note
                     }
-                | Some query ->
-                    async {
-                        let url = Domain.helperBase state.globals setting
-                        let query = if fresh.Contains context then query + "&fresh=1" else query
-                        let key = $"{url}|{query}"
+                | Some _ -> async { return message "Add plugs" }
+                | None ->
+                    // A plug the helper reads itself, else (settings from before 1.15) a Homebridge accessory.
+                    let query =
+                        match setting.PowerDevice with
+                        | Some device -> Some("device=" + Uri.EscapeDataString device)
+                        | None ->
+                            setting.AccessoryId
+                            |> Option.bind(fun id -> state.serviceBridges.TryFind id)
+                            |> Option.map(fun (bridge, aid) -> $"bridge={Uri.EscapeDataString bridge}&aid={aid}")
 
-                        let! result =
-                            match fetched.Value |> Map.tryFind key with
-                            | Some result -> async { return result }
-                            | None ->
-                                async {
-                                    let! result = Energy.fetchPower url query
-                                    fetched.Value <- fetched.Value |> Map.add key result
-                                    return result
-                                }
+                    match query with
+                    | None ->
+                        async {
+                            return
+                                message(
+                                    if setting.AccessoryId.IsSome then
+                                        "Plug not found"
+                                    else
+                                        "Pick a plug"
+                                )
+                        }
+                    | Some query ->
+                        async {
+                            match! fetch query with
+                            | None -> return message "Loading…"
+                            | Some(Energy.HelperOffline error) -> return message error
+                            | Some Energy.NoReadings -> return message "No power readings"
+                            | Some(Energy.Readings power) ->
+                                let off = power.On = Some false
 
-                        match result with
-                        | Energy.HelperOffline error -> return message error
-                        | Energy.NoReadings -> return message "No power readings"
-                        | Energy.Readings power ->
-                            let values = Energy.complete power
+                                // The helper's current name for the plug, unless the action has a label.
+                                let title =
+                                    match label, power.Name with
+                                    | None, Some name -> name
+                                    | _ -> title
 
-                            let chosen = setting.EnergyReadings |> Option.defaultValue Energy.readingKeys
+                                return shown title (readingsOf (Energy.complete power) off) off ""
+                        }
 
-                            // Switched off: values greyed out, except watts or amps above zero (power
-                            // still flowing), which are red. Volts stay grey: an off plug still sees the mains.
-                            let off = power.On = Some false
-
-                            let readings =
-                                Energy.readingKeys
-                                |> Array.filter(fun k -> Array.contains k chosen)
-                                |> Array.choose(fun k ->
-                                    values
-                                    |> Map.tryFind k
-                                    |> Option.map(fun (value, computed) ->
-                                        let alert = off && (k = "W" || k = "A") && value > 0.0
-
-                                        box {|
-                                            key = k
-                                            text = Energy.format k value
-                                            unit = k
-                                            computed = computed
-                                            dim = off && not alert
-                                            alert = alert
-                                        |}))
-
-                            // The helper's current name for the plug, unless the action has a label.
-                            let title =
-                                match label, power.Name with
-                                | None, Some name -> name
-                                | _ -> title
-
-                            if readings.Length = 0 then
-                                return
-                                    box {|
-                                        title = title
-                                        readings = [||]
-                                        message = (if off then "Off" else "Not reported")
-                                        off = off
-                                    |}
-                            else
-                                return
-                                    box {|
-                                        title = title
-                                        readings = readings
-                                        message = ""
-                                        off = off
-                                    |}
-                    }
+            // A pressed action shows "Refreshing…" until its fresh reads are back.
+            let model =
+                if energyRefreshing.Contains context then
+                    if keys |> Seq.exists energyInFlight.Contains then
+                        message "Refreshing…"
+                    else
+                        energyRefreshing.Remove context |> ignore
+                        model
+                else
+                    model
 
             let signature = Energy.signature model
 
@@ -2015,10 +2109,14 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
             let setting = action.Setting
 
             let title =
-                [ setting.Label; setting.PowerDeviceName ]
+                [
+                    setting.Label
+                    if setting.PowerDeviceList.IsNone then
+                        setting.PowerDeviceName
+                ]
                 |> List.choose id
                 |> List.tryFind(fun t -> t.Trim() <> "")
-                |> Option.defaultValue "Energy"
+                |> Option.defaultValue(if setting.PowerDeviceList.IsSome then "Total" else "Energy")
 
             box {|
                 title = title
@@ -2026,6 +2124,8 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
                 message = "Refreshing…"
             |}
             |> postEnergy state context action.IsEncoder
+
+            energyRefreshing.Add context |> ignore
 
             let state = {
                 state with
@@ -2097,6 +2197,13 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
     scheduleTimer.Value <-
         fun context name ms -> afterDelay ms (fun () -> agent.Value.Post(PluginEvent.Timer(context, name)))
 
+    // A background energy read came back: one redraw, however many arrive meanwhile.
+    postEnergyRedraw.Value <-
+        fun () ->
+            if not energyRedrawPending then
+                energyRedrawPending <- true
+                agent.Value.Post(PluginEvent.Timer("", "energy"))
+
     let updateTimer(state: PluginInnerState) =
         state.stopTimer |> Option.iter(fun stop -> stop())
 
@@ -2147,6 +2254,15 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                 {
                     setting with
                         CharacteristicType = Some "AirQuality"
+                }
+            // Energy Total always draws as a list ("Add plugs" while it is empty).
+            elif
+                event.action = Domain.ActionName.EnergyTotal
+                && setting.PowerDeviceList.IsNone
+            then
+                {
+                    setting with
+                        PowerDeviceList = Some [||]
                 }
             else
                 setting
@@ -2416,6 +2532,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | None -> state
 
                         return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(_, "energy") ->
+                        energyRedrawPending <- false
+                        let! state = renderEnergy state
+                        return! loop state
                     | PluginEvent.Timer(context, name) when name.StartsWith "pusync:" ->
                         let! state = syncPurifier state context (int(name.Substring 7))
                         return! loop(renderPurifierActions state)
@@ -2437,7 +2557,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop(renderPurifierActions state)
                     | PluginEvent.DidReceiveSettings(event, payload) when
                         event.action = Domain.ActionName.Purifier
-                        || event.action = Domain.ActionName.Energy
+                        || Domain.ActionName.isEnergy event.action
                         ->
                         let tracked =
                             if event.action = Domain.ActionName.Purifier then
@@ -2490,12 +2610,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.KeyUp(event, _)
                     | PluginEvent.DialUp(event, _)
-                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Energy ->
+                    | PluginEvent.TouchTap(event, _) when Domain.ActionName.isEnergy event.action ->
                         // Readings only: a press or tap reads this plug again now, fresh.
                         let! state = refreshEnergy state event.context
                         return! loop state
                     | PluginEvent.DialRotate(event, _)
-                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Energy -> return! loop state
+                    | PluginEvent.DialDown(event, _) when Domain.ActionName.isEnergy event.action -> return! loop state
                     | PluginEvent.KeyUp(event, payload) ->
                         let state =
                             if Domain.ActionName.isReadout event.action then
@@ -2609,7 +2729,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                         else
                                             state.purifierActions
                                     energyActions =
-                                        if event.action = Domain.ActionName.Energy then
+                                        if Domain.ActionName.isEnergy event.action then
                                             state.energyActions |> track event payload
                                         else
                                             state.energyActions

@@ -98,11 +98,8 @@ let private plugPicker (model: PiModel) (dispatch: PiMsg -> unit) =
             <| PiMsg.SelectPowerDevice(devices |> Array.tryFind(fun d -> d.Id = value)))
     ]
 
-let view (model: PiModel) (dispatch: PiMsg -> unit) = [
-    yield! PiActionNowPlaying.helperFields model dispatch
-
-    plugPicker model dispatch
-
+/// "Find plugs again", and what went wrong with the helper's list.
+let private findPlugs (model: PiModel) (dispatch: PiMsg -> unit) = [
     Html.div [
         prop.className SdPi.Item
         prop.children [
@@ -126,6 +123,93 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     | Some(Ok [||]) ->
         Pi.message "caution" "orange" "The helper found no plugs that measure power. Check its log on the Mac."
     | _ -> ()
+]
+
+/// Energy Total: one checkbox per plug the helper can read; ticked ones are added up.
+let private plugChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
+    let devices =
+        match model.PowerDevices with
+        | Some(Ok devices) -> devices
+        | _ -> [||]
+
+    let listed = model.ActionSetting.PowerDeviceList |> Option.defaultValue [||]
+
+    // Plugs in the list the helper does not offer now stay shown (and can be unticked).
+    let missing =
+        listed
+        |> Array.filter(fun p -> not(devices |> Array.exists(fun d -> d.Id = p.Id)))
+        |> Array.map(fun p -> {
+            Energy.PowerDevice.Id = p.Id
+            Energy.PowerDevice.Name = p.Name
+            Energy.PowerDevice.Kind =
+                if model.PowerDevices.IsNone then
+                    "loading"
+                else
+                    "not found now"
+        })
+
+    Html.div [
+        prop.className SdPi.Item
+        prop.type' "checkbox"
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel; prop.text "Plugs" ]
+            Html.div [
+                prop.className SdPi.ItemValue
+                prop.children [
+                    for device in Array.append devices missing do
+                        let id = $"plug-{device.Id}"
+
+                        Html.span [
+                            prop.className "sdpi-item-child"
+                            prop.children [
+                                Html.input [
+                                    prop.id id
+                                    prop.type' "checkbox"
+                                    prop.isChecked(listed |> Array.exists(fun p -> p.Id = device.Id))
+                                    prop.onChange(fun (_: bool) -> dispatch <| PiMsg.TogglePowerDeviceInList device)
+                                ]
+                                Html.label [
+                                    prop.htmlFor id
+                                    prop.children [ Html.span []; Html.text $"{device.Name} ({device.Kind})" ]
+                                ]
+                            ]
+                        ]
+                ]
+            ]
+        ]
+    ]
+
+let private labelField (model: PiModel) (dispatch: PiMsg -> unit) (placeholder: string) =
+    Pi.input "Label" [
+        prop.placeholder placeholder
+        prop.value(model.ActionSetting.Label |> Option.defaultValue "")
+        prop.onChange(fun (value: string) ->
+            let label = if value.Trim() = "" then None else Some value
+            dispatch <| PiMsg.ChangeLabel label)
+    ]
+
+/// Energy Total: the list of plugs, added up.
+let totalView (model: PiModel) (dispatch: PiMsg -> unit) = [
+    yield! PiActionNowPlaying.helperFields model dispatch
+
+    plugChecklist model dispatch
+
+    yield! findPlugs model dispatch
+
+    labelField model dispatch "Total"
+
+    readingChecklist model dispatch
+
+    hint
+        "Adds up the ticked plugs: power, current and energy are totals, voltage is the average. A total marked ≈ covers only the plugs that report it, or was calculated (P = V × I). The strip shows how many plugs answered; OFF means every plug is off."
+]
+
+let view (model: PiModel) (dispatch: PiMsg -> unit) = [
+    yield! PiActionNowPlaying.helperFields model dispatch
+
+    plugPicker model dispatch
+
+    yield! findPlugs model dispatch
 
     if model.ActionSetting.PowerDevice.IsSome then
         Pi.input "Label" [

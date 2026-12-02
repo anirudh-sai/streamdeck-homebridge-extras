@@ -57,7 +57,12 @@ type ActionSetting = {
     InputOrder: int[] option
     /// TV Input only: names to show instead of the TV's.
     InputNames: InputName[] option
+    /// Energy Total only: the plugs to add up (helper ids, with their names when picked).
+    PowerDeviceList: PlugRef[] option
 }
+
+/// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
+and PlugRef = { Id: string; Name: string }
 
 /// TV Input: a name the user gave one of the TV's inputs.
 and InputName = { Id: int; Name: string }
@@ -83,6 +88,7 @@ let emptyActionSetting = {
     PowerDeviceName = None
     InputOrder = None
     InputNames = None
+    PowerDeviceList = None
 }
 
 module ActionName =
@@ -123,6 +129,14 @@ module ActionName =
     /// Energy meter: watts, volts, amps and kWh of a plug, read through the helper.
     [<Literal>]
     let Energy = "com.sergeytihon.homebridge.energy"
+
+    /// Energy total: summed power, current and energy of a list of plugs, average voltage.
+    [<Literal>]
+    let EnergyTotal = "com.sergeytihon.homebridge.energytotal"
+
+    /// Actions drawn by the energy meter code.
+    let isEnergy(action: string) =
+        action = Energy || action = EnergyTotal
 
     /// Actions drawn by the readout code (they share its polling and rendering).
     let isReadout(action: string) =

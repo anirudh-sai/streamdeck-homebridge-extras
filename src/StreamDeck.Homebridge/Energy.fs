@@ -112,6 +112,28 @@ let complete(p: Power) : Map<string, float * bool> =
     |> List.choose id
     |> Map.ofList
 
+/// Adds up several plugs: watts, amps and kWh summed, volts averaged. Each plug's missing
+/// reading is filled in with P = V × I first. A value that some plugs could not give (so
+/// covers only part of the list), or that was calculated, is marked computed (≈).
+let total(powers: Power list) : Map<string, float * bool> =
+    let each = powers |> List.map complete
+    let count = List.length each
+
+    let combine (key: string) (average: bool) =
+        let values = each |> List.choose(Map.tryFind key)
+
+        if values.IsEmpty then
+            None
+        else
+            let sum = values |> List.sumBy fst
+            let value = if average then sum / float values.Length else sum
+            let partial = values.Length < count && not average
+            Some(key, (value, partial || values |> List.exists snd))
+
+    [ combine "W" false; combine "V" true; combine "A" false; combine "kWh" false ]
+    |> List.choose id
+    |> Map.ofList
+
 [<Emit("($0).toFixed($1)")>]
 let private toFixed (value: float) (digits: int) : string = jsNative
 
