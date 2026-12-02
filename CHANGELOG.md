@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.14.3.0] - 2026-12-02
+
+- Helper login: the helper can require a username and password (Basic auth), set with `NOWPLAYING_HELPER_USERNAME` / `NOWPLAYING_HELPER_PASSWORD` or `--username` / `--password`. Now Playing and Energy Meter actions have **Helper user** and **Helper password** fields under Helper URL, sent with every request. A wrong login shows "Helper login wrong". Without a login on the helper, nothing changes. Restart the helper after updating
+
 ## [1.14.2.0] - 2026-12-02
 
 - Air Purifier fan speed and Auto are applied reliably. The Dyson drops commands that come less than about a second apart, so turning the dial (or pressing a fan or Auto key) now only sets a target, which the strip shows at once. One second after the last change, the plugin reads the purifier's real state and sends one command at a time towards the target. Each command is checked 1.2 s later, and the next one is sent only if the state still does not match

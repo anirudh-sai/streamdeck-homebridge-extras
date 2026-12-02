@@ -331,6 +331,18 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ChangeHelperLogin(user, password) ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        HelperUser = user
+                        HelperPassword = password
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeHelperUrl url ->
         let model' = {
             model with

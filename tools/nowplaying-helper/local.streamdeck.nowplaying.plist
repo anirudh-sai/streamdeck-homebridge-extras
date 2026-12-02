@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Keeps the Now Playing helper running on the Homebridge Mac.
-  Replace YOU, the Apple TV id and the device folder, then see README.md.
+  Replace YOU, the Apple TV id, the device folder and the helper password, then see README.md.
 -->
 <plist version="1.0">
 <dict>
@@ -17,6 +17,15 @@
         <string>--credentials-file</string>
         <string>/Users/YOU/.homebridge/appletv-enhanced/DEVICE_FOLDER/credentials.txt</string>
     </array>
+    <!-- Helper login. Use the same user and password in the Stream Deck action
+         settings (Helper user / Helper password). Remove this block for no login. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>NOWPLAYING_HELPER_USERNAME</key>
+        <string>streamdeck</string>
+        <key>NOWPLAYING_HELPER_PASSWORD</key>
+        <string>CHANGE_ME</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

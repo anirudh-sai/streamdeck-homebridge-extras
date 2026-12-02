@@ -74,13 +74,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
                 dispatch <| PiMsg.ChangeLabel label)
         ]
 
-        Pi.input "Helper URL" [
-            prop.placeholder "http://homebridge-mac.local:8765"
-            prop.value(model.ActionSetting.HelperUrl |> Option.defaultValue "")
-            prop.onChange(fun (value: string) ->
-                let url = if value.Trim() = "" then None else Some(value.Trim())
-                dispatch <| PiMsg.ChangeHelperUrl url)
-        ]
+        yield! PiActionNowPlaying.helperFields model dispatch
 
         readingChecklist model dispatch
 

@@ -18,6 +18,9 @@ type ActionSetting = {
     Label: string option
     /// Now Playing only: base URL of the helper on the Homebridge Mac, e.g. http://mac.local:8765
     HelperUrl: string option
+    /// Now Playing and Energy: the helper's Basic auth login. None: the helper has no login.
+    HelperUser: string option
+    HelperPassword: string option
     /// TV Input only: identifiers of the inputs to show. None means all of the TV's inputs.
     InputIds: int[] option
     /// TV Input key only: the input the key switches to. None means "next input".
@@ -48,6 +51,8 @@ let emptyActionSetting = {
     Speed = None
     Label = None
     HelperUrl = None
+    HelperUser = None
+    HelperPassword = None
     InputIds = None
     InputId = None
     KeyCommand = None
@@ -100,6 +105,24 @@ module ActionName =
     /// Actions drawn by the readout code (they share its polling and rendering).
     let isReadout(action: string) =
         action = Readout || action = AirQuality
+
+/// The helper's base URL as the plugin passes it around: with the login, if any, inside it
+/// (http://user:pass@host:8765). HelperAuth.js takes it out again and sends it as a header.
+let helperBase(setting: ActionSetting) =
+    let url = (setting.HelperUrl |> Option.defaultValue "").Trim()
+
+    match setting.HelperUser with
+    | Some user when user.Trim() <> "" && url.Contains "://" ->
+        let afterScheme = url.IndexOf "://" + 3
+        let password = setting.HelperPassword |> Option.defaultValue ""
+
+        url.Substring(0, afterScheme)
+        + System.Uri.EscapeDataString(user.Trim())
+        + ":"
+        + System.Uri.EscapeDataString password
+        + "@"
+        + url.Substring afterScheme
+    | _ -> url
 
 let inline tryParse<'t>(setting: obj) : 't option =
     SimpleJson.fromObjectLiteral setting

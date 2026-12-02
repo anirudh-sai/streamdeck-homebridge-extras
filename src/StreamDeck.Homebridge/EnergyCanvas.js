@@ -1,6 +1,8 @@
 // Energy meter: fetches a plug's readings from the helper and draws the dial strip
 // (200 x 100) and key (144 x 144). Values filled in with P = V x I are marked "≈".
 
+import { helperFetch } from "./HelperAuth.js";
+
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
 const ACCENT = "#ffd54f";
@@ -17,7 +19,8 @@ export async function fetchPower(helperUrl, bridge, aid) {
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
         const url = `${base}/power?bridge=${encodeURIComponent(bridge)}&aid=${aid}`;
-        const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+        const response = await helperFetch(url, { signal: controller.signal, cache: "no-store" });
+        if (response.status === 401) return { error: "Helper login wrong" };
         if (response.status === 404) return { error: "Helper too old: update it" };
         if (!response.ok) return { error: (await response.text()) || `Helper error ${response.status}` };
         return await response.json();

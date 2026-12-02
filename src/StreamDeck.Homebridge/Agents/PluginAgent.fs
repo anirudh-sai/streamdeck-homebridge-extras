@@ -174,7 +174,7 @@ let private intValue(ch: Client.AccessoryServiceCharacteristic) =
 
 let private helperUrl(settings: obj) =
     Domain.tryParse<Domain.ActionSetting> settings
-    |> Option.bind(fun setting -> setting.HelperUrl)
+    |> Option.map Domain.helperBase
     |> Option.defaultValue ""
 
 let processKeyUp (state: PluginInnerState) (event: Dto.Event) (payload: Dto.ActionPayload) =
@@ -538,7 +538,7 @@ let renderNowPlaying(state: PluginInnerState) =
         let actions = ref state.nowPlaying
 
         for context, action in Map.toList state.nowPlaying do
-            let url = action.Setting.HelperUrl |> Option.defaultValue ""
+            let url = Domain.helperBase action.Setting
 
             let! info =
                 match infos.Value |> Map.tryFind url with
@@ -1880,7 +1880,7 @@ let renderEnergy(state: PluginInnerState) =
                     }
                 | Some(bridge, aid) ->
                     async {
-                        let url = setting.HelperUrl |> Option.defaultValue ""
+                        let url = Domain.helperBase setting
                         let key = $"{url}|{bridge}|{aid}"
 
                         let! result =
@@ -2414,7 +2414,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.NowPlaying ->
                         match state.nowPlaying |> Map.tryFind event.context with
                         | Some action ->
-                            let url = action.Setting.HelperUrl |> Option.defaultValue ""
+                            let url = Domain.helperBase action.Setting
                             NowPlaying.sendCommand(url, "play_pause")
                         | None -> ()
 

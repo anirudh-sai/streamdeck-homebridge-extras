@@ -95,6 +95,39 @@ new needs installing.
    If you run it by hand, stop it with Ctrl+C and run the same command again.
 3. Check it: `curl http://localhost:8765/nowplaying` should still answer.
 
+## Login (Basic auth)
+
+The helper can require a username and password. Set them with environment
+variables, so the password does not show in the process list:
+
+- **Started at login:** add this block to your installed
+  `~/Library/LaunchAgents/local.streamdeck.nowplaying.plist`, before
+  `<key>RunAtLoad</key>` (the template has it too), then unload and load it as in
+  section 5:
+
+  ```xml
+  <key>EnvironmentVariables</key>
+  <dict>
+      <key>NOWPLAYING_HELPER_USERNAME</key>
+      <string>streamdeck</string>
+      <key>NOWPLAYING_HELPER_PASSWORD</key>
+      <string>your password</string>
+  </dict>
+  ```
+
+- **By hand:** `NOWPLAYING_HELPER_USERNAME=streamdeck NOWPLAYING_HELPER_PASSWORD='…' <python> nowplaying_helper.py …`
+  (or `--username` / `--password`).
+
+The log says `Login required (user …)` when it is on. Then, in Stream Deck, set
+**Helper user** and **Helper password** on every Now Playing and Energy Meter
+action, under Helper URL. A wrong login shows "Helper login wrong".
+
+To test with curl: `curl -u streamdeck:'your password' http://localhost:8765/nowplaying`.
+Without `-u` you should get `Helper login wrong`.
+
+It is plain HTTP, so the login keeps other people on your network out, but anyone
+who can watch the traffic can read it. Keep port 8765 off the internet either way.
+
 ## Energy Meter (`/power`)
 
 The Stream Deck **Energy Meter** action uses the same helper, on the same URL
@@ -131,9 +164,9 @@ curl "http://localhost:8765/power?bridge=<homebridge IP>:<bridge port>&aid=<acce
 - **Watch Apple TV Enhanced after starting it.** The helper opens its own
   connection to the Apple TV. Apple TVs accept several, but if Apple TV Enhanced
   starts logging disconnects, stop the helper and tell whoever maintains this.
-- **No password.** Anyone on your network can read what is playing, send
-  play/pause and volume, and read plug power readings. Keep port 8765 off the
-  internet.
+- **Set a login.** Without one, anyone on your network can read what is
+  playing, send play/pause and volume, and read plug power readings. See
+  "Login" above. Keep port 8765 off the internet.
 - App icons come from the App Store. Apple's tvOS-only apps (Music, TV, Movies,
   Podcasts, Fitness) are mapped to their App Store listings in `ICON_ALIASES` in
   the script. Apps with no listing (Photos, Settings, Computers, App Store, Search,

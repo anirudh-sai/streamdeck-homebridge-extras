@@ -93,14 +93,36 @@ let private keySettings (model: PiModel) (dispatch: PiMsg -> unit) = [
         "For a cover across four keys, add four Now Playing keys in a square and set them to top-left, top-right, bottom-left and bottom-right. Each key can do any press."
 ]
 
-let view (model: PiModel) (dispatch: PiMsg -> unit) = [
+/// Helper URL plus its login (the helper's --username / --password). Shared with Energy.
+let helperFields (model: PiModel) (dispatch: PiMsg -> unit) = [
+    let setting = model.ActionSetting
+
+    let orNone(value: string) =
+        if value = "" then None else Some value
+
     Pi.input "Helper URL" [
         prop.placeholder "http://homebridge-mac.local:8765"
-        prop.value(model.ActionSetting.HelperUrl |> Option.defaultValue "")
-        prop.onChange(fun (value: string) ->
-            let url = if value.Trim() = "" then None else Some(value.Trim())
-            dispatch <| PiMsg.ChangeHelperUrl url)
+        prop.value(setting.HelperUrl |> Option.defaultValue "")
+        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeHelperUrl(orNone(value.Trim())))
     ]
+
+    Pi.input "Helper user" [
+        prop.placeholder "none"
+        prop.value(setting.HelperUser |> Option.defaultValue "")
+        prop.onChange(fun (value: string) ->
+            dispatch
+            <| PiMsg.ChangeHelperLogin(orNone(value.Trim()), setting.HelperPassword))
+    ]
+
+    Pi.input "Helper password" [
+        prop.type' "password"
+        prop.value(setting.HelperPassword |> Option.defaultValue "")
+        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeHelperLogin(setting.HelperUser, orNone value))
+    ]
+]
+
+let view (model: PiModel) (dispatch: PiMsg -> unit) = [
+    yield! helperFields model dispatch
 
     if model.IsEncoder then
         hint

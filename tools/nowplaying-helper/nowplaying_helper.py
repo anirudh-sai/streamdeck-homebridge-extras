@@ -13,6 +13,9 @@ playing over HTTP, for the plugin's Now Playing action:
                             JSON: watts, volts, amps, kwh of one Homebridge accessory
                             (Eve power characteristics; null where not reported)
 
+With --username/--password (or $NOWPLAYING_HELPER_USERNAME/_PASSWORD) every
+request needs that Basic auth login; a wrong one gets 401 "Helper login wrong".
+
 /power reads the bridge's own HomeKit data, because Homebridge UI's API leaves
 the Eve power characteristics out. It needs Homebridge in insecure mode (-I,
 which Homebridge UI turns on for accessory control) and the bridge PIN, read
@@ -32,10 +35,13 @@ Run it with the Python in Apple TV Enhanced's venv, which already has pyatv:
 
 import argparse
 import asyncio
+import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -350,15 +356,28 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     session_holder = {}
     countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
 
+    # Basic auth: the exact Authorization header a client must send, or None for no login.
+    expected_auth = None
+    if args.username:
+        token = base64.b64encode(f"{args.username}:{args.password or ''}".encode()).decode()
+        expected_auth = f"Basic {token}"
+
     @web.middleware
     async def cors(request, handler):
         # The Stream Deck plugin runs in a browser page, so it needs CORS headers.
+        # Preflight (OPTIONS) carries no login, so it is answered without one.
         if request.method == "OPTIONS":
             response = web.Response()
+        elif expected_auth and not hmac.compare_digest(
+            request.headers.get("Authorization", "").encode(), expected_auth.encode()
+        ):
+            # No WWW-Authenticate header: the plugin's hidden page must not pop up a login box.
+            response = web.Response(status=401, text="Helper login wrong")
         else:
             response = await handler(request)
         response.headers["Access-Control-Allow-Origin"] = "*"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Authorization"
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -474,6 +493,16 @@ def main() -> None:
         default="~/.homebridge/config.json",
         help="Homebridge config, for the bridge PIN (default: ~/.homebridge/config.json)",
     )
+    parser.add_argument(
+        "--username",
+        default=os.environ.get("NOWPLAYING_HELPER_USERNAME"),
+        help="Require this Basic auth user (default: $NOWPLAYING_HELPER_USERNAME; none: no login)",
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("NOWPLAYING_HELPER_PASSWORD"),
+        help="Password for --username (default: $NOWPLAYING_HELPER_PASSWORD)",
+    )
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     args = parser.parse_args()
 
@@ -485,6 +514,13 @@ def main() -> None:
     credentials = load_credentials(args)
     if not credentials:
         parser.error("no credentials: pass --credentials-file or --companion-credentials")
+
+    if args.username and not args.password:
+        parser.error("--username needs a password (--password or $NOWPLAYING_HELPER_PASSWORD)")
+    if args.username:
+        LOG.info("Login required (user %s)", args.username)
+    else:
+        LOG.warning("No login set: anyone on the network can use the helper (see --username)")
 
     state = NowPlaying()
     web.run_app(build_app(state, args, credentials), host=args.host, port=args.port, print=None)

@@ -2,6 +2,8 @@
 // Plain JavaScript (imported from NowPlaying.fs) because it is mostly canvas calls.
 // Every image is drawn on a canvas and sent to Stream Deck as one PNG.
 
+import { helperFetch } from "./HelperAuth.js";
+
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const REQUEST_TIMEOUT_MS = 4000;
 const MISSING_IMAGE_RETRY_MS = 10 * 60 * 1000; // after a 404, e.g. an app with no App Store icon
@@ -15,7 +17,7 @@ function trimBase(url) {
 function fetchWithTimeout(url, options) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    return fetch(url, { cache: "no-store", ...options, signal: controller.signal }).finally(() =>
+    return helperFetch(url, { cache: "no-store", ...options, signal: controller.signal }).finally(() =>
         clearTimeout(timer),
     );
 }
@@ -52,6 +54,7 @@ export async function fetchNowPlaying(baseUrl) {
 
     try {
         const response = await fetchWithTimeout(base + "/nowplaying");
+        if (response.status === 401) return { configured: true, reachable: false, unauthorized: true };
         if (!response.ok) return { configured: true, reachable: false };
         return { configured: true, reachable: true, ...(await response.json()) };
     } catch (e) {
@@ -98,6 +101,7 @@ function progress(info) {
 /** A message instead of media, or null when there is something to show. */
 function statusMessage(info) {
     if (info.configured === false) return "Set the helper URL";
+    if (info.unauthorized) return "Helper login wrong";
     if (!info.reachable) return "Helper offline";
     if (!info.connected) return "Apple TV not connected";
     if (!info.title || info.state === "idle" || info.state === "stopped") return "Nothing playing";
