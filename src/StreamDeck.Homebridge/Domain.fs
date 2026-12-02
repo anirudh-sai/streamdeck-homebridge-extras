@@ -30,6 +30,15 @@ type ActionSetting = {
     KeyDisplay: string option
     /// Now Playing key only: seconds for skip_forward / skip_backward. Default 10.
     SkipSeconds: int option
+    /// AC key only: power (default), temp_up, temp_down, fan, swing, jet, light, or
+    /// switch:<uniqueId> for one of the AC's mode switches (LG: Cool, Dry, Fan, Diet).
+    /// Purifier key only: power (default), fan, fan_up, fan_down, auto, night, monitoring, info.
+    AcKey: string option
+    /// AC only: the smart plug or switch that powers the AC (e.g. "AC Main"). When set and
+    /// off, the controls are greyed out and a press turns it on. None: no main switch.
+    MainSwitchId: string option
+    /// Energy only: the readings to show, from W, V, A and kWh, in that order. None: all.
+    EnergyReadings: string[] option
 }
 
 let emptyActionSetting = {
@@ -44,6 +53,9 @@ let emptyActionSetting = {
     KeyCommand = None
     KeyDisplay = None
     SkipSeconds = None
+    AcKey = None
+    MainSwitchId = None
+    EnergyReadings = None
 }
 
 module ActionName =
@@ -72,6 +84,18 @@ module ActionName =
     /// Switches a TV between its inputs (HDMI ports, apps): a dial with an input row, or a key.
     [<Literal>]
     let TvInput = "com.sergeytihon.homebridge.tvinput"
+
+    /// Air conditioner: a dial strip (temperature, mode, fan) or one control per key.
+    [<Literal>]
+    let Ac = "com.sergeytihon.homebridge.ac"
+
+    /// Air purifier: a dial strip (fan speed, air quality, filter) or one control per key.
+    [<Literal>]
+    let Purifier = "com.sergeytihon.homebridge.purifier"
+
+    /// Energy meter: watts, volts, amps and kWh of a plug, read through the helper.
+    [<Literal>]
+    let Energy = "com.sergeytihon.homebridge.energy"
 
     /// Actions drawn by the readout code (they share its polling and rendering).
     let isReadout(action: string) =

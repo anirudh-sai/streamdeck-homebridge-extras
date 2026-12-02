@@ -19,6 +19,13 @@ type AccessoryDetails = {
     serviceCharacteristics: AccessoryServiceCharacteristic[]
     instance: AccessoryInstance
     uniqueId: string
+    /// Manufacturer, model and so on, from the accessory's information service.
+    accessoryInformation: AccessoryInformation option
+}
+
+and AccessoryInformation = {
+    Manufacturer: string option
+    Model: string option
 }
 
 and AccessoryServiceCharacteristic = {

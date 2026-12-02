@@ -78,13 +78,62 @@ To stop it: `launchctl unload ~/Library/LaunchAgents/local.streamdeck.nowplaying
 Add the **Now Playing** action to a dial (or key) and set **Helper URL** to
 `http://<mac name or IP>:8765`. A fixed IP or a `.local` name is best.
 
+## 5. Updating the helper
+
+When a plugin release says to restart the helper, do this on the Mac. Nothing
+new needs installing.
+
+1. Copy the new `nowplaying_helper.py` over `~/nowplaying-helper/nowplaying_helper.py`.
+2. Restart it. If it starts at login:
+
+   ```sh
+   launchctl unload ~/Library/LaunchAgents/local.streamdeck.nowplaying.plist
+   launchctl load ~/Library/LaunchAgents/local.streamdeck.nowplaying.plist
+   tail -f /tmp/nowplaying-helper.log
+   ```
+
+   If you run it by hand, stop it with Ctrl+C and run the same command again.
+3. Check it: `curl http://localhost:8765/nowplaying` should still answer.
+
+## Energy Meter (`/power`)
+
+The Stream Deck **Energy Meter** action uses the same helper, on the same URL
+and port as Now Playing (`http://<mac name or IP>:8765`). Homebridge UI's API
+leaves out the Eve power characteristics (watts, volts, amps, kWh), so the
+helper reads them from the Homebridge bridge itself:
+
+```
+GET /power?bridge=<ip:port>&aid=<accessory id>
+→ {"watts": ..., "volts": ..., "amps": ..., "kwh": ...}   (null where not reported)
+```
+
+The plugin works out the bridge and accessory id from the plug you pick, so
+you never type them in. To test by hand, use any bridge port and accessory id
+from Homebridge (a child bridge's port is on its page in Homebridge UI). A device
+that does not measure power returns all nulls, which still shows the endpoint works:
+
+```sh
+curl "http://localhost:8765/power?bridge=<homebridge IP>:<bridge port>&aid=<accessory id>"
+```
+
+- **Bridge PIN:** read from `~/.homebridge/config.json`. If your Homebridge
+  storage is elsewhere, add `--homebridge-config /path/to/config.json`, or give
+  the PIN with `--hap-pin 123-45-678`.
+- **Insecure mode:** Homebridge must run with `-I`. Homebridge UI turns it on
+  for accessory control, so it normally already is. Without it the action
+  shows "Bridge refused the PIN".
+- Only bridges on private network addresses are read.
+- The plug must measure power (e.g. Tapo P110, not P100). Otherwise the
+  action shows "No power readings".
+
 ## Notes
 
 - **Watch Apple TV Enhanced after starting it.** The helper opens its own
   connection to the Apple TV. Apple TVs accept several, but if Apple TV Enhanced
   starts logging disconnects, stop the helper and tell whoever maintains this.
-- **No password.** Anyone on your network can read what is playing and send
-  play/pause and volume. Keep port 8765 off the internet.
+- **No password.** Anyone on your network can read what is playing, send
+  play/pause and volume, and read plug power readings. Keep port 8765 off the
+  internet.
 - App icons come from the App Store. Apple's tvOS-only apps (Music, TV, Movies,
   Podcasts, Fitness) are mapped to their App Store listings in `ICON_ALIASES` in
   the script. Apps with no listing (Photos, Settings, Computers, App Store, Search,

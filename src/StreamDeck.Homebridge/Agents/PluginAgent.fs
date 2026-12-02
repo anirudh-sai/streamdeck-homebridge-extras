@@ -24,6 +24,32 @@ type PendingInput = {
     Sent: bool
 }
 
+/// An AC being turned on from the dial while its main switch was off: the plug goes on
+/// first, then the AC is told to start once it has had time to come back online.
+type AcPendingOn = {
+    /// The dial that asked, for the alert if it never comes on.
+    Context: string
+    /// Give up (alert and log) after this.
+    Until: DateTime
+    /// When the poll first saw the main switch on.
+    MainOnAt: DateTime option
+    /// Last time "on" was sent to the AC.
+    LastSent: DateTime option
+}
+
+/// Fan setting a purifier is being moved to. Commands go out one at a time and each is
+/// checked against a fresh read before the next (see the "pusync" Timer).
+type PurifierTarget = {
+    /// The dial or key that set it, for the alert if it is never reached.
+    Context: string
+    Auto: bool
+    Level: int
+    /// Newest change wins: a Timer for an older version is ignored.
+    Version: int
+    /// Commands sent for this target so far.
+    Sent: int
+}
+
 type PluginInnerState = {
     replyAgent: MailboxProcessor<PluginCommand>
     client: Client.HomebridgeClient option
@@ -42,6 +68,37 @@ type PluginInnerState = {
     tvCursors: Map<string, int * DateTime>
     /// Input switches in flight, by TV uniqueId.
     tvPending: Map<string, PendingInput>
+    acActions: Map<string, TrackedAction>
+    /// Every AC in the last successful poll, by HeaterCooler uniqueId.
+    acLayouts: Map<string, Climate.AcLayout>
+    /// AC dials being turned: the set temperature is highlighted until then.
+    acAdjusting: Map<string, DateTime>
+    /// AC dials turned while pressed (fan speed): their release must not toggle power.
+    acPressTurned: Set<string>
+    /// AC dials showing "Turn off the AC?": a tap turns it off, turning right dismisses.
+    acConfirmOff: Set<string>
+    /// ACs waiting to be turned on after their main switch, by HeaterCooler uniqueId.
+    acPendingOn: Map<string, AcPendingOn>
+    /// AC strips tapped once and waiting to see whether a second tap follows: the tap's
+    /// number. A Timer event with the same number means it was a single tap.
+    acTapPending: Map<string, int>
+    purifierActions: Map<string, TrackedAction>
+    /// Every air purifier in the last successful poll, by AirPurifier uniqueId.
+    purifierLayouts: Map<string, Purifier.PurifierLayout>
+    /// Purifier strips: the info page each shows. It stays until the next tap, and is kept
+    /// when the dial goes off screen (Stream Deck page change).
+    purifierPages: Map<string, int>
+    /// Purifier dials turned while pressed (Night mode): their release must not toggle power.
+    purifierPressTurned: Set<string>
+    /// Purifier strips tapped once, waiting for a possible second tap (see acTapPending).
+    purifierTapPending: Map<string, int>
+    /// Purifier info keys: which reading each one shows.
+    purifierKeyInfo: Map<string, int>
+    /// Fan settings being applied, by AirPurifier uniqueId. Shown on the strip until done.
+    purifierTargets: Map<string, PurifierTarget>
+    energyActions: Map<string, TrackedAction>
+    /// Where each service lives, for reading it from its bridge: "ip:port" and accessory id.
+    serviceBridges: Map<string, string * int>
     /// Values just set by a dial. The poll keeps these until Homebridge has caught up,
     /// so the display does not jump back to the old value mid-turn.
     optimisticUntil: Map<string * string, DateTime>
@@ -68,6 +125,21 @@ type PluginInnerState = {
     }
 })($0, $1)""")>]
 let private startTicker (ms: int) (onTick: unit -> unit) : (unit -> unit) = jsNative
+
+/// Calls onDone once after ms milliseconds. Runs in a Web Worker for the same reason as
+/// startTicker: window.setTimeout in the hidden plugin page fires late. Short delays
+/// (double-tap window, temperature send) must be on time.
+[<Emit("""(function (ms, onDone) {
+    try {
+        var src = "setTimeout(function () { postMessage(0); }, " + ms + ");";
+        var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+        var worker = new Worker(url);
+        worker.onmessage = function () { worker.terminate(); URL.revokeObjectURL(url); onDone(); };
+    } catch (e) {
+        setTimeout(onDone, ms);
+    }
+})($0, $1)""")>]
+let private afterDelay (ms: int) (onDone: unit -> unit) : unit = jsNative
 
 /// How long a dial's own value wins over polled values after the last turn.
 let private optimisticWindow = TimeSpan.FromSeconds 3.0
@@ -303,6 +375,12 @@ let updateAccessories(state: PluginInnerState) =
                         characteristics = characteristics
                         serviceNames = serviceNames
                         tvs = TvInputs.ofAccessories accessories
+                        acLayouts = Climate.layoutsOf accessories
+                        purifierLayouts = Purifier.layoutsOf accessories
+                        serviceBridges =
+                            accessories
+                            |> Array.map(fun a -> a.uniqueId, ($"{a.instance.ipAddress}:{a.instance.port}", a.aid))
+                            |> Map.ofArray
                         optimisticUntil = optimisticUntil
                         lastCharacteristicUpdate = now
                         lastSuccessfulUpdate = now
@@ -408,7 +486,20 @@ let renderReadouts(state: PluginInnerState) =
                             )
 
                         state.replyAgent.Post
-                        <| PluginCommand.SetFeedback(context, Readout.airQualityFeedback label reading pm25 pm10 stale)
+                        <| PluginCommand.SetFeedback(
+                            context,
+                            // Scroll frames for text that does not fit go straight to the strip.
+                            Readout.airQualityFeedback
+                                context
+                                (fun canvas ->
+                                    state.replyAgent.Post
+                                    <| PluginCommand.SetFeedback(context, box {| canvas = canvas |}))
+                                label
+                                reading
+                                pm25
+                                pm10
+                                stale
+                        )
                     | None ->
                         // Back to the standard layout if this dial may have shown air quality before
                         // (LastRendered is cleared when its settings change).
@@ -890,6 +981,976 @@ let private pressTvKey (state: PluginInnerState) (context: string) (settings: ob
         state.replyAgent.Post <| PluginCommand.ShowAlert context
         state
 
+// AC --------------------------------------------------------------------------
+
+/// How long a value set from the Stream Deck wins over polled values. LG ThinQ goes
+/// through LG's cloud, so Homebridge can take a few seconds to report the change.
+let private acWindow = TimeSpan.FromSeconds 8.0
+/// Set temperature changes are sent once the dial stops for this long (ms), so a fast
+/// turn is one request to LG, not one per click.
+let private acSendDelay = 700
+/// How long the set temperature stays highlighted after a turn.
+let private acAdjustHighlight = TimeSpan.FromSeconds 2.0
+
+let private acLayoutFor (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    setting.AccessoryId
+    |> Option.bind(fun id -> Map.tryFind id state.acLayouts)
+
+let private acTitle (setting: Domain.ActionSetting) (layout: Climate.AcLayout) =
+    match setting.Label with
+    | Some label when label.Trim() <> "" -> label
+    | _ -> layout.Name
+
+let private degrees(value: float option) =
+    value
+    |> Option.map(fun t -> if t = Math.Floor t then $"{int t}°" else sprintf "%.1f°" t)
+
+/// Fan speed step: one level on a small scale (LG: 1 to 5), a quarter on a percent scale.
+let private fanStep(max: int) =
+    if max > 10 then float max / 4.0 else 1.0
+
+let private fanModel(view: Climate.AcView) =
+    match view.FanSpeed with
+    | Some level ->
+        let step = fanStep view.FanMax
+
+        box {|
+            level = level / step
+            max = float view.FanMax / step
+            auto = view.FanAuto = Some true
+        |}
+    | None -> null
+
+/// True when the action has a main switch and Homebridge reports it off. A switch with
+/// no data (missing, unreachable) does not count as off: the controls stay usable.
+let private mainOff (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    match setting.MainSwitchId with
+    | Some id -> Climate.number state.characteristics id "On" = Some 0.0
+    | None -> false
+
+let private mainName (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    setting.MainSwitchId
+    |> Option.bind(fun id -> state.serviceNames |> Map.tryFind id)
+    |> Option.defaultValue "Main switch"
+
+let private acDialModel (state: PluginInnerState) (context: string) (setting: Domain.ActionSetting) : obj =
+    match acLayoutFor state setting with
+    | None ->
+        box {|
+            title = "AC"
+            on = false
+            mode = ""
+            message =
+                if setting.AccessoryId.IsSome then
+                    "AC not found"
+                else
+                    "Pick an AC"
+        |}
+    | Some layout ->
+        let view = Climate.view state.characteristics layout
+
+        box {|
+            title = acTitle setting layout
+            on = view.IsOn
+            mode = view.Mode
+            target = degrees view.Target
+            room = degrees view.Room
+            fan = fanModel view
+            swing = view.Swing
+            swingLabel = view.SwingLabel
+            jet = view.Jet
+            jetLabel = view.JetLabel
+            light = view.Light
+            adjusting =
+                state.acAdjusting
+                |> Map.tryFind context
+                |> Option.exists(fun until -> until > DateTime.Now)
+            mainOff = mainOff state setting
+            mainName = mainName state setting
+            starting = not view.IsOn && state.acPendingOn.ContainsKey layout.UniqueId
+            confirmOff = view.IsOn && state.acConfirmOff.Contains context
+            message = ""
+        |}
+
+let private acKeyModel (state: PluginInnerState) (setting: Domain.ActionSetting) : obj =
+    let message text =
+        box {|
+            kind = "power"
+            title = "AC"
+            on = false
+            message = text
+        |}
+
+    match acLayoutFor state setting with
+    | None ->
+        message(
+            if setting.AccessoryId.IsSome then
+                "AC not found"
+            else
+                "Pick an AC"
+        )
+    | Some layout ->
+        let view = Climate.view state.characteristics layout
+        let key = setting.AcKey |> Option.defaultValue "power"
+
+        let model kind lit label =
+            box {|
+                kind = kind
+                title = acTitle setting layout
+                on = view.IsOn
+                lit = lit
+                mode = view.Mode
+                target = degrees view.Target
+                room = degrees view.Room
+                fan = fanModel view
+                label = label
+                mainOff = mainOff state setting
+                mainName = mainName state setting
+                message = ""
+            |}
+
+        match key with
+        | "power" -> model "power" view.IsOn ""
+        | "temp_up"
+        | "temp_down" -> model key false ""
+        | "fan" -> model "fan" false ""
+        | "swing" -> model "toggle" (view.Swing = Some true) view.SwingLabel
+        | "jet" -> model "toggle" (view.Jet = Some true) view.JetLabel
+        | "light" -> model "toggle" (view.Light = Some true) "Display"
+        | _ when key.StartsWith "switch:" ->
+            let switchId = key.Substring 7
+
+            match view.Switches |> List.tryFind(fun (id, _, _) -> id = switchId) with
+            | Some(_, name, on) -> model "toggle" on name
+            | None -> message "Button not found"
+        | _ -> message "Set up the key"
+
+/// Redraws each AC dial and key whose image would change.
+let renderAcActions(state: PluginInnerState) =
+    let actions =
+        state.acActions
+        |> Map.map(fun context action ->
+            let model =
+                if action.IsEncoder then
+                    acDialModel state context action.Setting
+                else
+                    acKeyModel state action.Setting
+
+            let signature = Climate.signature model
+
+            if signature = action.LastRendered then
+                action
+            else
+                if action.IsEncoder then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(context, box {| canvas = Climate.renderDial model |})
+                else
+                    let image: Dto.SetImagePayload = {
+                        image = Climate.renderKey model
+                        target = None
+                        state = None
+                    }
+
+                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                { action with LastRendered = signature })
+
+    { state with acActions = actions }
+
+/// Sends one write. A failure shows the alert triangle on the action and is logged.
+let private sendAc
+    (state: PluginInnerState)
+    (context: string)
+    (uniqueId: string)
+    (characteristic: string)
+    (value: float)
+    =
+    match state.client with
+    | Some client ->
+        async {
+            match! client.SetAccessoryCharacteristic uniqueId characteristic (box value) with
+            | Ok _ -> ()
+            | Error e ->
+                console.error e
+
+                state.replyAgent.Post
+                <| PluginCommand.LogMessage $"AC: {characteristic} failed: {e}"
+
+                state.replyAgent.Post <| PluginCommand.ShowAlert context
+        }
+        |> Async.StartImmediate
+    | None -> state.replyAgent.Post <| PluginCommand.ShowAlert context
+
+/// Latest pending write per characteristic: a delayed send goes out only if no newer one replaced it.
+let private acSendVersions = Collections.Generic.Dictionary<string, int>()
+
+let private sendAcLater state context uniqueId characteristic value =
+    let key = uniqueId + "|" + characteristic
+
+    let version =
+        match acSendVersions.TryGetValue key with
+        | true, v -> v + 1
+        | _ -> 1
+
+    acSendVersions[key] <- version
+
+    afterDelay acSendDelay (fun () ->
+        if acSendVersions[key] = version then
+            sendAc state context uniqueId characteristic value)
+
+/// Shows a value at once and keeps it until Homebridge catches up (or acWindow passes).
+let private setAcLocal (state: PluginInnerState) (uniqueId: string) (characteristic: string) (value: float) =
+    let key = uniqueId, characteristic
+
+    match state.characteristics |> Map.tryFind key with
+    | Some ch -> {
+        state with
+            characteristics =
+                state.characteristics
+                |> Map.add key { ch with value = Some(box value) }
+            optimisticUntil = state.optimisticUntil |> Map.add key (DateTime.Now + acWindow)
+      }
+    | None -> state
+
+/// Sets a value now: shown at once, sent at once.
+let private writeAc state context uniqueId characteristic value =
+    sendAc state context uniqueId characteristic value
+    setAcLocal state uniqueId characteristic value
+
+let private acFor (state: PluginInnerState) (context: string) =
+    state.acActions
+    |> Map.tryFind context
+    |> Option.bind(fun action -> acLayoutFor state action.Setting)
+
+let private acSettingFor (state: PluginInnerState) (context: string) =
+    state.acActions
+    |> Map.tryFind context
+    |> Option.map(fun action -> action.Setting)
+    |> Option.defaultValue Domain.emptyActionSetting
+
+/// Turns the AC's main switch on. Shown on at once; the controls come back straight away.
+let private turnMainOn (state: PluginInnerState) (context: string) (setting: Domain.ActionSetting) =
+    match setting.MainSwitchId with
+    | Some id -> writeAc state context id "On" 1.0
+    | None -> state
+
+/// After the main switch comes on, wait this long before telling the AC to start (it has
+/// to boot and reconnect to LG's cloud), retry this often, and give up after acWakeTimeout.
+let private acBootDelay = TimeSpan.FromSeconds 10.0
+let private acRetryEvery = TimeSpan.FromSeconds 15.0
+let private acWakeTimeout = TimeSpan.FromSeconds 120.0
+
+/// Like sendAc, but a failure is only logged: used for retries while the AC is still
+/// coming online, when a failed attempt is expected.
+let private sendAcQuietly (state: PluginInnerState) (uniqueId: string) (characteristic: string) (value: float) =
+    match state.client with
+    | Some client ->
+        async {
+            match! client.SetAccessoryCharacteristic uniqueId characteristic (box value) with
+            | Ok _ -> ()
+            | Error e -> console.warn $"AC start attempt: {e}"
+        }
+        |> Async.StartImmediate
+    | None -> ()
+
+let private acIsOn (state: PluginInnerState) (layout: Climate.AcLayout) =
+    Climate.number state.characteristics layout.UniqueId "Active" = Some 1.0
+
+/// Press and turn right while the AC is off. With the main switch off, the plug goes on
+/// first and the AC follows once it is back online (see applyAcPending).
+let private startAc
+    (state: PluginInnerState)
+    (context: string)
+    (setting: Domain.ActionSetting)
+    (layout: Climate.AcLayout)
+    =
+    if mainOff state setting then
+        let state = turnMainOn state context setting
+
+        {
+            state with
+                acPendingOn =
+                    state.acPendingOn
+                    |> Map.add layout.UniqueId {
+                        Context = context
+                        Until = DateTime.Now + acWakeTimeout
+                        MainOnAt = None
+                        LastSent = None
+                    }
+        }
+    else
+        writeAc state context layout.UniqueId "Active" 1.0
+
+/// True when the fan is on a manual speed at (or below) the lowest step.
+let private fanAtLowest (state: PluginInnerState) (layout: Climate.AcLayout) =
+    let step = fanStep(Climate.maxFanSpeed state.characteristics layout)
+
+    let isAuto =
+        layout.FanId
+        |> Option.exists(fun fanId -> Climate.number state.characteristics fanId "TargetFanState" = Some 1.0)
+
+    match Climate.number state.characteristics layout.UniqueId "RotationSpeed" with
+    | Some level -> not isAuto && level <= step + 0.01
+    | None -> not isAuto
+
+/// After each poll: starts ACs whose main switch has come on, retrying until the AC
+/// reports on. Gives up after acWakeTimeout with the alert triangle and a log line,
+/// so a failed start is never silent.
+let private applyAcPending(state: PluginInnerState) =
+    let now = DateTime.Now
+
+    let pending =
+        state.acPendingOn
+        |> Map.toList
+        |> List.choose(fun (acId, pending) ->
+            if Climate.number state.characteristics acId "Active" = Some 1.0 then
+                None // it is on: done
+            elif pending.Until <= now then
+                let message = "AC: did not come on after its main switch was turned on"
+                console.error message
+                state.replyAgent.Post <| PluginCommand.LogMessage message
+                state.replyAgent.Post <| PluginCommand.ShowAlert pending.Context
+                None
+            else
+                let mainOn =
+                    state.acActions
+                    |> Map.tryFind pending.Context
+                    |> Option.bind(fun action -> action.Setting.MainSwitchId)
+                    |> Option.map(fun id -> Climate.number state.characteristics id "On" = Some 1.0)
+                    |> Option.defaultValue true
+
+                if not mainOn then
+                    Some(acId, { pending with MainOnAt = None })
+                else
+                    let since = pending.MainOnAt |> Option.defaultValue now
+
+                    let due =
+                        now - since >= acBootDelay
+                        && pending.LastSent
+                           |> Option.forall(fun sent -> now - sent >= acRetryEvery)
+
+                    if due then
+                        sendAcQuietly state acId "Active" 1.0
+
+                        Some(
+                            acId,
+                            {
+                                pending with
+                                    MainOnAt = Some since
+                                    LastSent = Some now
+                            }
+                        )
+                    else
+                        Some(acId, { pending with MainOnAt = Some since }))
+        |> Map.ofList
+
+    { state with acPendingOn = pending }
+
+let private toggleAcPower (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) =
+    let on = Climate.number state.characteristics layout.UniqueId "Active" = Some 1.0
+    writeAc state context layout.UniqueId "Active" (if on then 0.0 else 1.0)
+
+/// Changes the set temperature by whole degrees, within the AC's limits. Sent after a pause.
+let private changeAcTemperature (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) (delta: int) =
+    let characteristic = Climate.targetCharacteristic state.characteristics layout
+    let low, high = Climate.temperatureRange state.characteristics layout
+
+    match Climate.number state.characteristics layout.UniqueId characteristic with
+    | Some current ->
+        let target = Math.Round(current + float delta) |> max low |> min high
+        sendAcLater state context layout.UniqueId characteristic target
+
+        {
+            setAcLocal state layout.UniqueId characteristic target with
+                acAdjusting =
+                    state.acAdjusting
+                    |> Map.add context (DateTime.Now + acAdjustHighlight)
+        }
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+/// Sets a manual fan speed (leaving automatic fan speed if it was on).
+let private setAcFanSpeed (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) (level: float) =
+    let state =
+        match layout.FanId with
+        | Some fanId when Climate.number state.characteristics fanId "TargetFanState" = Some 1.0 ->
+            writeAc state context fanId "TargetFanState" 0.0
+        | _ -> state
+
+    writeAc state context layout.UniqueId "RotationSpeed" level
+
+/// Fan key: next speed; after the top speed, automatic (when the AC has it), then the lowest.
+let private cycleAcFan (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) =
+    let max = float(Climate.maxFanSpeed state.characteristics layout)
+    let step = fanStep(int max)
+
+    let isAuto =
+        layout.FanId
+        |> Option.exists(fun fanId -> Climate.number state.characteristics fanId "TargetFanState" = Some 1.0)
+
+    let current =
+        Climate.number state.characteristics layout.UniqueId "RotationSpeed"
+        |> Option.defaultValue 0.0
+
+    if isAuto then
+        setAcFanSpeed state context layout step
+    elif current + step > max + 0.01 then
+        match layout.FanId with
+        | Some fanId -> writeAc state context fanId "TargetFanState" 1.0
+        | None -> setAcFanSpeed state context layout step
+    else
+        setAcFanSpeed state context layout (Math.Round(current / step) * step + step)
+
+/// Dial turned while pressed: fan speed up or down. Past the top speed comes Auto (when
+/// the AC has it); turning down from Auto goes back to the top speed.
+let private turnAcFan (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) (ticks: int) =
+    let max = float(Climate.maxFanSpeed state.characteristics layout)
+    let step = fanStep(int max)
+
+    let isAuto =
+        layout.FanId
+        |> Option.exists(fun fanId -> Climate.number state.characteristics fanId "TargetFanState" = Some 1.0)
+
+    let current =
+        Climate.number state.characteristics layout.UniqueId "RotationSpeed"
+        |> Option.defaultValue step
+
+    match layout.FanId with
+    | Some _ when isAuto && ticks > 0 -> state // already at the top: Auto
+    | Some _ when isAuto -> setAcFanSpeed state context layout (max + float(ticks + 1) * step |> Operators.max step)
+    | Some fanId when Math.Round(current / step) * step + float ticks * step > max + 0.01 ->
+        writeAc state context fanId "TargetFanState" 1.0
+    | _ ->
+        let level =
+            Math.Round(current / step) * step + float ticks * step
+            |> min max
+            |> Operators.max step
+
+        setAcFanSpeed state context layout level
+
+let private toggleAc (state: PluginInnerState) (context: string) (uniqueId: string) (characteristic: string) =
+    let on = Climate.number state.characteristics uniqueId characteristic = Some 1.0
+    writeAc state context uniqueId characteristic (if on then 0.0 else 1.0)
+
+/// Mode button: turns that mode on. The other mode buttons are shown off straight away
+/// (the plugin turns them off; the next poll confirms).
+let private selectAcMode (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) (switchId: string) =
+    let name =
+        layout.Switches
+        |> List.tryFind(fun (id, _) -> id = switchId)
+        |> Option.map snd
+
+    match name with
+    | Some name when Climate.isModeSwitch name ->
+        let state = writeAc state context switchId "On" 1.0
+
+        layout.Switches
+        |> List.filter(fun (id, other) -> id <> switchId && Climate.isModeSwitch other)
+        |> List.fold (fun state (id, _) -> setAcLocal state id "On" 0.0) state
+    | Some _ -> toggleAc state context switchId "On"
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+/// Double tap: the next operating mode, in the profile's order (LG US-Q19KWZE3: Cool, Dry,
+/// Viraat, Diet Cool, Fan). Viraat is the Jet switch; leaving it turns Jet off.
+let private cycleAcMode (state: PluginInnerState) (context: string) (layout: Climate.AcLayout) =
+    let key(name: string) =
+        name.Trim().ToLower()
+
+    let switchNamed name =
+        layout.Switches
+        |> List.tryFind(fun (_, switchName) -> key switchName = name)
+        |> Option.map fst
+
+    let order =
+        match layout.Profile.ModeOrder with
+        | [] -> [
+            for _, name in layout.Switches do
+                if Climate.isModeSwitch name then
+                    key name
+            if layout.JetId.IsSome then
+                "jet"
+          ]
+        | order ->
+            order
+            |> List.filter(fun name ->
+                if name = "jet" then
+                    layout.JetId.IsSome
+                else
+                    (switchNamed name).IsSome)
+
+    let isOn id =
+        Climate.number state.characteristics id "On" = Some 1.0
+
+    let jetOn = layout.JetId |> Option.exists isOn
+
+    let current =
+        if jetOn then
+            "jet"
+        else
+            layout.Switches
+            |> List.tryFind(fun (id, name) -> Climate.isModeSwitch name && isOn id)
+            |> Option.map(snd >> key)
+            |> Option.defaultValue "cool"
+
+    match order with
+    | [] -> state
+    | _ ->
+        let index = order |> List.tryFindIndex((=) current) |> Option.defaultValue -1
+
+        match order[(index + 1) % order.Length], layout.JetId with
+        | "jet", Some jetId -> writeAc state context jetId "On" 1.0
+        | next, _ ->
+            let state =
+                match layout.JetId with
+                | Some jetId when jetOn -> writeAc state context jetId "On" 0.0
+                | _ -> state
+
+            match switchNamed next with
+            | Some switchId -> selectAcMode state context layout switchId
+            | None -> state
+
+/// Key press (also from a multi-action).
+let private pressAcKey (state: PluginInnerState) (context: string) (settings: obj) =
+    let setting =
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.defaultValue Domain.emptyActionSetting
+
+    match acLayoutFor state setting with
+    | Some _ when mainOff state setting -> turnMainOn state context setting
+    | Some layout ->
+        match setting.AcKey |> Option.defaultValue "power" with
+        | "power" -> toggleAcPower state context layout
+        | "temp_up" -> changeAcTemperature state context layout 1
+        | "temp_down" -> changeAcTemperature state context layout -1
+        | "fan" -> cycleAcFan state context layout
+        | "swing" -> toggleAc state context layout.UniqueId "SwingMode"
+        | "jet" ->
+            match layout.JetId with
+            | Some jetId -> toggleAc state context jetId "On"
+            | None -> state
+        | "light" ->
+            match layout.LightId with
+            | Some lightId -> toggleAc state context lightId "On"
+            | None -> state
+        | key when key.StartsWith "switch:" -> selectAcMode state context layout (key.Substring 7)
+        | _ -> state
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+// Air purifier --------------------------------------------------------------------
+
+let private purifierLayoutFor (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    setting.AccessoryId
+    |> Option.bind(fun id -> Map.tryFind id state.purifierLayouts)
+
+let private purifierFor (state: PluginInnerState) (context: string) =
+    state.purifierActions
+    |> Map.tryFind context
+    |> Option.bind(fun action -> purifierLayoutFor state action.Setting)
+
+let private purifierPage (state: PluginInnerState) (context: string) =
+    state.purifierPages |> Map.tryFind context |> Option.defaultValue 0
+
+let private purifierModel
+    (state: PluginInnerState)
+    (context: string)
+    (setting: Domain.ActionSetting)
+    (isEncoder: bool)
+    : obj =
+    match purifierLayoutFor state setting with
+    | None ->
+        box {|
+            kind = "power"
+            title = "Purifier"
+            message =
+                if setting.AccessoryId.IsSome then
+                    "Purifier not found"
+                else
+                    "Pick a purifier"
+        |}
+    | Some layout ->
+        let view = Purifier.view state.characteristics layout
+
+        // While a fan setting is being applied, show where it is going, not where it is.
+        let auto, level =
+            match state.purifierTargets |> Map.tryFind layout.UniqueId with
+            | Some target -> target.Auto, (if target.Auto then view.Level else Some target.Level)
+            | None -> view.Auto, view.Level
+
+        let kind, lit, label =
+            match setting.AcKey |> Option.defaultValue "power" with
+            | "fan"
+            | "fan_up"
+            | "fan_down"
+            | "info" as key -> key, false, ""
+            | "auto" -> "toggle", auto, "Auto"
+            | "night" -> "toggle", (view.Night = Some true), "Night"
+            | "monitoring" -> "toggle", (view.Monitoring = Some true), "Monitor"
+            | _ -> "power", view.IsOn, ""
+
+        box {|
+            kind = kind
+            title =
+                match setting.Label with
+                | Some label when label.Trim() <> "" -> label
+                | _ -> layout.Name
+            on = view.IsOn
+            lit = lit
+            label = label
+            auto = auto
+            level = level
+            top = view.Top
+            night = view.Night
+            monitoring = view.Monitoring
+            rating = view.Rating
+            ratingColor = view.RatingColor
+            pm25 = view.Pm25.Text
+            pm25Color = Readout.levelColor view.Pm25.Level
+            pm10 = view.Pm10.Text
+            pm10Color = Readout.levelColor view.Pm10.Level
+            filter = view.FilterLife
+            filterChange = view.FilterChange
+            page = if isEncoder then purifierPage state context else 0
+            pages = Purifier.pageCount
+            info = state.purifierKeyInfo |> Map.tryFind context |> Option.defaultValue 0
+            adjusting =
+                state.acAdjusting
+                |> Map.tryFind context
+                |> Option.exists(fun until -> until > DateTime.Now)
+            message = ""
+        |}
+
+/// Redraws each purifier dial and key whose image would change.
+let renderPurifierActions(state: PluginInnerState) =
+    let actions =
+        state.purifierActions
+        |> Map.map(fun context action ->
+            let model = purifierModel state context action.Setting action.IsEncoder
+            let signature = Purifier.signature model
+
+            if signature = action.LastRendered then
+                action
+            else
+                if action.IsEncoder then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(context, box {| canvas = Purifier.renderDial model |})
+                else
+                    let image: Dto.SetImagePayload = {
+                        image = Purifier.renderKey model
+                        target = None
+                        state = None
+                    }
+
+                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                { action with LastRendered = signature })
+
+    { state with purifierActions = actions }
+
+/// Fan changes are applied once the dial (or key) has been still this long (ms).
+let private purifierSettle = 1000
+/// Wait after each command before reading back and sending the next (ms). The Dyson drops
+/// commands that come less than about a second apart.
+let private purifierCommandGap = 1200
+/// Commands per fan change before giving up with an alert. Auto to a manual speed normally
+/// takes three (Auto switch, manual mode, speed); the rest are retries.
+let private purifierMaxCommands = 6
+
+/// Set by the agent: posts a Timer event for a context after a delay (ms).
+let private scheduleTimer = ref(fun (_: string) (_: string) (_: int) -> ())
+
+let mutable private purifierVersion = 0
+
+/// Where the fan is going: the pending target, else what the purifier reports.
+let private purifierAim (state: PluginInnerState) (layout: Purifier.PurifierLayout) =
+    match state.purifierTargets |> Map.tryFind layout.UniqueId with
+    | Some target -> target.Auto, target.Level
+    | None ->
+        Purifier.isAuto state.characteristics layout,
+        Purifier.level state.characteristics layout |> Option.defaultValue 1
+
+/// Sets the fan target. Nothing is sent yet: once nothing has changed for purifierSettle,
+/// the "pusync" Timer reads the purifier and sends one command at a time until it matches.
+let private aimPurifier
+    (state: PluginInnerState)
+    (context: string)
+    (layout: Purifier.PurifierLayout)
+    (auto: bool)
+    (level: int)
+    =
+    purifierVersion <- purifierVersion + 1
+    let version = purifierVersion
+    scheduleTimer.Value context $"pusync:{version}" purifierSettle
+
+    {
+        state with
+            purifierTargets =
+                state.purifierTargets
+                |> Map.add layout.UniqueId {
+                    Context = context
+                    Auto = auto
+                    Level = level
+                    Version = version
+                    Sent = 0
+                }
+            acAdjusting =
+                state.acAdjusting
+                |> Map.add context (DateTime.Now + acAdjustHighlight)
+    }
+
+/// Fan speed up or down. Past the top speed comes Auto; down from Auto is the top speed.
+let private turnPurifierFan (state: PluginInnerState) (context: string) (layout: Purifier.PurifierLayout) (ticks: int) =
+    let _, top = Purifier.speedStep state.characteristics layout
+    let auto, level = purifierAim state layout
+
+    if auto then
+        if ticks < 0 then
+            aimPurifier state context layout false (max 1 (top + 1 + ticks))
+        else
+            state
+    elif level + ticks > top then
+        aimPurifier state context layout true level
+    else
+        aimPurifier state context layout false (max 1 (level + ticks))
+
+/// Fan key: 1, 2 ... top, Auto, 1 ...
+let private cyclePurifierFan (state: PluginInnerState) (context: string) (layout: Purifier.PurifierLayout) =
+    let _, top = Purifier.speedStep state.characteristics layout
+
+    match purifierAim state layout with
+    | true, _ -> aimPurifier state context layout false 1
+    | false, level when level >= top -> aimPurifier state context layout true level
+    | false, level -> aimPurifier state context layout false (level + 1)
+
+/// Reads the given services straight from Homebridge (not waiting for the poll) into the cache.
+let private readFresh (state: PluginInnerState) (ids: string list) =
+    async {
+        match state.client with
+        | None -> return state
+        | Some client ->
+            let characteristics = ref state.characteristics
+
+            for id in ids do
+                match! client.GetAccessory id with
+                | Ok accessory ->
+                    for ch in accessory.serviceCharacteristics do
+                        characteristics.Value <- characteristics.Value |> Map.add (id, ch.``type``) ch
+                | Error e -> console.warn $"Purifier read failed: {e}"
+
+            let idSet = set ids
+
+            return {
+                state with
+                    characteristics = characteristics.Value
+                    optimisticUntil =
+                        state.optimisticUntil
+                        |> Map.filter(fun (id, _) _ -> not(idSet.Contains id))
+            }
+    }
+
+/// One step of applying a fan target: read the purifier, then done, give up, or send the
+/// next command and come back after purifierCommandGap to check it.
+let private syncPurifier (state: PluginInnerState) (context: string) (version: int) =
+    async {
+        match purifierFor state context with
+        | Some layout ->
+            match state.purifierTargets |> Map.tryFind layout.UniqueId with
+            | Some target when target.Version = version ->
+                let! state = readFresh state [ layout.UniqueId; yield! Option.toList layout.AutoId ]
+                let finish = state.purifierTargets |> Map.remove layout.UniqueId
+
+                match Purifier.nextCommand state.characteristics layout target.Auto target.Level with
+                | None -> return { state with purifierTargets = finish }
+                | Some(id, characteristic, _) when target.Sent >= purifierMaxCommands ->
+                    let message =
+                        $"Purifier: {layout.Name} did not reach the fan setting ({characteristic} still wrong after {target.Sent} commands)"
+
+                    console.error message
+                    state.replyAgent.Post <| PluginCommand.LogMessage message
+                    state.replyAgent.Post <| PluginCommand.ShowAlert target.Context
+                    return { state with purifierTargets = finish }
+                | Some(id, characteristic, value) ->
+                    sendAc state target.Context id characteristic value
+                    scheduleTimer.Value context $"pusync:{version}" purifierCommandGap
+
+                    return {
+                        state with
+                            purifierTargets =
+                                state.purifierTargets
+                                |> Map.add layout.UniqueId { target with Sent = target.Sent + 1 }
+                    }
+            | _ -> return state
+        | None -> return state
+    }
+
+let private togglePurifierPower (state: PluginInnerState) (context: string) (layout: Purifier.PurifierLayout) =
+    let on = Purifier.isOn state.characteristics layout
+    writeAc state context layout.UniqueId "Active" (if on then 0.0 else 1.0)
+
+let private setSwitch (state: PluginInnerState) (context: string) (id: string option) (on: bool) =
+    match id with
+    | Some id when
+        Climate.number state.characteristics id "On"
+        <> Some(if on then 1.0 else 0.0)
+        ->
+        writeAc state context id "On" (if on then 1.0 else 0.0)
+    | _ -> state
+
+let private toggleOptional (state: PluginInnerState) (context: string) (id: string option) =
+    match id with
+    | Some id -> toggleAc state context id "On"
+    | None -> state
+
+/// Key press (also from a multi-action). Fan keys do nothing while the purifier is off.
+let private pressPurifierKey (state: PluginInnerState) (context: string) (settings: obj) =
+    let setting =
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.defaultValue Domain.emptyActionSetting
+
+    match purifierLayoutFor state setting with
+    | Some layout ->
+        let on = Purifier.isOn state.characteristics layout
+
+        match setting.AcKey |> Option.defaultValue "power" with
+        | "fan" when on -> cyclePurifierFan state context layout
+        | "fan_up" when on -> turnPurifierFan state context layout 1
+        | "fan_down" when on -> turnPurifierFan state context layout -1
+        | "auto" when on ->
+            let auto, level = purifierAim state layout
+            aimPurifier state context layout (not auto) level
+        | "night" -> toggleOptional state context layout.NightId
+        | "monitoring" -> toggleOptional state context layout.MonitoringId
+        | "info" ->
+            let next =
+                ((state.purifierKeyInfo |> Map.tryFind context |> Option.defaultValue 0)
+                 + 1) % 4
+
+            {
+                state with
+                    purifierKeyInfo = state.purifierKeyInfo |> Map.add context next
+            }
+        | "power" -> togglePurifierPower state context layout
+        | _ -> state
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+// Energy meter ------------------------------------------------------------------
+
+/// Reads each energy action's plug through the helper and redraws what changed.
+let renderEnergy(state: PluginInnerState) =
+    async {
+        let fetched = ref Map.empty
+        let actions = ref state.energyActions
+
+        for context, action in Map.toList state.energyActions do
+            let setting = action.Setting
+
+            let title =
+                match setting.Label, setting.AccessoryId with
+                | Some label, _ when label.Trim() <> "" -> label
+                | _, Some id -> state.serviceNames |> Map.tryFind id |> Option.defaultValue "Energy"
+                | _ -> "Energy"
+
+            let message text =
+                box {|
+                    title = title
+                    readings = [||]
+                    message = text
+                |}
+
+            let! model =
+                match
+                    setting.AccessoryId
+                    |> Option.bind(fun id -> state.serviceBridges.TryFind id)
+                with
+                | None ->
+                    async {
+                        return
+                            message(
+                                if setting.AccessoryId.IsSome then
+                                    "Plug not found"
+                                else
+                                    "Pick a plug"
+                            )
+                    }
+                | Some(bridge, aid) ->
+                    async {
+                        let url = setting.HelperUrl |> Option.defaultValue ""
+                        let key = $"{url}|{bridge}|{aid}"
+
+                        let! result =
+                            match fetched.Value |> Map.tryFind key with
+                            | Some result -> async { return result }
+                            | None ->
+                                async {
+                                    let! result = Energy.fetchPower url bridge aid
+                                    fetched.Value <- fetched.Value |> Map.add key result
+                                    return result
+                                }
+
+                        match result with
+                        | Energy.HelperOffline error -> return message error
+                        | Energy.NoReadings -> return message "No power readings"
+                        | Energy.Readings power ->
+                            let values = Energy.complete power
+
+                            let chosen = setting.EnergyReadings |> Option.defaultValue Energy.readingKeys
+
+                            let readings =
+                                Energy.readingKeys
+                                |> Array.filter(fun k -> Array.contains k chosen)
+                                |> Array.choose(fun k ->
+                                    values
+                                    |> Map.tryFind k
+                                    |> Option.map(fun (value, computed) ->
+                                        box {|
+                                            key = k
+                                            text = Energy.format k value
+                                            unit = k
+                                            computed = computed
+                                        |}))
+
+                            if readings.Length = 0 then
+                                return message "Not reported"
+                            else
+                                return
+                                    box {|
+                                        title = title
+                                        readings = readings
+                                        message = ""
+                                    |}
+                    }
+
+            let signature = Energy.signature model
+
+            if signature <> action.LastRendered then
+                if action.IsEncoder then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(context, box {| canvas = Energy.renderDial model |})
+                else
+                    let image: Dto.SetImagePayload = {
+                        image = Energy.renderKey model
+                        target = None
+                        state = None
+                    }
+
+                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                actions.Value <-
+                    actions.Value
+                    |> Map.add context { action with LastRendered = signature }
+
+        return {
+            state with
+                energyActions = actions.Value
+        }
+    }
+
 let updateActions(state: PluginInnerState) =
     async {
         let! state = updateAccessories state
@@ -915,16 +1976,21 @@ let updateActions(state: PluginInnerState) =
                     | _ -> value
                 | _ -> value)
 
-        return!
+        let! state =
             {
                 state with
                     visibleActions = visibleActions
             }
             |> applyPendingInputs
+            |> applyAcPending
             |> renderReadouts
             |> renderDials
             |> renderTvActions
+            |> renderAcActions
+            |> renderPurifierActions
             |> renderNowPlaying
+
+        return! renderEnergy state
     }
 
 let private forceRefresh(state: PluginInnerState) = {
@@ -933,8 +1999,17 @@ let private forceRefresh(state: PluginInnerState) = {
 }
 
 
+/// How long after a tap on an AC strip a second tap still counts as a double tap (ms).
+/// A single tap acts only once this has passed.
+let private acDoubleTapWindow = 350
+
 let createPluginAgent() : MailboxProcessor<PluginEvent> =
     let mutable agent: MailboxProcessor<PluginEvent> option = None
+    /// Numbers AC strip taps, so a late timer for an old tap is ignored.
+    let tapCounter = ref 0
+
+    scheduleTimer.Value <-
+        fun context name ms -> afterDelay ms (fun () -> agent.Value.Post(PluginEvent.Timer(context, name)))
 
     let updateTimer(state: PluginInnerState) =
         state.stopTimer |> Option.iter(fun stop -> stop())
@@ -1023,6 +2098,22 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             tvs = Map.empty
                             tvCursors = Map.empty
                             tvPending = Map.empty
+                            acActions = Map.empty
+                            acLayouts = Map.empty
+                            acAdjusting = Map.empty
+                            acPressTurned = Set.empty
+                            acConfirmOff = Set.empty
+                            acPendingOn = Map.empty
+                            acTapPending = Map.empty
+                            purifierActions = Map.empty
+                            purifierLayouts = Map.empty
+                            purifierPages = Map.empty
+                            purifierPressTurned = Set.empty
+                            purifierTapPending = Map.empty
+                            purifierKeyInfo = Map.empty
+                            purifierTargets = Map.empty
+                            energyActions = Map.empty
+                            serviceBridges = Map.empty
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
                             updateInterval = 0
@@ -1054,6 +2145,224 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | _ -> state
 
                         return! loop state
+                    | PluginEvent.KeyUp(event, payload) when event.action = Domain.ActionName.Ac ->
+                        let state = pressAcKey state event.context payload.settings |> renderAcActions
+                        return! loop state
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.Ac ->
+                        // Power only changes with press-and-turn, never with a plain touch or press:
+                        // - off: press and turn right turns it on (main switch first, if it is off)
+                        // - on, fan at its lowest: press and turn left asks "Turn off the AC?";
+                        //   a tap on the strip turns it off, turning right dismisses the question
+                        let context = event.context
+                        let setting = acSettingFor state context
+
+                        let state =
+                            match acFor state context with
+                            | None -> state
+                            | Some _ when state.acConfirmOff.Contains context ->
+                                if payload.ticks > 0 then
+                                    {
+                                        state with
+                                            acConfirmOff = state.acConfirmOff.Remove context
+                                    }
+                                else
+                                    state
+                            | Some layout when payload.pressed ->
+                                if mainOff state setting || not(acIsOn state layout) then
+                                    if payload.ticks > 0 then
+                                        startAc state context setting layout
+                                    else
+                                        state
+                                elif payload.ticks < 0 && fanAtLowest state layout then
+                                    {
+                                        state with
+                                            acConfirmOff = state.acConfirmOff.Add context
+                                    }
+                                else
+                                    turnAcFan state context layout payload.ticks
+                            // Main switch off: the controls are greyed out, plain turning does nothing.
+                            | Some _ when mainOff state setting -> state
+                            | Some layout -> changeAcTemperature state context layout payload.ticks
+
+                        return! loop(renderAcActions state)
+                    // A plain press does nothing: accidental presses must not switch the AC.
+                    | PluginEvent.DialUp(event, _)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Ac -> return! loop state
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Ac ->
+                        // While "Turn off the AC?" shows, a tap confirms it straight away.
+                        // Otherwise (AC on, main switch on): one tap toggles swing, two taps in
+                        // quick succession step the mode. Taps never change power.
+                        let context = event.context
+                        let setting = acSettingFor state context
+
+                        let state =
+                            match acFor state context with
+                            | Some layout when state.acConfirmOff.Contains context ->
+                                let state =
+                                    if acIsOn state layout then
+                                        writeAc state context layout.UniqueId "Active" 0.0
+                                    else
+                                        state
+
+                                {
+                                    state with
+                                        acConfirmOff = state.acConfirmOff.Remove context
+                                }
+                            | Some layout when acIsOn state layout && not(mainOff state setting) ->
+                                if state.acTapPending.ContainsKey context then
+                                    // Second tap in time: a double tap.
+                                    {
+                                        cycleAcMode state context layout with
+                                            acTapPending = state.acTapPending.Remove context
+                                    }
+                                else
+                                    // First tap: wait to see whether a second one follows.
+                                    tapCounter.Value <- tapCounter.Value + 1
+                                    let tap = tapCounter.Value
+
+                                    afterDelay acDoubleTapWindow (fun () ->
+                                        agent.Value.Post(PluginEvent.Timer(context, $"actap:{tap}")))
+
+                                    {
+                                        state with
+                                            acTapPending = state.acTapPending.Add(context, tap)
+                                    }
+                            | _ -> state
+
+                        return! loop(renderAcActions state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "actap:" ->
+                        // No second tap came: it was a single tap, so toggle swing.
+                        let tap = int(name.Substring 6)
+
+                        let state =
+                            match state.acTapPending.TryFind context, acFor state context with
+                            | Some pending, Some layout when pending = tap ->
+                                let state = {
+                                    state with
+                                        acTapPending = state.acTapPending.Remove context
+                                }
+
+                                if acIsOn state layout && not(mainOff state (acSettingFor state context)) then
+                                    toggleAc state context layout.UniqueId "SwingMode"
+                                else
+                                    state
+                            | _ -> state
+
+                        return! loop(renderAcActions state)
+                    | PluginEvent.KeyUp(event, payload) when event.action = Domain.ActionName.Purifier ->
+                        let state =
+                            pressPurifierKey state event.context payload.settings
+                            |> renderPurifierActions
+
+                        return! loop state
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.Purifier ->
+                        // Turn: fan speed (while on). Press and turn: Night mode on (right) or off (left).
+                        let context = event.context
+
+                        let state =
+                            match purifierFor state context with
+                            | None -> state
+                            | Some layout when payload.pressed ->
+                                let state = {
+                                    state with
+                                        purifierPressTurned = state.purifierPressTurned.Add context
+                                }
+
+                                setSwitch state context layout.NightId (payload.ticks > 0)
+                            | Some layout when Purifier.isOn state.characteristics layout ->
+                                turnPurifierFan state context layout payload.ticks
+                            | Some _ -> state
+
+                        return! loop(renderPurifierActions state)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Purifier ->
+                        return! loop state
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.Purifier ->
+                        // A press without a turn: power. After press-and-turn (Night mode): nothing.
+                        let context = event.context
+
+                        let state =
+                            if state.purifierPressTurned.Contains context then
+                                {
+                                    state with
+                                        purifierPressTurned = state.purifierPressTurned.Remove context
+                                }
+                            else
+                                match purifierFor state context with
+                                | Some layout -> togglePurifierPower state context layout
+                                | None -> state
+
+                        return! loop(renderPurifierActions state)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Purifier ->
+                        // One tap: next info page (after the double-tap window). Two: continuous monitoring.
+                        let context = event.context
+
+                        let state =
+                            match purifierFor state context with
+                            | Some layout when state.purifierTapPending.ContainsKey context -> {
+                                toggleOptional state context layout.MonitoringId with
+                                    purifierTapPending = state.purifierTapPending.Remove context
+                              }
+                            | Some _ ->
+                                tapCounter.Value <- tapCounter.Value + 1
+                                let tap = tapCounter.Value
+
+                                afterDelay acDoubleTapWindow (fun () ->
+                                    agent.Value.Post(PluginEvent.Timer(context, $"putap:{tap}")))
+
+                                {
+                                    state with
+                                        purifierTapPending = state.purifierTapPending.Add(context, tap)
+                                }
+                            | None -> state
+
+                        return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "pusync:" ->
+                        let! state = syncPurifier state context (int(name.Substring 7))
+                        return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "putap:" ->
+                        let tap = int(name.Substring 6)
+
+                        let state =
+                            match state.purifierTapPending.TryFind context with
+                            | Some pending when pending = tap ->
+                                let page = (purifierPage state context + 1) % Purifier.pageCount
+
+                                {
+                                    state with
+                                        purifierTapPending = state.purifierTapPending.Remove context
+                                        purifierPages = state.purifierPages |> Map.add context page
+                                }
+                            | _ -> state
+
+                        return! loop(renderPurifierActions state)
+                    | PluginEvent.DidReceiveSettings(event, payload) when
+                        event.action = Domain.ActionName.Purifier
+                        || event.action = Domain.ActionName.Energy
+                        ->
+                        let tracked =
+                            if event.action = Domain.ActionName.Purifier then
+                                {
+                                    state with
+                                        purifierActions = state.purifierActions |> track event payload
+                                }
+                            else
+                                {
+                                    state with
+                                        energyActions = state.energyActions |> track event payload
+                                }
+
+                        let! state = updateActions tracked
+
+                        return! loop state
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Ac ->
+                        let! state =
+                            {
+                                state with
+                                    acActions = state.acActions |> track event payload
+                            }
+                            |> updateActions
+
+                        return! loop state
                     | PluginEvent.KeyUp(event, payload) when event.action = Domain.ActionName.TvInput ->
                         let state = pressTvKey state event.context payload.settings |> renderTvActions
 
@@ -1079,6 +2388,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             |> updateActions
 
                         return! loop state
+                    | PluginEvent.KeyUp(event, _)
+                    | PluginEvent.DialUp(event, _)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Energy ->
+                        // Readings only: a press or tap just reads them again now.
+                        let! state = updateActions(forceRefresh state)
+                        return! loop state
+                    | PluginEvent.DialRotate(event, _)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Energy -> return! loop state
                     | PluginEvent.KeyUp(event, payload) ->
                         let state =
                             if Domain.ActionName.isReadout event.action then
@@ -1181,13 +2498,31 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.tvActions |> track event payload
                                         else
                                             state.tvActions
+                                    acActions =
+                                        if event.action = Domain.ActionName.Ac then
+                                            state.acActions |> track event payload
+                                        else
+                                            state.acActions
+                                    purifierActions =
+                                        if event.action = Domain.ActionName.Purifier then
+                                            state.purifierActions |> track event payload
+                                        else
+                                            state.purifierActions
+                                    energyActions =
+                                        if event.action = Domain.ActionName.Energy then
+                                            state.energyActions |> track event payload
+                                        else
+                                            state.energyActions
                             }
                             |> ensureTimer
                             |> renderReadouts
                             |> renderDials
                             |> renderTvActions
+                            |> renderAcActions
+                            |> renderPurifierActions
 
                         let! state = renderNowPlaying state
+                        let! state = renderEnergy state
                         return! loop state
                     | PluginEvent.WillDisappear(event, _) ->
                         let actions = state.visibleActions |> Map.remove event.context
@@ -1195,7 +2530,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let dials = state.dials |> Map.remove event.context
                         let nowPlaying = state.nowPlaying |> Map.remove event.context
                         let tvActions = state.tvActions |> Map.remove event.context
+                        let acActions = state.acActions |> Map.remove event.context
+                        let purifierActions = state.purifierActions |> Map.remove event.context
+                        let energyActions = state.energyActions |> Map.remove event.context
                         NowPlaying.forgetDial event.context
+                        Readout.forgetAirQuality event.context
 
                         let stopTimer =
                             match state.stopTimer with
@@ -1205,6 +2544,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && dials.IsEmpty
                                 && nowPlaying.IsEmpty
                                 && tvActions.IsEmpty
+                                && acActions.IsEmpty
+                                && purifierActions.IsEmpty
+                                && energyActions.IsEmpty
                                 ->
                                 stop()
                                 None
@@ -1218,6 +2560,16 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 nowPlaying = nowPlaying
                                 tvActions = tvActions
                                 tvCursors = state.tvCursors |> Map.remove event.context
+                                acActions = acActions
+                                acAdjusting = state.acAdjusting |> Map.remove event.context
+                                acPressTurned = state.acPressTurned.Remove event.context
+                                acConfirmOff = state.acConfirmOff.Remove event.context
+                                acTapPending = state.acTapPending.Remove event.context
+                                purifierActions = purifierActions
+                                purifierPressTurned = state.purifierPressTurned.Remove event.context
+                                purifierTapPending = state.purifierTapPending.Remove event.context
+                                purifierKeyInfo = state.purifierKeyInfo.Remove event.context
+                                energyActions = energyActions
                                 stopTimer = stopTimer
                         }
 

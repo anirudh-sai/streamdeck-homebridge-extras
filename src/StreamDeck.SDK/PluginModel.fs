@@ -48,6 +48,9 @@ type PluginEvent =
     | WillAppear of event: Event * payload: ActionPayload
     /// Occurs when an action disappears from the Stream Deck due to the user navigating to another page, profile, folder, etc. An action refers to all types of actions, e.g. keys, dials, touchscreens, pedals, etc.
     | WillDisappear of event: Event * payload: ActionPayload
+    /// Raised by the plugin itself, never by Stream Deck: a delayed follow-up for an
+    /// action (e.g. a tap that turned out not to be a double tap).
+    | Timer of context: string * name: string
 
 and [<RequireQualifiedAccess>] PluginCommand =
     /// Gets the global settings associated with the plugin. Causes DidReceiveGlobalSettings to be emitted.

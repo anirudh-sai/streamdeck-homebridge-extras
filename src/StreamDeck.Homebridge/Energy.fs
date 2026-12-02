@@ -1,0 +1,126 @@
+/// Energy meter: watts, volts, amps and kWh of a plug that measures power.
+/// Homebridge UI's API leaves out the Eve power characteristics plugins use for this, so
+/// the readings come from the helper on the Homebridge Mac (tools/nowplaying-helper,
+/// GET /power), which reads them from the bridge itself.
+module StreamDeck.Homebridge.Energy
+
+open Fable.Core
+open Fable.Core.JsInterop
+
+/// The readings, in display order.
+let readingKeys = [| "W"; "V"; "A"; "kWh" |]
+
+let readingName(key: string) =
+    match key with
+    | "W" -> "Power (W)"
+    | "V" -> "Voltage (V)"
+    | "A" -> "Current (A)"
+    | "kWh" -> "Energy (kWh)"
+    | other -> other
+
+type Power = {
+    Watts: float option
+    Volts: float option
+    Amps: float option
+    Kwh: float option
+}
+
+/// What the helper said: readings, or why there are none.
+type Fetched =
+    | Readings of Power
+    | NoReadings
+    | HelperOffline of string
+
+[<Import("fetchPower", "./EnergyCanvas.js")>]
+let private fetchPowerJs(helperUrl: string, bridge: string, aid: int) : JS.Promise<obj> = jsNative
+
+let private field (o: obj) (name: string) : float option =
+    let v: obj = o?(name)
+
+    match v with
+    | :? float as f when not(System.Double.IsNaN f) -> Some f
+    | _ -> None
+
+let fetchPower (helperUrl: string) (bridge: string) (aid: int) =
+    async {
+        let! result = fetchPowerJs(helperUrl, bridge, aid) |> Async.AwaitPromise
+        let error: obj = result?error
+
+        match error with
+        | :? string as e when e <> "" -> return HelperOffline e
+        | _ ->
+            let power = {
+                Watts = field result "watts"
+                Volts = field result "volts"
+                Amps = field result "amps"
+                Kwh = field result "kwh"
+            }
+
+            if
+                power.Watts.IsNone
+                && power.Volts.IsNone
+                && power.Amps.IsNone
+                && power.Kwh.IsNone
+            then
+                return NoReadings
+            else
+                return Readings power
+    }
+
+/// Fills a missing reading from the other two with P = V × I. Filled values are marked computed.
+let complete(p: Power) : Map<string, float * bool> =
+    let measured key value =
+        value |> Option.map(fun v -> key, (v, false))
+
+    let computed key value =
+        value |> Option.map(fun v -> key, (v, true))
+
+    let watts =
+        match p.Watts, p.Volts, p.Amps with
+        | Some w, _, _ -> measured "W" (Some w)
+        | None, Some v, Some a -> computed "W" (Some(v * a))
+        | _ -> None
+
+    let volts =
+        match p.Volts, p.Watts, p.Amps with
+        | Some v, _, _ -> measured "V" (Some v)
+        | None, Some w, Some a when a > 0.0 -> computed "V" (Some(w / a))
+        | _ -> None
+
+    let amps =
+        match p.Amps, p.Watts, p.Volts with
+        | Some a, _, _ -> measured "A" (Some a)
+        | None, Some w, Some v when v > 0.0 -> computed "A" (Some(w / v))
+        | _ -> None
+
+    [ watts; volts; amps; measured "kWh" p.Kwh ]
+    |> List.choose id
+    |> Map.ofList
+
+[<Emit("($0).toFixed($1)")>]
+let private toFixed (value: float) (digits: int) : string = jsNative
+
+/// Display text for one reading.
+let format (key: string) (value: float) =
+    match key with
+    | "W" -> toFixed value (if abs value < 10.0 then 1 else 0)
+    | "V" -> toFixed value 0
+    | "A" -> toFixed value (if abs value < 10.0 then 2 else 1)
+    | _ ->
+        toFixed
+            value
+            (if abs value < 100.0 then 2
+             elif abs value < 1000.0 then 1
+             else 0)
+
+/// Changes whenever the image for this model would change.
+[<Import("signature", "./EnergyCanvas.js")>]
+let signature(model: obj) : string = jsNative
+
+/// 200 x 100 PNG data URL for the Stream Deck+ dial strip.
+[<Import("renderDial", "./EnergyCanvas.js")>]
+let renderDial(model: obj) : string = jsNative
+
+/// 144 x 144 PNG data URL for a key.
+[<Import("renderKey", "./EnergyCanvas.js")>]
+let renderKey(model: obj) : string = jsNative

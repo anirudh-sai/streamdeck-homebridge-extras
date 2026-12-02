@@ -9,6 +9,15 @@ playing over HTTP, for the plugin's Now Playing action:
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
   POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
                             skip_forward | skip_backward (?seconds=N, default 10)
+  GET  /power?bridge=<ip:port>&aid=<n>
+                            JSON: watts, volts, amps, kwh of one Homebridge accessory
+                            (Eve power characteristics; null where not reported)
+
+/power reads the bridge's own HomeKit data, because Homebridge UI's API leaves
+the Eve power characteristics out. It needs Homebridge in insecure mode (-I,
+which Homebridge UI turns on for accessory control) and the bridge PIN, read
+from ~/.homebridge/config.json unless --hap-pin is given. Only bridges on a
+private network address are read.
 
 Homebridge's API drops the custom title/artist characteristics that Apple TV
 Enhanced publishes, which is why this runs beside Homebridge instead of
@@ -24,6 +33,7 @@ Run it with the Python in Apple TV Enhanced's venv, which already has pyatv:
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import re
@@ -273,6 +283,69 @@ async def connect_loop(state: NowPlaying, device_id: str, credentials: dict) -> 
         await asyncio.sleep(RECONNECT_DELAY)
 
 
+# Eve power characteristics, by the first block of their UUID.
+EVE_POWER = {
+    "E863F10D": "watts",  # Consumption
+    "E863F10A": "volts",  # Voltage
+    "E863F126": "amps",  # Electric current
+    "E863F10C": "kwh",  # Total consumption
+}
+HAP_CACHE_SECONDS = 2  # one bridge read serves every energy key polled at the same time
+
+
+def homebridge_pin(args):
+    """The bridge PIN: --hap-pin, else the bridge section of Homebridge's config.json."""
+    if args.hap_pin:
+        return args.hap_pin
+    try:
+        config = json.loads(Path(args.homebridge_config).expanduser().read_text())
+        return config.get("bridge", {}).get("pin")
+    except (OSError, ValueError) as exc:
+        LOG.warning("Cannot read the bridge PIN from %s: %s", args.homebridge_config, exc)
+        return None
+
+
+class HapReader:
+    """Reads /accessories from Homebridge bridges (insecure mode), cached briefly."""
+
+    def __init__(self, args) -> None:
+        self.args = args
+        self.cache = {}  # "host:port" -> (time read, accessories)
+
+    async def accessories(self, session: ClientSession, host: str, port: int) -> dict:
+        key = f"{host}:{port}"
+        cached = self.cache.get(key)
+        if cached and time.monotonic() - cached[0] < HAP_CACHE_SECONDS:
+            return cached[1]
+        pin = homebridge_pin(self.args)
+        if not pin:
+            raise web.HTTPServiceUnavailable(text="No bridge PIN: pass --hap-pin")
+        async with session.get(f"http://{key}/accessories", headers={"Authorization": pin}) as response:
+            if response.status in (401, 470):
+                raise web.HTTPServiceUnavailable(
+                    text="Bridge refused the PIN: is Homebridge in insecure mode (-I)?"
+                )
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        self.cache[key] = (time.monotonic(), data)
+        return data
+
+
+def power_of(data: dict, aid: int) -> dict:
+    """Eve power readings of one accessory, null where it does not report them."""
+    readings = {name: None for name in EVE_POWER.values()}
+    for accessory in data.get("accessories", []):
+        if accessory.get("aid") != aid:
+            continue
+        for service in accessory.get("services", []):
+            for characteristic in service.get("characteristics", []):
+                name = EVE_POWER.get(str(characteristic.get("type", "")).upper()[:8])
+                value = characteristic.get("value")
+                if name and isinstance(value, (int, float)):
+                    readings[name] = value
+    return readings
+
+
 def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     session_holder = {}
     countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
@@ -342,6 +415,27 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text=str(exc))
         return web.Response(status=204)
 
+    hap = HapReader(args)
+
+    async def power(request):
+        host, _, port = request.query.get("bridge", "").rpartition(":")
+        try:
+            aid = int(request.query.get("aid", ""))
+            port = int(port)
+            if not ipaddress.ip_address(host).is_private:
+                raise ValueError("not a private address")
+        except ValueError:
+            return web.Response(status=400, text="Bad bridge or aid")
+        try:
+            data = await hap.accessories(session_holder["session"], host, port)
+        except web.HTTPException as exc:
+            # Returned, not raised, so the CORS middleware adds its headers.
+            return web.Response(status=exc.status, text=exc.text)
+        except Exception as exc:
+            LOG.warning("Bridge %s:%s read failed: %s", host, port, exc)
+            return web.Response(status=502, text="Bridge unreachable")
+        return web.json_response(power_of(data, aid))
+
     async def on_startup(_app):
         session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
         session_holder["connector"] = asyncio.create_task(
@@ -358,6 +452,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/artwork", artwork)
     app.router.add_get("/appicon", appicon)
     app.router.add_post("/command/{name}", command)
+    app.router.add_get("/power", power)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -373,6 +468,12 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="Address to listen on (default: all)")
     parser.add_argument("--port", type=int, default=8765, help="Port to listen on (default: 8765)")
     parser.add_argument("--country", default="in", help="App Store country for app icons (default: in)")
+    parser.add_argument("--hap-pin", help="Homebridge bridge PIN for /power (default: from --homebridge-config)")
+    parser.add_argument(
+        "--homebridge-config",
+        default="~/.homebridge/config.json",
+        help="Homebridge config, for the bridge PIN (default: ~/.homebridge/config.json)",
+    )
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     args = parser.parse_args()
 

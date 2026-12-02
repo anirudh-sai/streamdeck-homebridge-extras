@@ -145,6 +145,71 @@
       "SupportedInMultiActions": true,
       "Tooltip": "Switch the TV between its inputs (HDMI ports, apps). Shows the current input.",
       "UUID": "com.sergeytihon.homebridge.tvinput"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "AC",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/ac.json",
+        "TriggerDescription": {
+          "Rotate": "Temperature",
+          "Push": "Press and turn: fan speed, power",
+          "Touch": "Tap: swing · double tap: mode"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Air conditioner: temperature, mode, fan speed, swing and power, on a dial strip or one control per key.",
+      "UUID": "com.sergeytihon.homebridge.ac"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Air Purifier",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/purifier.json",
+        "TriggerDescription": {
+          "Rotate": "Fan speed (then Auto)",
+          "Push": "Power · press and turn: Night mode",
+          "Touch": "Tap: info · double tap: monitoring"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Air purifier (e.g. Dyson): power, fan speed, Auto, Night mode, continuous monitoring, air quality and filter.",
+      "UUID": "com.sergeytihon.homebridge.purifier"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Energy Meter",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/energy.json",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Power, voltage, current and energy of a plug that measures them (read through the helper).",
+      "UUID": "com.sergeytihon.homebridge.energy"
     }
   ],
   "Category": "Homebridge",

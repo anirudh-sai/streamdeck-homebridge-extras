@@ -53,7 +53,7 @@ let levelName level =
     | Level.NoData -> "No data"
 
 /// Order of the graded levels, worst highest. Neutral and NoData rank lowest.
-let private severity level =
+let severity level =
     match level with
     | Level.Good -> 1
     | Level.Moderate -> 2
@@ -287,7 +287,11 @@ let feedback (label: string) (reading: Reading) (stale: bool) : obj =
     |}
 
 [<Import("renderAirQuality", "./AirQualityCanvas.js")>]
-let private renderAirQuality(strip: obj) : string = jsNative
+let private renderAirQuality(strip: obj, context: string, onFrame: string -> unit) : string = jsNative
+
+/// Stops an Air Quality dial's text scroll, e.g. when the dial disappears.
+[<Import("forgetAirQuality", "./AirQualityCanvas.js")>]
+let forgetAirQuality(context: string) : unit = jsNative
 
 /// Custom touch-strip layout that shows the air quality rating, PM2.5 and PM10 together.
 [<Literal>]
@@ -297,7 +301,16 @@ let AirQualityLayout = "layouts/airquality.json"
 /// coloured on Dyson's scale. The rating is the sensor's own (Excellent, Good, Fair...),
 /// unless PM2.5 or PM10 is worse than it: then it is the worse PM level, named as Dyson does.
 /// Missing readings show "--"; stale data is all grey.
-let airQualityFeedback (label: string) (quality: Reading) (pm25: Reading) (pm10: Reading) (stale: bool) : obj =
+/// Text that does not fit scrolls through once: those frames go to onFrame.
+let airQualityFeedback
+    (context: string)
+    (onFrame: string -> unit)
+    (label: string)
+    (quality: Reading)
+    (pm25: Reading)
+    (pm10: Reading)
+    (stale: bool)
+    : obj =
     let grey = levelColor Level.NoData
 
     let value(reading: Reading) =
@@ -338,6 +351,8 @@ let airQualityFeedback (label: string) (quality: Reading) (pm25: Reading) (pm10:
                     pm10 = pm10Text
                     pm10Color = pm10Color
                     unit = "µg/m³"
-                |}
+                |},
+                context,
+                onFrame
             )
     |}

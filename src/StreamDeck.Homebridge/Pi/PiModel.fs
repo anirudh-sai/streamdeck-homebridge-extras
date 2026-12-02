@@ -44,8 +44,11 @@ type PiMsg =
     | ChangeSpeed of speed: int option
     | ChangeLabel of label: string option
     | ChangeHelperUrl of url: string option
+    | SelectAcKey of acKey: string option
+    | SelectMainSwitch of uniqueId: string option
     | ChangeNowPlayingKey of command: string option * display: string option * skipSeconds: int option
     | ToggleTvInput of identifier: int
+    | ToggleEnergyReading of reading: string
     | SelectKeyInput of inputId: int option
     | EmitEvent of payload: int option
 

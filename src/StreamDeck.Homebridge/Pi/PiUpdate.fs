@@ -309,12 +309,56 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ToggleEnergyReading reading ->
+        // Ticking every reading again stores None (all).
+        let all = Energy.readingKeys
+        let current = model.ActionSetting.EnergyReadings |> Option.defaultValue all
+
+        let toggled =
+            if Array.contains reading current then
+                current |> Array.filter((<>) reading)
+            else
+                all
+                |> Array.filter(fun key -> key = reading || Array.contains key current)
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        EnergyReadings = if toggled.Length = all.Length then None else Some toggled
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeHelperUrl url ->
         let model' = {
             model with
                 ActionSetting = {
                     model.ActionSetting with
                         HelperUrl = url
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.SelectMainSwitch uniqueId ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        MainSwitchId = uniqueId
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.SelectAcKey acKey ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        AcKey = acKey
                 }
         }
 

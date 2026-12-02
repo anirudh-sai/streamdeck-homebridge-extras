@@ -1,5 +1,56 @@
 # Changelog
 
+## [1.14.2.0] - 2026-12-02
+
+- Air Purifier fan speed and Auto are applied reliably. The Dyson drops commands that come less than about a second apart, so turning the dial (or pressing a fan or Auto key) now only sets a target, which the strip shows at once. One second after the last change, the plugin reads the purifier's real state and sends one command at a time towards the target. Each command is checked 1.2 s later, and the next one is sent only if the state still does not match
+- Auto is set with the purifier's Auto Mode switch first, then its auto/manual mode, then the speed. Auto is also read from that switch when the purifier has one
+- If the purifier still does not match after 6 commands, the action shows the alert triangle and logs it, and the strip goes back to what the purifier reports
+
+## [1.14.1.0] - 2026-12-02
+
+- Air Purifier strip: the air quality page is the same as the Air Quality action's strip (rating with its dot, name top right, large PM2.5 and PM10 with units)
+- Air Purifier strip: the info page you tap to stays until the next tap. It no longer goes back to the main page after 20 s, and it is kept when you switch Stream Deck pages
+
+## [1.14.0.0] - 2026-12-02
+
+- New Air Purifier action, for AirPurifier accessories (tested against homebridge-dyson-pure-cool, Dyson HushJet Purifier Compact). The plugin's Night Mode, Continuous Monitoring and Auto Mode switches and its Air Quality sensor are found by name
+  - Dial: turn for fan speed 1–10, then Auto (turning down from Auto goes to 10). Press for power. Press and turn right for Night mode, left to leave it. Tap the strip for the next info page (fan and PM2.5 → air quality → filter life), which goes back to the main page after 20 s. Double tap for continuous monitoring
+  - Keys, one control each: power (shows the fan speed or AUTO and PM2.5), fan speed (cycles 1–10, then Auto), fan up, fan down, Auto, Night mode, continuous monitoring, and info (each press shows the next reading: air quality, PM2.5, PM10, filter)
+- New Energy Meter action (dial strip and key): watts, volts, amps and kWh of a plug that measures power. Pick which to show. A reading the plug does not report is calculated from the other two (P = V × I) and marked ≈. Homebridge UI's API leaves power readings out, so they come from the helper's new `/power` endpoint, which reads them from the bridge. Restart the helper after updating
+- Air Quality strip: values that do not fit (e.g. 3-digit PM) shrink first; if they still do not fit, they scroll through once like the Now Playing title, then stay cut short with "…". The rating text does the same
+- AC: the mode comes only from the Cool, Dry, Fan, Jet (Viraat) and Diet switches, never from the HeaterCooler's own mode; "—" when none is on. The strip shows the display light (the AC's Lightbulb) as a bulb chip, lit when on. The Viraat chip is gone, since Viraat now shows as the mode
+
+## [1.13.0.0] - 2026-12-02
+
+- AC dial strip, while the AC and its main switch are on: a tap toggles swing, and a double tap steps to the next mode. LG US-Q19KWZE3 order: Cool → Dry → Viraat → Diet Cool → Fan → Cool. Leaving Viraat turns Jet off. Taps never change power. While "Turn off the AC?" shows, a tap still confirms it
+- A single tap acts after 0.35 s, once it is clear no second tap is coming
+- The strip names Viraat as the mode while Jet is on, in amber
+- Short delays (double-tap window, temperature send) run in a Web Worker so the hidden plugin page does not hold them back
+
+## [1.12.0.0] - 2026-12-02
+
+- AC dial: power no longer changes on a plain press or touch, so accidental touches do nothing
+- To turn on, press and turn right while the AC is off. If the main switch is off, it goes on first, and the AC is started once it is back online: after 10 s, retried every 15 s. The strip shows "Turning on…". If the AC is not on after 2 minutes, the action shows an alert and logs it
+- To turn off, take the fan to its lowest speed, then press and turn left. "Turn off the AC?" appears and stays until the strip is tapped, which turns the AC off, or the dial is turned right, which cancels
+- AC keys are unchanged
+
+## [1.11.0.0] - 2026-12-02
+
+- AC: optional main switch, the smart plug that powers the AC. While it is off, the AC strip and keys are greyed out under a "… is off" warning, and any press or tap turns the plug on. Leave it empty to keep the old behaviour. A plug that Homebridge cannot read does not count as off
+- AC fan speed: after the top speed comes Auto, on the fan key and with push-and-turn on the dial. Turning down from Auto goes back to the top speed. In Auto, the strip and the fan key show only AUTO, with no speed bars
+
+## [1.10.0.0] - 2026-12-02
+
+- New AC action for HeaterCooler accessories (tested against homebridge-lg-thinq)
+- AC dial strip: set temperature, mode, room temperature, fan speed (or AUTO), swing and Jet. Turn for temperature; push and turn for fan speed; press or tap for power. Temperature changes are sent once the dial stops, so a fast turn is one request
+- AC keys, one control each: power (shows the set temperature, mode and room temperature), temperature up and down, fan speed (cycles through the speeds, then auto), swing, Jet, display light, and each mode button the AC exposes. Keys light up while their setting is on
+- Per-model profiles. LG US-Q19KWZE3 is cooling only (no Heat or Auto), Jet is named Viraat, the Diet switch is Diet Cool, and swing is labelled 4-way swing. Other models get generic names
+- Values set from the Stream Deck show at once and are kept for a few seconds while LG's cloud catches up
+
+## [1.9.3.0] - 2026-12-02
+
+- Now Playing skip buttons: the arrows pointed the wrong way. Skip forward now turns clockwise and skip back anticlockwise
+
 ## [1.9.2.0] - 2026-12-02
 
 - Air Quality strip shows the sensor's own rating (e.g. Excellent) again. It switches to the PM2.5 / PM10 level, on Dyson's scale, only when that is worse than the sensor's rating. Before, any sensor with PM readings showed Dyson's best level, Good, instead of Excellent

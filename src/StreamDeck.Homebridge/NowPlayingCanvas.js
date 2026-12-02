@@ -530,21 +530,25 @@ function drawSkip(ctx, forward, seconds) {
         ctx.translate(144, 0);
         ctx.scale(-1, 1);
     }
+    // The arc runs clockwise from about one o'clock round to the top, and the arrowhead
+    // sits at the end of that sweep, pointing on clockwise (the mirror image for back).
+    const start = -Math.PI * 0.3;
+    const end = Math.PI * 1.47;
     ctx.lineWidth = 8;
     ctx.lineCap = "round";
     ctx.strokeStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(cx, cy, r, -Math.PI * 0.42, Math.PI * 1.35);
+    ctx.arc(cx, cy, r, start, end);
     ctx.stroke();
-    // Arrowhead at the open end of the arc, pointing clockwise.
-    const a = -Math.PI * 0.42;
-    const ex = cx + r * Math.cos(a);
-    const ey = cy + r * Math.sin(a);
+    const ex = cx + r * Math.cos(end);
+    const ey = cy + r * Math.sin(end);
+    const dx = -Math.sin(end); // clockwise tangent at the end of the arc
+    const dy = Math.cos(end);
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.moveTo(ex + 16, ey);
-    ctx.lineTo(ex - 6, ey - 14);
-    ctx.lineTo(ex - 6, ey + 14);
+    ctx.moveTo(ex + dx * 16, ey + dy * 16);
+    ctx.lineTo(ex - dx * 6 - dy * 14, ey - dy * 6 + dx * 14);
+    ctx.lineTo(ex - dx * 6 + dy * 14, ey - dy * 6 - dx * 14);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
