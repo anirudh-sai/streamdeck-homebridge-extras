@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.1.0] - 2026-12-03
+
+- Air Purifier strip: the status dot shows the air quality colour (as the rating text) while the purifier is on, and grey when it is off. Green only when there is no graded rating
+
 ## [1.18.0.0] - 2026-12-03
 
 - **TV Status**: the picture mode (Filmmaker, Game Optimizer, Cinema Home, ...) and brightness (OLED Pixel Brightness) on the status pane. A second pane, like the Air Purifier's: tap to flip between Status and Inputs. On Inputs, press and turn to pick an input and release to switch (through the helper)

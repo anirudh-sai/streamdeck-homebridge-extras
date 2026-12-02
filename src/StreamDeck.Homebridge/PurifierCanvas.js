@@ -126,8 +126,14 @@ function modeText(model) {
 // Dial strip ---------------------------------------------------------------
 
 /** Top row: power light, name, and on the right the mode (or the page name). */
+/** On: the air quality rating's colour. Green when there is no graded rating (no data, neutral). */
+function qualityDotColor(model) {
+    const c = (model.ratingColor || "").toLowerCase();
+    return model.rating && c && c !== "#757575" && c !== "#ffffff" ? model.ratingColor : "#4caf50";
+}
+
 function topRow(ctx, model, right, rightColor) {
-    dot(ctx, 12, 15, 4, model.on ? "#4caf50" : "#757575");
+    dot(ctx, 12, 15, 4, model.on ? qualityDotColor(model) : "#757575");
     ctx.textAlign = "right";
     ctx.font = `bold 13px ${FONT}`;
     const w = ctx.measureText(right).width;
