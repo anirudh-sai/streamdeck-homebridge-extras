@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.19.2.0] - 2026-12-03
+
+- Release of 1.16.0.0 to 1.19.1.0 (tested). The temporary TV Status event logging from 1.19.1.0 is removed
+- Docs: README feature list (TV Status pages, badges, eARC; purifier status dot), helper README (what it serves, updating and checking its version)
+
 ## [1.19.1.0] - 2026-12-03
 
 - TV Status dial: the badges stay on one row (SCREEN OFF, HDR, GAME, HGIG), shrinking to fit instead of wrapping out of view

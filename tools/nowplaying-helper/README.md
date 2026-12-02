@@ -5,6 +5,9 @@ details and progress. Homebridge's API drops the title and artist that Apple TV
 Enhanced publishes, so this small service reads them from the Apple TV directly
 and serves them over HTTP on port 8765.
 
+It also serves plug power readings (Energy Meter, Energy Total) and LG TV status
+(TV Status, and the TV volume on the Now Playing strip): see the sections below.
+
 It reuses the Python and pyatv that Apple TV Enhanced already installed, and its
 pairing. It runs as its own process: it does not change Homebridge, Apple TV
 Enhanced or any automation, and stopping it only blanks the Now Playing display.
@@ -83,17 +86,20 @@ Add the **Now Playing** action to a dial (or key) and set **Helper URL** to
 When a plugin release says to restart the helper, do this on the Mac. Nothing
 new needs installing.
 
-1. Copy the new `nowplaying_helper.py` over `~/nowplaying-helper/nowplaying_helper.py`.
+1. Copy the new `nowplaying_helper.py` over `~/nowplaying-helper/nowplaying_helper.py`
+   (from the release's `nowplaying-helper.zip`, or `tools/nowplaying-helper/` after a `git pull`).
 2. Restart it. If it starts at login:
 
    ```sh
-   launchctl unload ~/Library/LaunchAgents/local.streamdeck.nowplaying.plist
-   launchctl load ~/Library/LaunchAgents/local.streamdeck.nowplaying.plist
-   tail -f /tmp/nowplaying-helper.log
+   launchctl kickstart -k gui/$(id -u)/local.streamdeck.nowplaying
+   grep "Helper " /tmp/nowplaying-helper.log | tail -1
    ```
 
-   If you run it by hand, stop it with Ctrl+C and run the same command again.
-3. Check it: `curl http://localhost:8765/nowplaying` should still answer.
+   The log line names the version (e.g. `Helper 1.19.0`). If you run it by hand,
+   stop it with Ctrl+C and run the same command again.
+3. Check it: `curl http://localhost:8765/nowplaying` should still answer, with
+   `helperVersion` in it. The Now Playing strip says "Update helper" while an
+   older helper (before 1.18.2) is running.
 
 ## Login (Basic auth)
 
@@ -166,8 +172,9 @@ curl -u streamdeck:'your password' "http://localhost:8765/power?device=<id from 
 
 The helper connects to each TV of Homebridge's webOS TV plugin (`webostv` in
 `config.json`; add others with `--lgtv-ip <address>`, or turn this off with
-`--no-lgtv`). It only reads: power, the foreground app or HDMI input, the TV's
-input names and the picture settings.
+`--no-lgtv`). It reads power, the foreground app or HDMI input, the TV's input
+names, the picture settings, the volume and the sound settings, and sends one
+command: switching the input.
 
 **First run:** the TV shows a prompt for "Stream Deck helper". Accept it with
 the remote (the TV must be on). The key is saved in `~/.nowplaying-helper`

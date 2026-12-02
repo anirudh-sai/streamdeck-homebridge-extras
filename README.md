@@ -27,7 +27,7 @@ Added in this fork:
   - Power only by press-and-turn: right turns on (the AC's main switch first, if it has one), left at the lowest fan speed asks "Turn off the AC?".
   - Tap for swing, double tap for the next mode (Cool, Dry, Viraat, Diet Cool, Fan).
   - The mode switches are the truth for the mode. A display-light chip shows the AC's light.
-- **Air Purifier** (e.g. Dyson): fan speed 1–10 and Auto on the dial, Night mode (press-and-turn), continuous monitoring (double tap), and info pages (tap): air quality and filter life.
+- **Air Purifier** (e.g. Dyson): fan speed 1–10 and Auto on the dial, Night mode (press-and-turn), continuous monitoring (double tap), and info pages (tap): air quality and filter life. The status dot shows the air quality colour while on, grey when off.
   - Commands go one at a time and are checked 1 s after the dial stops, because the Dyson drops commands sent less than a second apart. While on, the fan speed decides what is shown: 0% is Auto.
 - **Energy Meter**: watts, volts, amps and kWh of one plug, read through the helper.
   - Works with Tapo plugs (P110, P115, P116M and other Matter models), Tuya plugs, WiZ sockets and Homebridge accessories with Eve power readings.
@@ -35,8 +35,13 @@ Added in this fork:
   - A switched-off plug shows OFF with its values greyed out. Watts or amps above zero while off are shown in red.
   - Press or tap to read it again at once.
 - **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
-- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and chips for SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper.
-  - Dial: tap to step through Status, Inputs (press and turn to pick, release to switch), Brightness (a Homebridge backlight bulb; turn to adjust) and Input (HDMI port, name, eARC, sound output).
+- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and badges for SCREEN OFF, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper. The badges stay on one row and shrink to fit.
+  - Dial: tap to step through the pages:
+    - **Status**: as above.
+    - **Inputs**: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops).
+    - **Brightness**: with **Brightness from** set to the TV's backlight bulb in Homebridge (e.g. homebridge-webos-tv's). Turn to adjust; it is set directly, like the Adjust dial, and Adjust dials on the same bulb follow at once. The Status page shows this brightness too.
+    - **Input**: the HDMI port (HDMI 1), the input's name, eARC on / off and where the sound goes (eARC device, TV speakers, optical, ...).
+  - Key: the Status page.
   - Frame rate, QMS, VRR, ALLM and the signal format are not shown: the TV's network API does not give them.
 
 The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing, Energy and TV Status action uses them.
@@ -53,8 +58,8 @@ It can require a username and password (Basic auth). Setup and updating are in i
 Download `com.sergeytihon.homebridge.streamDeckPlugin` from this fork's
 [releases](https://github.com/anirudh-sai/streamdeck-homebridge-extras/releases) and
 double-click it. It replaces the Homebridge plugin and keeps your existing buttons.
-For Now Playing or Energy Meter, also install `nowplaying-helper.zip` from the same
-release on the Homebridge Mac.
+For Now Playing, Energy Meter, Energy Total or TV Status, also install
+`nowplaying-helper.zip` from the same release on the Homebridge Mac.
 
 ## Compatibility
 

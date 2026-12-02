@@ -6,7 +6,7 @@ playing over HTTP, for the plugin's Now Playing action:
 
   GET  /nowplaying          JSON: app, title, artist, series, position, ...; volume and
                             muted of the LG TV, when one is on (its volume is what the
-                            Apple TV's volume buttons change, over HDMI-CEC)
+                            Apple TV's volume buttons change, over HDMI-CEC); helperVersion
   GET  /artwork?v=<id>      current artwork, 404 if none
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
   POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
@@ -21,7 +21,8 @@ playing over HTTP, for the plugin's Now Playing action:
   GET  /tv                  JSON: {"tvs": [...]} status of each LG webOS TV (?tv=<id> for one):
                             on, input, inputs, picture mode, dynamic range (SDR / HDR /
                             Dolby Vision), Game Optimizer, tone mapping (on / off / HGIG),
-                            picture mode and brightness
+                            picture mode and brightness, volume and mute, eARC (eArc:
+                            on / off) and sound output (soundOutput: external_arc, ...)
   POST /tv/input?tv=<id>&input=<HDMI_2>
                             switches the TV to that input (the only command sent to it)
 

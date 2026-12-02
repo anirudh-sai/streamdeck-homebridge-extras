@@ -1,22 +1,19 @@
 # Status (branch `homekit-extras`)
 
-Last updated 2026-12-02. Released: **v1.15.5.0** (tested). Feature list: [README.md](README.md).
+Last updated 2026-12-03. Released: **v1.19.2.0** (tested). Feature list: [README.md](README.md).
 Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 ## In progress
 
-Built, pushed, waiting for testing (not released):
+Nothing waiting for testing. v1.19.2.0 covers 1.16.0.0 to 1.19.1.0: Energy Total, lower
+memory, TV Input and TV Status dials (pages: Status, Inputs, Brightness, Input), Now Playing
+volume (from a Homebridge fan, e.g. the HomePod), and helper 1.19.0.
 
-- **1.16.0.0** Energy Total action; energy reads in the background (fixes the deck lag).
-- **1.16.1.0** Lower memory: no console logging of every event and image; one shared delay timer.
-- **1.16.2.0** TV Input dial: press and turn to pick, release to switch; a plain turn does nothing.
-- **1.17.0.0** TV Status action (LG webOS) and the helper's `/tv`. Needs the helper update
-  below, then accepting the "Stream Deck helper" prompt on the TV once. Signal format and
-  ALLM are not readable over the TV's network API (checked on the C3).
-- **1.18.0.0** TV Status: picture mode, brightness, an Inputs pane (press and turn, release to
-  switch). Dial Stack release fallback (TV Input too). Now Playing: TV volume on the strip,
-  volume step setting, optional press and turn to skip tracks. Needs the helper update.
-  Frame rate, QMS and VRR are not in the network API either (checked against bscpylgtv).
+Not possible without extra hardware or a rooted TV: the signal format and frame rate
+(4K 120, chroma, VRR, ALLM, QMS). The TV's network API refuses every call for them
+(checked live on the C3). Options if wanted later: read the PC's own display mode for
+the PC input (needs a small Windows helper), or an HDMI analyser such as an HDFury.
+
 ## Updating the Mac (helper)
 
 ```sh

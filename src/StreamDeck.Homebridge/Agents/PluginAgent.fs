@@ -2748,30 +2748,6 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     // reads), and the console keeps every logged object, so the plugin's memory grew.
                     let! msg = inbox.Receive()
 
-                    // Diagnostics (temporary): TV Status dial events, one short line each in the
-                    // plugin's log file (not the console, which keeps every object).
-                    let logTvs (kind: string) (event: Dto.Event) =
-                        if event.action = Domain.ActionName.TvStatus then
-                            let tracked =
-                                match state.tvStatusActions |> Map.tryFind event.context with
-                                | Some action ->
-                                    $"tracked encoder={action.IsEncoder} bulb={action.Setting.AccessoryId.IsSome} page={tvsPageName action event.context}"
-                                | None -> "not tracked"
-
-                            state.replyAgent.Post
-                            <| PluginCommand.LogMessage
-                                $"TVS {kind} {event.context.Substring(0, min 6 event.context.Length)} {tracked}"
-
-                    match msg with
-                    | PluginEvent.TouchTap(event, _) -> logTvs "tap" event
-                    | PluginEvent.DialDown(event, _) -> logTvs "down" event
-                    | PluginEvent.DialUp(event, _) -> logTvs "up" event
-                    | PluginEvent.DialRotate(event, payload) when payload.pressed -> logTvs "pressed-turn" event
-                    | PluginEvent.DialRotate(event, _) -> logTvs "turn" event
-                    | PluginEvent.WillAppear(event, _) -> logTvs "appear" event
-                    | PluginEvent.DidReceiveSettings(event, _) -> logTvs "settings" event
-                    | _ -> ()
-
                     match msg with
                     | PluginEvent.DidReceiveGlobalSettings settings ->
                         let state =
