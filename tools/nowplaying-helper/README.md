@@ -162,6 +162,35 @@ curl -u streamdeck:'your password' "http://localhost:8765/power?device=<id from 
   Homebridge UI controls accessories). Energy actions set up before 1.15 keep
   reading this way: `GET /power?bridge=<ip:port>&aid=<accessory id>`.
 
+## TV Status (`/tv`)
+
+The helper connects to each TV of Homebridge's webOS TV plugin (`webostv` in
+`config.json`; add others with `--lgtv-ip <address>`, or turn this off with
+`--no-lgtv`). It only reads: power, the foreground app or HDMI input, the TV's
+input names and the picture settings.
+
+**First run:** the TV shows a prompt for "Stream Deck helper". Accept it with
+the remote (the TV must be on). The key is saved in `~/.nowplaying-helper`
+(`--lgtv-key-dir`), so this happens once. The helper log says when it is
+waiting for the prompt.
+
+What it can tell, checked on a C3:
+
+| Shown | From |
+|---|---|
+| ON / OFF / SCREEN OFF | the TV's power state |
+| Input | the foreground app (`com.webos.app.hdmi2` is HDMI 2), named as on the TV |
+| SDR / HDR / DOLBY VISION | the picture mode's name: LG keeps one mode per range (`filmMaker`, `hdrGame`, `dolbyHdrCinemaBright`) |
+| GAME | a Game Optimizer picture mode (ALLM switches to it) |
+| HGIG / DTM | the tone mapping setting (`hdrDynamicToneMapping`) |
+
+Not available over the network on an unrooted TV: the signal format
+(resolution, refresh rate, RGB / YCbCr, bit depth) and ALLM itself.
+
+```
+curl -u user:pass http://localhost:8765/tv
+```
+
 ## Notes
 
 - **Watch Apple TV Enhanced after starting it.** The helper opens its own

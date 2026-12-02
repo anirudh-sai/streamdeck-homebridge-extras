@@ -231,6 +231,27 @@
       "SupportedInMultiActions": false,
       "Tooltip": "Total power, current and energy of a list of plugs, with their average voltage (read through the helper).",
       "UUID": "com.sergeytihon.homebridge.energytotal"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "TV Status",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/tvstatus.json",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "An LG TV's power, current input, SDR / HDR / Dolby Vision, Game Optimizer and HGIG (read through the helper).",
+      "UUID": "com.sergeytihon.homebridge.tvstatus"
     }
   ],
   "Category": "Homebridge",

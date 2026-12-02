@@ -61,6 +61,18 @@ let loadPowerDevicesOnce(model: PiModel) =
     else
         Cmd.none
 
+/// TV Status: asks the helper for its TVs the first time the settings page has what it needs.
+let loadTvStatusesOnce(model: PiModel) =
+    if
+        model.ActionType = Some Domain.ActionName.TvStatus
+        && model.TvStatuses.IsNone
+        && model.GlobalsLoaded
+        && Domain.helperBase (Some model.ServerInfo) model.ActionSetting <> ""
+    then
+        Cmd.ofMsg PiMsg.LoadTvStatuses
+    else
+        Cmd.none
+
 /// Saves the shared helper settings (every action uses them), and drops the action's own
 /// helper settings from before 1.15.3 so they cannot come back if the shared URL is cleared.
 let saveSharedHelper (model: PiModel) (serverInfo: Domain.GlobalSettings) =
@@ -108,7 +120,7 @@ let update (msg: PiMsg) (model: PiModel) =
                 | None -> model'
 
         // Opening the settings page: ask the helper for its plugs (the list it already has, no new search).
-        model', loadPowerDevicesOnce model'
+        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
     | PiMsg.GlobalSettingsReceived settings ->
         // Moving to the shared helper: the first action opened with its own helper settings
         // (from before 1.15.3) hands them to the shared settings.
@@ -138,10 +150,15 @@ let update (msg: PiMsg) (model: PiModel) =
         if adopt then
             model' |> sdDispatch(PiCommand.SetGlobalSettings settings)
 
-        model', Cmd.batch [ Cmd.ofMsg(PiMsg.Login false); loadPowerDevicesOnce model' ]
+        model',
+        Cmd.batch [
+            Cmd.ofMsg(PiMsg.Login false)
+            loadPowerDevicesOnce model'
+            loadTvStatusesOnce model'
+        ]
     | PiMsg.ActionSettingReceived settings ->
         let model' = { model with ActionSetting = settings }
-        model', loadPowerDevicesOnce model'
+        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
     | PiMsg.UpdateServerInfo serverInfo ->
         let model' = {
             model with
@@ -250,7 +267,7 @@ let update (msg: PiMsg) (model: PiModel) =
     | PiMsg.ResetLoading error -> { model with IsLoading = Error error }, Cmd.none
     | PiMsg.SelectActionType actionType ->
         let model' = { model with ActionType = actionType }
-        model', loadPowerDevicesOnce model'
+        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
     | PiMsg.SelectAccessory uniqueId ->
         let model' = {
             model with
@@ -441,6 +458,56 @@ let update (msg: PiMsg) (model: PiModel) =
                     PowerDevicesLoading = true
             },
             Cmd.OfAsync.perform (fun () -> Energy.fetchPowerDevices url rescan) () PiMsg.SetPowerDevices
+    | PiMsg.LoadTvStatuses ->
+        let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
+
+        if url = "" then
+            {
+                model with
+                    TvStatuses = Some(Error "Set the helper URL first")
+            },
+            Cmd.none
+        else
+            model, Cmd.OfAsync.perform (fun () -> TvStatus.fetch url) () PiMsg.SetTvStatuses
+    | PiMsg.SetTvStatuses result -> { model with TvStatuses = Some result }, Cmd.none
+    | PiMsg.SelectStatusTv tvId ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        StatusTv = tvId
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.RenameStatusInput(inputId, name) ->
+        let others =
+            model.ActionSetting.StatusInputNames
+            |> Option.defaultValue [||]
+            |> Array.filter(fun n -> n.Id <> inputId)
+
+        let names =
+            if name.Trim() = "" then
+                others
+            else
+                Array.append others [|
+                    {
+                        Domain.PlugRef.Id = inputId
+                        Domain.PlugRef.Name = name
+                    }
+                |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        StatusInputNames = if names.Length = 0 then None else Some names
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.SetPowerDevices result ->
         {
             model with

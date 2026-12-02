@@ -5,16 +5,21 @@ Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 ## In progress
 
-- **Energy Total** action: a list of plugs added up (total W, A and kWh, average V).
-  Not built or tested yet.
+Built, pushed, waiting for testing (not released):
 
+- **1.16.0.0** Energy Total action; energy reads in the background (fixes the deck lag).
+- **1.16.1.0** Lower memory: no console logging of every event and image; one shared delay timer.
+- **1.16.2.0** TV Input dial: press and turn to pick, release to switch; a plain turn does nothing.
+- **1.17.0.0** TV Status action (LG webOS) and the helper's `/tv`. Needs the helper update
+  below, then accepting the "Stream Deck helper" prompt on the TV once. Signal format and
+  ALLM are not readable over the TV's network API (checked on the C3).
 ## Updating the Mac (helper)
 
 ```sh
 cd ~/streamdeck-homebridge-extras && git pull
 cp tools/nowplaying-helper/nowplaying_helper.py ~/nowplaying-helper/
 launchctl kickstart -k gui/$(id -u)/local.streamdeck.nowplaying
-tail -f /tmp/nowplaying-helper.log    # expect "Login required" and "Plugs found: ..."
+tail -f /tmp/nowplaying-helper.log    # expect "Login required", "Plugs found: ..." and "LG TVs: ..."
 ```
 
 The login, plist and plug setup are in [tools/nowplaying-helper/README.md](tools/nowplaying-helper/README.md).

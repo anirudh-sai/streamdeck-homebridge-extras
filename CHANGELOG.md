@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.17.0.0] - 2026-12-02
+
+- **TV Status** (dial strip or key) for LG webOS TVs: power (OFF, SCREEN OFF), the current input or app (inputs can be renamed), and chips for SDR / HDR / DOLBY VISION, GAME when Game Optimizer is on (ALLM switches to it), and HGIG or DTM for tone mapping. Press or tap to refresh
+- Helper: `GET /tv` keeps a connection to each TV of Homebridge's webOS TV plugin (or `--lgtv-ip`) and reports its status as soon as it changes. The first connection shows a pairing prompt on the TV; the key is kept in `~/.nowplaying-helper`. Read only. The signal format (resolution, refresh rate, chroma, bit depth) and ALLM itself are not available over the TV's network API, so they are not shown
+
 ## [1.16.2.0] - 2026-12-02
 
 - TV Input dial: hold it down and turn to pick an input, then let go to switch to it. Turning without pressing does nothing, so a brushed dial no longer changes the input. A plain press does nothing either. Tapping an input on the strip still switches at once

@@ -34,14 +34,17 @@ Added in this fork:
   - A missing reading is calculated with P = V × I and marked ≈.
   - A switched-off plug shows OFF with its values greyed out. Watts or amps above zero while off are shown in red.
   - Press or tap to read it again at once.
+- **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
+- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), and chips for SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper.
+  - The signal format (resolution, refresh, chroma) and ALLM itself are not shown: the TV's network API does not give them.
 
-The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing and Energy Meter action uses them.
+The helper URL, user and password are set once for the whole plugin, like the Homebridge login. Every Now Playing, Energy and TV Status action uses them.
 
 ## The helper
 
-Now Playing and Energy Meter need a small helper on the Homebridge Mac:
+Now Playing, Energy Meter, Energy Total and TV Status need a small helper on the Homebridge Mac:
 [tools/nowplaying-helper](tools/nowplaying-helper/README.md). It talks to the Apple TV
-with pyatv and reads the plugs directly, because Homebridge UI's API does not pass either on.
+with pyatv, reads the plugs directly and keeps a connection to LG TVs, because Homebridge UI's API does not pass these on.
 It can require a username and password (Basic auth). Setup and updating are in its README.
 
 ## Installation

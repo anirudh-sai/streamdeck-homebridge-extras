@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
@@ -11,6 +11,7 @@
     <Compile Include="Readout.fs" />
     <Compile Include="Purifier.fs" />
     <Compile Include="Energy.fs" />
+    <Compile Include="TvStatus.fs" />
     <Compile Include="NowPlaying.fs" />
     <Compile Include="TvInputCanvas.fs" />
     <Compile Include="Pi\PiModel.fs" />
@@ -29,6 +30,7 @@
     <Compile Include="Pi\Components\ActionAc.fs" />
     <Compile Include="Pi\Components\ActionPurifier.fs" />
     <Compile Include="Pi\Components\ActionEnergy.fs" />
+    <Compile Include="Pi\Components\ActionTvStatus.fs" />
     <Compile Include="Pi\PiView.fs" />
     <Compile Include="Agents\PiAgent.fs" />
     <Compile Include="Agents\PluginAgent.fs" />

@@ -16,6 +16,14 @@ playing over HTTP, for the plugin's Now Playing action:
                             reads the plug now instead of from the 2 s cache
   GET  /power?bridge=<ip:port>&aid=<n>
                             the same for one Homebridge accessory (Eve characteristics)
+  GET  /tv                  JSON: {"tvs": [...]} status of each LG webOS TV (?tv=<id> for one):
+                            on, input, inputs, picture mode, dynamic range (SDR / HDR /
+                            Dolby Vision), Game Optimizer, tone mapping (on / off / HGIG)
+
+LG TVs are those of Homebridge's webostv platform (or --lgtv-ip). The first
+connection shows a pairing prompt on the TV: accept it with the remote. The key
+is kept in --lgtv-key-dir. Signal format and ALLM are not readable over the
+network; Game Optimizer is what ALLM switches the TV to.
 
 Plugs are read directly, not through Homebridge, using what Homebridge's
 config.json already holds:
@@ -66,7 +74,7 @@ import zlib
 from pathlib import Path
 
 import pyatv
-from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
+from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pyatv.const import DeviceState, Protocol
@@ -870,6 +878,274 @@ class PowerDevices:
         return readings
 
 
+# LG webOS TV status ----------------------------------------------------------
+#
+# A persistent connection to each LG TV in Homebridge's webostv platform (port 3001,
+# the TV's self-signed certificate), with subscriptions, so changes arrive at once.
+# Only reads. What the network API gives on a C3 (checked live): power state, the
+# foreground app (com.webos.app.hdmiN for an HDMI input), the TV's input names, and
+# the picture settings. The picture mode is kept per dynamic range, so its name tells
+# SDR / HDR / Dolby Vision, and "...game" means Game Optimizer (which ALLM switches to).
+# Tone mapping gives HGIG. The signal format (resolution, refresh, chroma, bit depth)
+# and ALLM itself are not readable without root.
+
+TV_RECONNECT_SECONDS = 10
+TV_IDLE_SECONDS = 30  # silence before checking that the TV is still there
+TV_PAIR_SECONDS = 120  # how long the pairing prompt waits for Allow on the TV
+TV_OFF_STATES = {"Suspend", "Active Standby", "Power Off"}  # connected, but the TV is off
+
+# The standard manifest open-source webOS clients pair with (LG's public test signature).
+LGTV_MANIFEST = {
+    "appVersion": "1.1",
+    "manifestVersion": 1,
+    "deviceName": "Stream Deck helper",
+    "permissions": [
+        "LAUNCH", "LAUNCH_WEBAPP", "APP_TO_APP", "CLOSE", "TEST_OPEN", "TEST_PROTECTED",
+        "CONTROL_AUDIO", "CONTROL_DISPLAY", "CONTROL_INPUT_JOYSTICK", "CONTROL_INPUT_MEDIA_RECORDING",
+        "CONTROL_INPUT_MEDIA_PLAYBACK", "CONTROL_INPUT_TV", "CONTROL_POWER", "CONTROL_TV_SCREEN",
+        "READ_APP_STATUS", "READ_CURRENT_CHANNEL", "READ_INPUT_DEVICE_LIST", "READ_NETWORK_STATE",
+        "READ_RUNNING_APPS", "READ_TV_CHANNEL_LIST", "WRITE_NOTIFICATION_TOAST", "READ_POWER_STATE",
+        "READ_COUNTRY_INFO", "CONTROL_INPUT_TEXT", "CONTROL_MOUSE_AND_KEYBOARD", "READ_INSTALLED_APPS",
+        "READ_SETTINGS", "READ_STORAGE_DEVICE_LIST",
+    ],
+    "signatures": [{
+        "signature": (
+            "eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbmctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9"
+            ".hrVRgjCwXVvE2OOSpDZ58hR+59aFNwYDyjQgKk3auukd7pcegmE2CzPCa0bJ0ZsRAcKkCTJrWo5iDzNhMBWRyaMOv5zWSrthlf7G1"
+            "28qvIlpMT0YNY+n/FaOHE73uLrS/g7swl3/qH/BGFG2Hu4RlL48eb3lLKqTt2xKHdCs6Cd4RMfJPYnzgvI4BNrFUKsjkcu+WD4OO2A2"
+            "7Pq1n50cMchmcaXadJhGrOqH5YmHdOCj5NSHzJYrsW0HPlpuAx/ECMeIZYDh6RMqaFM2DXzdKX9NmmyqzJ3o/0lkk/N97gfVRLW5hA2"
+            "9yeAwaCViZNCP8iC9aO0q9fQojoa7NQnAtw=="
+        ),
+        "signatureVersion": 1,
+    }],
+    "signed": {
+        "appId": "com.lge.test",
+        "created": "20140509",
+        "localizedAppNames": {"": "LG Remote App"},
+        "localizedVendorNames": {"": "LG Electronics"},
+        "permissions": [
+            "TEST_SECURE", "CONTROL_INPUT_TEXT", "CONTROL_MOUSE_AND_KEYBOARD", "READ_INSTALLED_APPS",
+            "READ_LGE_SDX", "READ_NOTIFICATIONS", "SEARCH", "WRITE_SETTINGS", "WRITE_NOTIFICATION_ALERT",
+            "CONTROL_POWER", "READ_CURRENT_CHANNEL", "READ_RUNNING_APPS", "READ_UPDATE_INFO",
+            "UPDATE_FROM_REMOTE_APP", "READ_LGE_TV_INPUT_EVENTS", "READ_TV_CURRENT_TIME",
+        ],
+        "serial": "2f930e2d2cfe083771f68e4fe7bb07",
+        "vendorId": "com.lge",
+    },
+}
+
+# What the plugin is told, per subscription.
+TV_PICTURE_KEYS = ["pictureMode", "hdrDynamicToneMapping", "peakBrightness", "colorGamut"]
+
+
+def dynamic_range(picture_mode):
+    """SDR / HDR / Dolby Vision from the picture mode's name (LG keeps one mode per range)."""
+    mode = (picture_mode or "").lower()
+    if not mode:
+        return None
+    if mode.startswith("dolby"):
+        return "Dolby Vision"
+    if mode.startswith("hlg"):
+        return "HLG"
+    if mode.startswith("hdr") or mode.startswith("technicolor"):
+        return "HDR"
+    return "SDR"
+
+
+class LgTv:
+    """One LG webOS TV: keeps a connection and the latest status."""
+
+    def __init__(self, ip: str, mac: str, name: str, key_dir: Path) -> None:
+        self.ip = ip
+        self.mac = mac
+        self.name = name
+        self.id = "lgtv:" + (re.sub(r"[^0-9a-f]", "", mac.lower()) or ip)
+        self.key_file = key_dir / f"{self.id.replace(':', '-')}.key"
+        self.connected = False
+        self.pairing = False
+        self.power = None  # Active, Screen Off, Active Standby, Suspend, ...
+        self.processing = None
+        self.app_id = None
+        self.picture = {}
+        self.inputs = []  # [{id, label, appId, connected}]
+        self.apps = {}  # appId -> title
+        self.updated_at = None
+        self.error = None
+        self._next_id = 0
+
+    def _key(self):
+        try:
+            return self.key_file.read_text().strip() or None
+        except OSError:
+            return None
+
+    async def _request(self, ws, uri: str, payload=None, kind: str = "request", req_id=None):
+        req_id = req_id or f"r{self._next_id}"
+        self._next_id += 1
+        message = {"type": kind, "id": req_id, "uri": f"ssap://{uri}"}
+        if payload is not None:
+            message["payload"] = payload
+        await ws.send_str(json.dumps(message))
+        return req_id
+
+    def _on_message(self, message: dict) -> None:
+        req_id, payload = message.get("id"), message.get("payload") or {}
+        if message.get("type") == "error":
+            LOG.debug("TV %s: %s failed: %s", self.name, req_id, message.get("error"))
+            return
+        if req_id == "power":
+            self.power, self.processing = payload.get("state"), payload.get("processing")
+        elif req_id == "app":
+            self.app_id = payload.get("appId") or None
+        elif req_id == "picture":
+            self.picture.update(payload.get("settings") or {})
+        elif req_id == "inputs":
+            self.inputs = [
+                {"id": d.get("id"), "label": d.get("label"), "appId": d.get("appId"), "connected": bool(d.get("connected"))}
+                for d in payload.get("devices", [])
+            ]
+        elif req_id == "apps":
+            for point in payload.get("launchPoints", []) or []:
+                if point.get("id") and point.get("title"):
+                    self.apps[point["id"]] = point["title"]
+        else:
+            return
+        self.updated_at = time.time()
+
+    async def _session(self, session) -> None:
+        async with session.ws_connect(f"wss://{self.ip}:3001", ssl=False) as ws:
+            register = {"forcePairing": False, "pairingType": "PROMPT", "manifest": LGTV_MANIFEST}
+            key = self._key()
+            if key:
+                register["client-key"] = key
+            await ws.send_str(json.dumps({"type": "register", "id": "register", "payload": register}))
+
+            deadline = time.monotonic() + TV_PAIR_SECONDS
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise PlugError("pairing not accepted on the TV")
+                try:
+                    message = await ws.receive(timeout=left)
+                except asyncio.TimeoutError:
+                    raise PlugError("pairing not accepted on the TV") from None
+                if message.type != WSMsgType.TEXT:
+                    raise PlugError(f"connection closed ({message.type})")
+                data = json.loads(message.data)
+                if data.get("type") == "registered":
+                    new_key = (data.get("payload") or {}).get("client-key")
+                    if new_key and new_key != key:
+                        self.key_file.parent.mkdir(parents=True, exist_ok=True)
+                        self.key_file.write_text(new_key)
+                        os.chmod(self.key_file, 0o600)
+                        LOG.info("TV %s: paired (key saved in %s)", self.name, self.key_file)
+                    break
+                if data.get("type") == "error":
+                    raise PlugError(f"pairing refused: {data.get('error')}")
+                if (data.get("payload") or {}).get("pairingType"):
+                    self.pairing = True
+                    LOG.warning("TV %s: accept the 'Stream Deck helper' prompt on the TV", self.name)
+
+            self.pairing = False
+            self.connected = True
+            self.error = None
+            LOG.info("TV %s: connected", self.name)
+            await self._request(ws, "com.webos.service.tvpower/power/getPowerState", kind="subscribe", req_id="power")
+            await self._request(ws, "com.webos.applicationManager/getForegroundAppInfo", kind="subscribe", req_id="app")
+            await self._request(
+                ws, "settings/getSystemSettings", {"category": "picture", "keys": TV_PICTURE_KEYS}, kind="subscribe", req_id="picture"
+            )
+            await self._request(ws, "tv/getExternalInputList", req_id="inputs")
+            await self._request(ws, "com.webos.applicationManager/listLaunchPoints", req_id="apps")
+
+            # A TV that loses power may not close the connection: after TV_IDLE_SECONDS of
+            # silence ask it something, and give up on it if that gets no answer either.
+            asked = False
+            while True:
+                try:
+                    message = await ws.receive(timeout=TV_IDLE_SECONDS)
+                except asyncio.TimeoutError:
+                    if asked:
+                        return
+                    asked = True
+                    await self._request(ws, "com.webos.service.tvpower/power/getPowerState", req_id="alive")
+                    continue
+                asked = False
+                if message.type != WSMsgType.TEXT:
+                    break
+                data = json.loads(message.data)
+                self._on_message(data)
+                # A new input may have been plugged in or renamed: read the list again.
+                if data.get("id") == "app":
+                    await self._request(ws, "tv/getExternalInputList", req_id="inputs")
+
+    async def run(self, session) -> None:
+        while True:
+            try:
+                await self._session(session)
+                self.error = "TV closed the connection"
+            except asyncio.CancelledError:
+                raise
+            except PlugError as exc:
+                self.error = str(exc)
+                LOG.warning("TV %s: %s", self.name, exc)
+            except Exception as exc:
+                # The TV is off (or asleep) most of the time this happens: not worth a warning.
+                self.error = "TV off or unreachable"
+                LOG.debug("TV %s: %s", self.name, exc)
+            self.connected = False
+            self.pairing = False
+            await asyncio.sleep(TV_RECONNECT_SECONDS)
+
+    def status(self) -> dict:
+        # Screen Off: the TV is on with its picture off (still shown as on, with screenOff).
+        on = self.connected and self.power not in TV_OFF_STATES
+        current = next((i for i in self.inputs if i["appId"] and i["appId"] == self.app_id), None)
+        picture_mode = self.picture.get("pictureMode")
+        return {
+            "id": self.id,
+            "name": self.name,
+            "connected": self.connected,
+            "pairing": self.pairing,
+            "error": None if self.connected else self.error,
+            "on": bool(on),
+            "power": self.power,
+            "screenOff": self.power == "Screen Off",
+            "appId": self.app_id,
+            # An HDMI (or AV) input: its id and the TV's name for it. Otherwise the app.
+            "input": current["id"] if current else self.app_id,
+            "inputLabel": current["label"] if current else self.apps.get(self.app_id or "", self.app_id),
+            "inputKind": "input" if current else "app",
+            "inputs": self.inputs,
+            "pictureMode": picture_mode,
+            "dynamicRange": dynamic_range(picture_mode),
+            "gameOptimizer": "game" in (picture_mode or "").lower() if picture_mode else None,
+            "toneMapping": self.picture.get("hdrDynamicToneMapping"),
+            "peakBrightness": self.picture.get("peakBrightness"),
+            "updatedAt": self.updated_at,
+        }
+
+
+def lg_tvs(args) -> list:
+    """The TVs of Homebridge's webostv platform, plus --lgtv-ip."""
+    key_dir = Path(args.lgtv_key_dir).expanduser()
+    tvs = []
+    try:
+        config = json.loads(Path(args.homebridge_config).expanduser().read_text())
+    except (OSError, ValueError):
+        config = {}
+    for platform in config.get("platforms", []):
+        if platform.get("platform") != "webostv":
+            continue
+        for device in platform.get("devices", []) or []:
+            if device.get("ip"):
+                tvs.append(LgTv(device["ip"], device.get("mac", ""), device.get("name") or "LG TV", key_dir))
+    for ip in args.lgtv_ip or []:
+        if not any(tv.ip == ip for tv in tvs):
+            tvs.append(LgTv(ip, "", f"LG TV {ip}", key_dir))
+    return tvs
+
+
 def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     session_holder = {}
     countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
@@ -954,6 +1230,12 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
 
     hap = HapReader(args)
     plugs = PowerDevices(args, hap)
+    tvs = [] if args.no_lgtv else lg_tvs(args)
+
+    async def tv_status(request):
+        wanted = request.query.get("tv")
+        listed = [tv.status() for tv in tvs if not wanted or tv.id == wanted]
+        return web.json_response({"tvs": listed})
 
     async def power_devices(request):
         if request.query.get("rescan"):
@@ -1004,12 +1286,20 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         # Plugs get their own session: Tapo's session cookie is sent by hand, not from a jar.
         session_holder["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
         session_holder["scanner"] = asyncio.create_task(plugs.scan_loop(session_holder["plugs"]))
+        # TVs: long-lived connections, so only connecting is timed (10 s), not the whole session.
+        session_holder["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
+        session_holder["tvs"] = [asyncio.create_task(tv.run(session_holder["tv"])) for tv in tvs]
+        if tvs:
+            LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in tvs))
 
     async def on_cleanup(_app):
         session_holder["connector"].cancel()
         session_holder["scanner"].cancel()
+        for task in session_holder.get("tvs", []):
+            task.cancel()
         await session_holder["session"].close()
         await session_holder["plugs"].close()
+        await session_holder["tv"].close()
         state.detach()
 
     app = web.Application(middlewares=[cors])
@@ -1019,6 +1309,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_post("/command/{name}", command)
     app.router.add_get("/power", power)
     app.router.add_get("/power/devices", power_devices)
+    app.router.add_get("/tv", tv_status)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -1054,6 +1345,9 @@ def main() -> None:
         default=os.environ.get("NOWPLAYING_HELPER_PASSWORD"),
         help="Password for --username (default: $NOWPLAYING_HELPER_PASSWORD)",
     )
+    parser.add_argument("--lgtv-ip", action="append", help="An LG webOS TV to read (repeatable; default: the TVs of Homebridge's webostv platform)")
+    parser.add_argument("--lgtv-key-dir", default="~/.nowplaying-helper", help="Where the TV pairing keys are kept (default: ~/.nowplaying-helper)")
+    parser.add_argument("--no-lgtv", action="store_true", help="Do not connect to LG TVs")
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     args = parser.parse_args()
 

@@ -97,6 +97,8 @@ type PluginInnerState = {
     /// Fan settings being applied, by AirPurifier uniqueId. Shown on the strip until done.
     purifierTargets: Map<string, PurifierTarget>
     energyActions: Map<string, TrackedAction>
+    /// TV Status actions (LG TV status through the helper).
+    tvStatusActions: Map<string, TrackedAction>
     /// Where each service lives, for reading it from its bridge: "ip:port" and accessory id.
     serviceBridges: Map<string, string * int>
     /// Values just set by a dial. The poll keeps these until Homebridge has caught up,
@@ -1705,6 +1707,15 @@ let private energyRefreshing = System.Collections.Generic.HashSet<string>()
 let mutable private energyRedrawPending = false
 let private postEnergyRedraw = ref(fun () -> ())
 
+// TV Status: the helper's /tv answer per helper URL, fetched in the background like the
+// energy readings, and a "tvstatus" Timer event redraws when one arrives.
+let private tvStatusResults =
+    System.Collections.Generic.Dictionary<string, Result<TvStatus.Tv[], string> * DateTime>()
+
+let private tvStatusInFlight = System.Collections.Generic.HashSet<string>()
+let mutable private tvStatusRedrawPending = false
+let private postTvStatusRedraw = ref(fun () -> ())
+
 let mutable private purifierVersion = 0
 
 /// Where the fan is going: the pending target, else what the purifier reports.
@@ -2162,6 +2173,71 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
             return! renderEnergyWith (Set.singleton context) state
     }
 
+/// Draws each TV Status action from the latest /tv answer, fetching a new one in the
+/// background when it is stale (or forced: a press). Never waits on the network.
+let renderTvStatusWith (force: bool) (state: PluginInnerState) =
+    let mutable actions = state.tvStatusActions
+
+    for context, action in Map.toList state.tvStatusActions do
+        let setting = action.Setting
+        let url = Domain.helperBase state.globals setting
+
+        let cached =
+            match tvStatusResults.TryGetValue url with
+            | true, value -> Some value
+            | _ -> None
+
+        let maxAge = max 1.0 (float state.updateInterval - 0.5)
+
+        let stale =
+            force
+            || cached
+               |> Option.forall(fun (_, at) -> (DateTime.Now - at).TotalSeconds >= maxAge)
+
+        if url <> "" && stale && not(tvStatusInFlight.Contains url) then
+            tvStatusInFlight.Add url |> ignore
+
+            async {
+                let! result = TvStatus.fetch url
+                tvStatusResults[url] <- (result, DateTime.Now)
+                tvStatusInFlight.Remove url |> ignore
+                postTvStatusRedraw.Value()
+            }
+            |> Async.StartImmediate
+
+        let title =
+            setting.Label
+            |> Option.filter(fun l -> l.Trim() <> "")
+            |> Option.defaultValue ""
+
+        let fetched =
+            if url = "" then
+                Some(Error "Set the helper URL")
+            else
+                cached |> Option.map fst
+
+        let model = TvStatus.model title setting.StatusInputNames fetched setting.StatusTv
+        let signature = TvStatus.signature model
+
+        if signature <> action.LastRendered then
+            if action.IsEncoder then
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(context, box {| canvas = TvStatus.renderDial model |})
+            else
+                let image: Dto.SetImagePayload = {
+                    image = TvStatus.renderKey model
+                    target = None
+                    state = None
+                }
+
+                state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+            actions <- actions |> Map.add context { action with LastRendered = signature }
+
+    { state with tvStatusActions = actions }
+
+let renderTvStatus = renderTvStatusWith false
+
 let updateActions(state: PluginInnerState) =
     async {
         let! state = updateAccessories state
@@ -2201,7 +2277,8 @@ let updateActions(state: PluginInnerState) =
             |> renderPurifierActions
             |> renderNowPlaying
 
-        return! renderEnergy state
+        let! state = renderEnergy state
+        return renderTvStatus state
     }
 
 let private forceRefresh(state: PluginInnerState) = {
@@ -2221,6 +2298,13 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
     scheduleTimer.Value <-
         fun context name ms -> afterDelay ms (fun () -> agent.Value.Post(PluginEvent.Timer(context, name)))
+
+    // A background TV status read came back: one redraw, however many arrive meanwhile.
+    postTvStatusRedraw.Value <-
+        fun () ->
+            if not tvStatusRedrawPending then
+                tvStatusRedrawPending <- true
+                agent.Value.Post(PluginEvent.Timer("", "tvstatus"))
 
     // A background energy read came back: one redraw, however many arrive meanwhile.
     postEnergyRedraw.Value <-
@@ -2340,6 +2424,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             purifierKeyInfo = Map.empty
                             purifierTargets = Map.empty
                             energyActions = Map.empty
+                            tvStatusActions = Map.empty
                             serviceBridges = Map.empty
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
@@ -2558,6 +2643,24 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | None -> state
 
                         return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(_, "tvstatus") ->
+                        tvStatusRedrawPending <- false
+                        return! loop(renderTvStatus state)
+                    | PluginEvent.KeyUp(event, _)
+                    | PluginEvent.DialUp(event, _)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.TvStatus ->
+                        // Status only: a press or tap asks the helper again now.
+                        return! loop(renderTvStatusWith true state)
+                    | PluginEvent.DialRotate(event, _)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvStatus ->
+                        return! loop state
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.TvStatus ->
+                        let state = {
+                            state with
+                                tvStatusActions = state.tvStatusActions |> track event payload
+                        }
+
+                        return! loop(renderTvStatus state)
                     | PluginEvent.Timer(_, "energy") ->
                         energyRedrawPending <- false
                         let! state = renderEnergy state
@@ -2772,6 +2875,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.energyActions |> track event payload
                                         else
                                             state.energyActions
+                                    tvStatusActions =
+                                        if event.action = Domain.ActionName.TvStatus then
+                                            state.tvStatusActions |> track event payload
+                                        else
+                                            state.tvStatusActions
                             }
                             |> ensureTimer
                             |> renderReadouts
@@ -2782,7 +2890,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         let! state = renderNowPlaying state
                         let! state = renderEnergy state
-                        return! loop state
+                        return! loop(renderTvStatus state)
                     | PluginEvent.WillDisappear(event, _) ->
                         let actions = state.visibleActions |> Map.remove event.context
                         let readouts = state.readouts |> Map.remove event.context
@@ -2792,6 +2900,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let acActions = state.acActions |> Map.remove event.context
                         let purifierActions = state.purifierActions |> Map.remove event.context
                         let energyActions = state.energyActions |> Map.remove event.context
+                        let tvStatusActions = state.tvStatusActions |> Map.remove event.context
                         NowPlaying.forgetDial event.context
                         Readout.forgetAirQuality event.context
 
@@ -2806,6 +2915,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && acActions.IsEmpty
                                 && purifierActions.IsEmpty
                                 && energyActions.IsEmpty
+                                && tvStatusActions.IsEmpty
                                 ->
                                 stop()
                                 None
@@ -2829,6 +2939,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 purifierTapPending = state.purifierTapPending.Remove event.context
                                 purifierKeyInfo = state.purifierKeyInfo.Remove event.context
                                 energyActions = energyActions
+                                tvStatusActions = tvStatusActions
                                 stopTimer = stopTimer
                         }
 

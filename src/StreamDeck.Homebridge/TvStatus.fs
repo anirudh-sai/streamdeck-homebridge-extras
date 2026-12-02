@@ -1,0 +1,204 @@
+/// TV Status: an LG webOS TV's power, current input, dynamic range (SDR / HDR / Dolby
+/// Vision), Game Optimizer and tone mapping (HGIG), from the helper's /tv, which keeps a
+/// connection to the TV. The signal format and ALLM are not readable over the network.
+module StreamDeck.Homebridge.TvStatus
+
+open Fable.Core
+open Fable.Core.JsInterop
+
+/// One of the TV's inputs (HDMI, AV), with the TV's own name for it.
+type TvInput = {
+    Id: string
+    Label: string
+    Connected: bool
+}
+
+type Tv = {
+    Id: string
+    Name: string
+    Connected: bool
+    /// The pairing prompt is waiting on the TV.
+    Pairing: bool
+    Error: string option
+    On: bool
+    ScreenOff: bool
+    /// An input id (HDMI_2) or, for an app, its app id.
+    Input: string option
+    InputLabel: string option
+    IsApp: bool
+    Inputs: TvInput[]
+    DynamicRange: string option
+    GameOptimizer: bool option
+    /// on, off or HGIG.
+    ToneMapping: string option
+}
+
+[<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
+let private fetchJs(helperUrl: string) : JS.Promise<obj> = jsNative
+
+let private text (o: obj) (name: string) : string option =
+    match o?(name): obj with
+    | :? string as s when s <> "" -> Some s
+    | _ -> None
+
+let private flag (o: obj) (name: string) : bool option =
+    match o?(name): obj with
+    | :? bool as b -> Some b
+    | _ -> None
+
+let private parse(o: obj) : Tv =
+    let inputs: obj[] =
+        match o?inputs: obj with
+        | :? (obj[]) as a -> a
+        | _ -> [||]
+
+    {
+        Id = text o "id" |> Option.defaultValue ""
+        Name = text o "name" |> Option.defaultValue "TV"
+        Connected = flag o "connected" |> Option.defaultValue false
+        Pairing = flag o "pairing" |> Option.defaultValue false
+        Error = text o "error"
+        On = flag o "on" |> Option.defaultValue false
+        ScreenOff = flag o "screenOff" |> Option.defaultValue false
+        Input = text o "input"
+        InputLabel = text o "inputLabel"
+        IsApp = text o "inputKind" = Some "app"
+        Inputs =
+            inputs
+            |> Array.choose(fun i ->
+                text i "id"
+                |> Option.map(fun id -> {
+                    Id = id
+                    Label = text i "label" |> Option.defaultValue id
+                    Connected = flag i "connected" |> Option.defaultValue false
+                }))
+        DynamicRange = text o "dynamicRange"
+        GameOptimizer = flag o "gameOptimizer"
+        ToneMapping = text o "toneMapping"
+    }
+
+/// Every TV the helper reads, or why there is no answer.
+let fetch(helperUrl: string) : Async<Result<Tv[], string>> =
+    async {
+        let! result = fetchJs helperUrl |> Async.AwaitPromise
+
+        match result?error: obj with
+        | :? string as e when e <> "" -> return Error e
+        | _ ->
+            let tvs: obj[] =
+                match result?tvs: obj with
+                | :? (obj[]) as a -> a
+                | _ -> [||]
+
+            return Ok(tvs |> Array.map parse)
+    }
+
+/// The chosen TV, else the only (or first) one.
+let pick (tvs: Tv[]) (id: string option) =
+    match id with
+    | Some id -> tvs |> Array.tryFind(fun tv -> tv.Id = id)
+    | None -> Array.tryHead tvs
+
+/// What to call the current input: the user's name for it, else the TV's.
+let inputName (names: Domain.PlugRef[] option) (tv: Tv) =
+    let own =
+        match tv.Input, names with
+        | Some id, Some names ->
+            names
+            |> Array.tryFind(fun n -> n.Id = id && n.Name.Trim() <> "")
+            |> Option.map(fun n -> n.Name)
+        | _ -> None
+
+    own
+    |> Option.orElse tv.InputLabel
+    |> Option.orElse tv.Input
+    |> Option.defaultValue ""
+
+/// The drawing model for TvStatusCanvas.js.
+let model
+    (title: string)
+    (names: Domain.PlugRef[] option)
+    (fetched: Result<Tv[], string> option)
+    (tvId: string option)
+    : obj =
+    let message text =
+        box {|
+            title = title
+            on = false
+            message = text
+            input = ""
+            chips = [||]
+        |}
+
+    match fetched with
+    | None -> message "Loading…"
+    | Some(Error e) -> message e
+    | Some(Ok tvs) ->
+        match pick tvs tvId with
+        | None ->
+            message(
+                if tvs.Length = 0 then
+                    "No LG TV in the helper"
+                else
+                    "TV not found"
+            )
+        | Some tv ->
+            let title = if title = "" then tv.Name else title
+
+            if tv.Pairing then
+                box {|
+                    title = title
+                    on = false
+                    message = "Accept the prompt on the TV"
+                    input = ""
+                    chips = [||]
+                |}
+            elif not tv.Connected || not tv.On then
+                box {|
+                    title = title
+                    on = false
+                    message = ""
+                    power = "OFF"
+                    input = ""
+                    chips = [||]
+                |}
+            else
+                let chip (text: string) (kind: string) =
+                    box {| text = text; kind = kind |}
+
+                let chips = [|
+                    match tv.DynamicRange with
+                    | Some "Dolby Vision" -> chip "DOLBY VISION" "dv"
+                    | Some "HDR" -> chip "HDR" "hdr"
+                    | Some "HLG" -> chip "HLG" "hdr"
+                    | Some "SDR" -> chip "SDR" "sdr"
+                    | _ -> ()
+                    if tv.GameOptimizer = Some true then
+                        chip "GAME" "game"
+                    match tv.ToneMapping with
+                    | Some "HGIG" -> chip "HGIG" "hgig"
+                    | Some "on" when tv.DynamicRange <> Some "SDR" -> chip "DTM" "tm"
+                    | _ -> ()
+                |]
+
+                box {|
+                    title = title
+                    on = true
+                    message = ""
+                    power = if tv.ScreenOff then "SCREEN OFF" else ""
+                    input = inputName names tv
+                    isApp = tv.IsApp
+                    chips = chips
+                |}
+
+/// Changes whenever the image for this model would change.
+[<Import("signature", "./TvStatusCanvas.js")>]
+let signature(model: obj) : string = jsNative
+
+/// 200 x 100 PNG data URL for the Stream Deck+ dial strip.
+[<Import("renderDial", "./TvStatusCanvas.js")>]
+let renderDial(model: obj) : string = jsNative
+
+/// 144 x 144 PNG data URL for a key.
+[<Import("renderKey", "./TvStatusCanvas.js")>]
+let renderKey(model: obj) : string = jsNative

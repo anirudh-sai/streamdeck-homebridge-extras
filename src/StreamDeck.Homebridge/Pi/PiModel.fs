@@ -29,6 +29,8 @@ type PiModel = {
     PowerDevices: Result<Energy.PowerDevice[], string> option
     /// Energy: the helper is looking for plugs.
     PowerDevicesLoading: bool
+    /// TV Status: the TVs the helper reads (None: not asked yet).
+    TvStatuses: Result<TvStatus.Tv[], string> option
 }
 
 [<RequireQualifiedAccess>]
@@ -64,6 +66,10 @@ type PiMsg =
     | SelectPowerDevice of Energy.PowerDevice option
     | TogglePowerDeviceInList of Energy.PowerDevice
     | SelectKeyInput of inputId: int option
+    | LoadTvStatuses
+    | SetTvStatuses of Result<TvStatus.Tv[], string>
+    | SelectStatusTv of tvId: string option
+    | RenameStatusInput of inputId: string * name: string
     | EmitEvent of payload: int option
 
 let init isDevMode =
@@ -93,6 +99,7 @@ let init isDevMode =
             ActionSetting = Domain.emptyActionSetting
             PowerDevices = None
             PowerDevicesLoading = false
+            TvStatuses = None
         }
 
         state, Cmd.none

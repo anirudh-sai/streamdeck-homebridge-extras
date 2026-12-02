@@ -59,6 +59,10 @@ type ActionSetting = {
     InputNames: InputName[] option
     /// Energy Total only: the plugs to add up (helper ids, with their names when picked).
     PowerDeviceList: PlugRef[] option
+    /// TV Status only: the helper's id of the TV (lgtv:<mac>). None: the helper's first TV.
+    StatusTv: string option
+    /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
+    StatusInputNames: PlugRef[] option
 }
 
 /// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
@@ -89,6 +93,8 @@ let emptyActionSetting = {
     InputOrder = None
     InputNames = None
     PowerDeviceList = None
+    StatusTv = None
+    StatusInputNames = None
 }
 
 module ActionName =
@@ -133,6 +139,10 @@ module ActionName =
     /// Energy total: summed power, current and energy of a list of plugs, average voltage.
     [<Literal>]
     let EnergyTotal = "com.sergeytihon.homebridge.energytotal"
+
+    /// TV status: an LG TV's power, input, HDR, Game Optimizer and HGIG, through the helper.
+    [<Literal>]
+    let TvStatus = "com.sergeytihon.homebridge.tvstatus"
 
     /// Actions drawn by the energy meter code.
     let isEnergy(action: string) =
