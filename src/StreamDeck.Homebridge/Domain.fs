@@ -7,6 +7,11 @@ type GlobalSettings = {
     UserName: string
     Password: string
     UpdateInterval: int
+    /// The helper on the Homebridge Mac (tools/nowplaying-helper), shared by every action:
+    /// base URL (e.g. http://mac.local:8765) and its Basic auth login, if it has one.
+    HelperUrl: string option
+    HelperUser: string option
+    HelperPassword: string option
 }
 
 type ActionSetting = {
@@ -125,13 +130,23 @@ module ActionName =
 
 /// The helper's base URL as the plugin passes it around: with the login, if any, inside it
 /// (http://user:pass@host:8765). HelperAuth.js takes it out again and sends it as a header.
-let helperBase(setting: ActionSetting) =
-    let url = (setting.HelperUrl |> Option.defaultValue "").Trim()
+/// The shared helper settings win; an action's own (set before 1.15.3) are used only while
+/// no shared helper URL is set.
+let helperBase (shared: GlobalSettings option) (setting: ActionSetting) =
+    let hasUrl(url: string option) =
+        (url |> Option.defaultValue "").Trim() <> ""
 
-    match setting.HelperUser with
+    let urlOption, userOption, passwordOption =
+        match shared with
+        | Some g when hasUrl g.HelperUrl -> g.HelperUrl, g.HelperUser, g.HelperPassword
+        | _ -> setting.HelperUrl, setting.HelperUser, setting.HelperPassword
+
+    let url = (urlOption |> Option.defaultValue "").Trim()
+
+    match userOption with
     | Some user when user.Trim() <> "" && url.Contains "://" ->
         let afterScheme = url.IndexOf "://" + 3
-        let password = setting.HelperPassword |> Option.defaultValue ""
+        let password = passwordOption |> Option.defaultValue ""
 
         url.Substring(0, afterScheme)
         + System.Uri.EscapeDataString(user.Trim())

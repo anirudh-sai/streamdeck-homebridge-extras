@@ -104,6 +104,8 @@ type PluginInnerState = {
     optimisticUntil: Map<string * string, DateTime>
     lastTick: DateTime
     updateInterval: int
+    /// The shared settings (Homebridge login, helper), once Stream Deck has sent them.
+    globals: Domain.GlobalSettings option
     stopTimer: (unit -> unit) option
 }
 
@@ -172,9 +174,9 @@ let private intValue(ch: Client.AccessoryServiceCharacteristic) =
     | Some(:? bool as value) -> Some(if value then 1 else 0)
     | _ -> None
 
-let private helperUrl(settings: obj) =
+let private helperUrl (state: PluginInnerState) (settings: obj) =
     Domain.tryParse<Domain.ActionSetting> settings
-    |> Option.map Domain.helperBase
+    |> Option.map(Domain.helperBase state.globals)
     |> Option.defaultValue ""
 
 let processKeyUp (state: PluginInnerState) (event: Dto.Event) (payload: Dto.ActionPayload) =
@@ -244,8 +246,8 @@ let processKeyUp (state: PluginInnerState) (event: Dto.Event) (payload: Dto.Acti
             | "skip_forward"
             | "skip_backward" as command ->
                 let seconds = setting.SkipSeconds |> Option.defaultValue 10
-                NowPlaying.sendCommand(helperUrl payload.settings, $"{command}?seconds={seconds}")
-            | command -> NowPlaying.sendCommand(helperUrl payload.settings, command)
+                NowPlaying.sendCommand(helperUrl state payload.settings, $"{command}?seconds={seconds}")
+            | command -> NowPlaying.sendCommand(helperUrl state payload.settings, command)
         | _ -> onError $"Action {event.action} is not yet supported"
     }
 
@@ -538,7 +540,7 @@ let renderNowPlaying(state: PluginInnerState) =
         let actions = ref state.nowPlaying
 
         for context, action in Map.toList state.nowPlaying do
-            let url = Domain.helperBase action.Setting
+            let url = Domain.helperBase state.globals action.Setting
 
             let! info =
                 match infos.Value |> Map.tryFind url with
@@ -1892,7 +1894,7 @@ let renderEnergy(state: PluginInnerState) =
                     }
                 | Some query ->
                     async {
-                        let url = Domain.helperBase setting
+                        let url = Domain.helperBase state.globals setting
                         let key = $"{url}|{query}"
 
                         let! result =
@@ -2150,6 +2152,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
                             updateInterval = 0
+                            globals = None
                             stopTimer = None
                         }
 
@@ -2169,10 +2172,23 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let state =
                             match Domain.tryParse<Domain.GlobalSettings> settings with
                             | Some(Value = settings) ->
+                                // A helper change alone keeps the Homebridge client (and its login).
+                                let sameLogin =
+                                    state.globals
+                                    |> Option.exists(fun g ->
+                                        g.Host = settings.Host
+                                        && g.UserName = settings.UserName
+                                        && g.Password = settings.Password)
+
                                 {
                                     state with
-                                        client = Some(Client.HomebridgeClient settings)
+                                        client =
+                                            if sameLogin && state.client.IsSome then
+                                                state.client
+                                            else
+                                                Some(Client.HomebridgeClient settings)
                                         updateInterval = settings.UpdateInterval
+                                        globals = Some settings
                                 }
                                 |> updateTimer
                             | _ -> state
@@ -2447,14 +2463,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.NowPlaying ->
                         match state.nowPlaying |> Map.tryFind event.context with
                         | Some action ->
-                            let url = Domain.helperBase action.Setting
+                            let url = Domain.helperBase state.globals action.Setting
                             NowPlaying.sendCommand(url, "play_pause")
                         | None -> ()
 
                         return! loop state
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.NowPlaying ->
                         // One volume step per tick, capped so a fast spin does not blast the volume.
-                        let url = helperUrl payload.settings
+                        let url = helperUrl state payload.settings
                         let command = if payload.ticks > 0 then "volume_up" else "volume_down"
 
                         for _ in 1 .. min 5 (abs payload.ticks) do

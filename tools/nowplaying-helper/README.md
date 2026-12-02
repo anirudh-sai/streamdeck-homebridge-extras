@@ -119,8 +119,8 @@ variables, so the password does not show in the process list:
   (or `--username` / `--password`).
 
 The log says `Login required (user …)` when it is on. Then, in Stream Deck, set
-**Helper user** and **Helper password** on every Now Playing and Energy Meter
-action, under Helper URL. A wrong login shows "Helper login wrong".
+**Helper user** and **Helper password** under Helper URL, once, in any Now Playing
+or Energy Meter action: they are shared by every action. A wrong login shows "Helper login wrong".
 
 To test with curl: `curl -u streamdeck:'your password' http://localhost:8765/nowplaying`.
 Without `-u` you should get `Helper login wrong`.

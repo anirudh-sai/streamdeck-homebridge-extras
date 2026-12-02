@@ -93,31 +93,49 @@ let private keySettings (model: PiModel) (dispatch: PiMsg -> unit) = [
         "For a cover across four keys, add four Now Playing keys in a square and set them to top-left, top-right, bottom-left and bottom-right. Each key can do any press."
 ]
 
-/// Helper URL plus its login (the helper's --username / --password). Shared with Energy.
+/// Helper URL plus its login (the helper's --username / --password). Stored once in the
+/// plugin's shared settings, like the Homebridge login: every Now Playing and Energy action
+/// uses them. Shared with Energy.
 let helperFields (model: PiModel) (dispatch: PiMsg -> unit) = [
-    let setting = model.ActionSetting
+    let shared = model.ServerInfo
 
     let orNone(value: string) =
         if value = "" then None else Some value
 
     Pi.input "Helper URL" [
         prop.placeholder "http://homebridge-mac.local:8765"
-        prop.value(setting.HelperUrl |> Option.defaultValue "")
+        prop.disabled(not model.GlobalsLoaded)
+        prop.value(shared.HelperUrl |> Option.defaultValue "")
         prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeHelperUrl(orNone(value.Trim())))
     ]
 
     Pi.input "Helper user" [
         prop.placeholder "none"
-        prop.value(setting.HelperUser |> Option.defaultValue "")
+        prop.disabled(not model.GlobalsLoaded)
+        prop.value(shared.HelperUser |> Option.defaultValue "")
         prop.onChange(fun (value: string) ->
             dispatch
-            <| PiMsg.ChangeHelperLogin(orNone(value.Trim()), setting.HelperPassword))
+            <| PiMsg.ChangeHelperLogin(orNone(value.Trim()), shared.HelperPassword))
     ]
 
     Pi.input "Helper password" [
         prop.type' "password"
-        prop.value(setting.HelperPassword |> Option.defaultValue "")
-        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeHelperLogin(setting.HelperUser, orNone value))
+        prop.disabled(not model.GlobalsLoaded)
+        prop.value(shared.HelperPassword |> Option.defaultValue "")
+        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeHelperLogin(shared.HelperUser, orNone value))
+    ]
+
+    Html.div [
+        prop.className SdPi.Item
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel ]
+            Html.div [
+                prop.className SdPi.ItemValue
+                prop.style [ style.color "#9e9e9e"; style.fontSize 11 ]
+                prop.text
+                    "Helper settings are shared: set them once and every Now Playing and Energy Meter action uses them."
+            ]
+        ]
     ]
 ]
 

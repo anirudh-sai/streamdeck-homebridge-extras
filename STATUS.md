@@ -5,7 +5,7 @@ pushed to this branch but **not tested on the device and not released**. It gets
 released (GitHub release, README features, release notes) once testing confirms it
 works.
 
-Latest build: **1.15.0.0**. Build it with `dotnet fsi build.fsx -- -p build` or take
+Latest build: **1.15.3.0**. Build it with `dotnet fsi build.fsx -- -p build` or take
 the packed `.streamDeckPlugin` from the build PC.
 
 ## What is waiting for testing
@@ -21,6 +21,7 @@ the packed `.streamDeckPlugin` from the build PC.
 | 1.14.1.0 | Purifier air page looks like the Air Quality strip; the info page stays where you put it | No |
 | 1.14.2.0 | Purifier fan and Auto applied one command at a time, with a check 1.2 s after each (the Dyson drops commands under a second apart) | No |
 | 1.14.3.0 | Helper login (Basic auth) in the helper and the plugin | Yes |
+| 1.15.1.0–1.15.3.0 | Plug list loads when settings open; Tuya plugs re-measure before each read; OFF state (grey, red if still drawing); helper URL and login set once for all actions | 1.15.2: yes (new helper) |
 | 1.15.0.0 | Energy Meter reads Tapo (incl. Matter P116M), Tuya and WiZ plugs directly through the helper, picked from a **Plug** menu; TV Input rename and reorder | Yes (new helper) |
 
 ## Tasks on the Mac
@@ -59,10 +60,10 @@ the packed `.streamDeckPlugin` from the build PC.
 
 ## Tasks on the Stream Deck PC
 
-1. Install the 1.15.0.0 `.streamDeckPlugin`.
-2. On every **Now Playing** and **Energy Meter** action, fill in **Helper user**
-   and **Helper password** under Helper URL. URL and port are the same for both:
-   `http://<mac name or IP>:8765`.
+1. Install the 1.15.3.0 `.streamDeckPlugin`.
+2. Open any **Now Playing** or **Energy Meter** action and set **Helper URL**
+   (`http://<mac name or IP>:8765`), **Helper user** and **Helper password** once.
+   They are shared by every such action, like the Homebridge login.
 3. Test, then report what works and what does not:
    - **AC:** turn on with press-and-turn right (with AC Main off, then on), turn
      off with the fan at its lowest (press, turn left, tap). Check tap for swing,

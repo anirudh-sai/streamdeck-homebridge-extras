@@ -54,11 +54,38 @@ let loadPowerDevicesOnce(model: PiModel) =
         model.ActionType = Some Domain.ActionName.Energy
         && model.PowerDevices.IsNone
         && not model.PowerDevicesLoading
-        && Domain.helperBase model.ActionSetting <> ""
+        && model.GlobalsLoaded
+        && Domain.helperBase (Some model.ServerInfo) model.ActionSetting <> ""
     then
         Cmd.ofMsg(PiMsg.LoadPowerDevices false)
     else
         Cmd.none
+
+/// Saves the shared helper settings (every action uses them), and drops the action's own
+/// helper settings from before 1.15.3 so they cannot come back if the shared URL is cleared.
+let saveSharedHelper (model: PiModel) (serverInfo: Domain.GlobalSettings) =
+    if not model.GlobalsLoaded then
+        model, Cmd.none // not loaded yet: saving now would overwrite the Homebridge login
+    else
+        let setting = {
+            model.ActionSetting with
+                HelperUrl = None
+                HelperUser = None
+                HelperPassword = None
+        }
+
+        let model' = {
+            model with
+                ServerInfo = serverInfo
+                ActionSetting = setting
+        }
+
+        model |> sdDispatch(PiCommand.SetGlobalSettings serverInfo)
+
+        if setting <> model.ActionSetting then
+            model |> sdDispatch(PiCommand.SetSettings setting)
+
+        model', Cmd.none
 
 let update (msg: PiMsg) (model: PiModel) =
     match msg with
@@ -83,13 +110,35 @@ let update (msg: PiMsg) (model: PiModel) =
         // Opening the settings page: ask the helper for its plugs (the list it already has, no new search).
         model', loadPowerDevicesOnce model'
     | PiMsg.GlobalSettingsReceived settings ->
+        // Moving to the shared helper: the first action opened with its own helper settings
+        // (from before 1.15.3) hands them to the shared settings.
+        let hasUrl(url: string option) =
+            (url |> Option.defaultValue "").Trim() <> ""
+
+        let adopt = not(hasUrl settings.HelperUrl) && hasUrl model.ActionSetting.HelperUrl
+
+        let settings =
+            if adopt then
+                {
+                    settings with
+                        HelperUrl = model.ActionSetting.HelperUrl
+                        HelperUser = model.ActionSetting.HelperUser
+                        HelperPassword = model.ActionSetting.HelperPassword
+                }
+            else
+                settings
+
         let model' = {
             model with
                 ServerInfo = settings
+                GlobalsLoaded = true
                 Client = Error null
         }
 
-        model', Cmd.ofMsg(PiMsg.Login false)
+        if adopt then
+            model' |> sdDispatch(PiCommand.SetGlobalSettings settings)
+
+        model', Cmd.batch [ Cmd.ofMsg(PiMsg.Login false); loadPowerDevicesOnce model' ]
     | PiMsg.ActionSettingReceived settings ->
         let model' = { model with ActionSetting = settings }
         model', loadPowerDevicesOnce model'
@@ -378,7 +427,7 @@ let update (msg: PiMsg) (model: PiModel) =
                     model', Cmd.none
                 | _ -> model, Cmd.none
     | PiMsg.LoadPowerDevices rescan ->
-        let url = Domain.helperBase model.ActionSetting
+        let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
 
         if url = "" then
             {
@@ -445,28 +494,16 @@ let update (msg: PiMsg) (model: PiModel) =
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
     | PiMsg.ChangeHelperLogin(user, password) ->
-        let model' = {
-            model with
-                ActionSetting = {
-                    model.ActionSetting with
-                        HelperUser = user
-                        HelperPassword = password
-                }
+        saveSharedHelper model {
+            model.ServerInfo with
+                HelperUser = user
+                HelperPassword = password
         }
-
-        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
-        model', Cmd.none
     | PiMsg.ChangeHelperUrl url ->
-        let model' = {
-            model with
-                ActionSetting = {
-                    model.ActionSetting with
-                        HelperUrl = url
-                }
+        saveSharedHelper model {
+            model.ServerInfo with
+                HelperUrl = url
         }
-
-        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
-        model', Cmd.none
     | PiMsg.SelectMainSwitch uniqueId ->
         let model' = {
             model with

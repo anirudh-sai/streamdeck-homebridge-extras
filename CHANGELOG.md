@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.15.3.0] - 2026-12-02
+
+- Helper URL, user and password are set once for the whole plugin, like the Homebridge login: every Now Playing and Energy Meter action uses them, and new actions need no helper setup. The first action you open that still has its own helper settings moves them to the shared ones
+
 ## [1.15.2.0] - 2026-12-02
 
 - Energy Meter, Tuya plugs: readings now change. A Tuya plug answers a plain query with values it measured a while ago, so the helper asks it to measure again (UPDATEDPS) before every read

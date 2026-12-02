@@ -9,6 +9,9 @@ type PiModel = {
     IsDevMode: bool
     ReplyAgent: MailboxProcessor<PiCommand> option
     ServerInfo: Domain.GlobalSettings
+    /// Stream Deck has sent the shared settings. Until then they must not be saved, or the
+    /// defaults would overwrite the real ones.
+    GlobalsLoaded: bool
     Client: Result<Client.HomebridgeClient, string>
 
     IsLoading: Result<bool, string>
@@ -72,7 +75,11 @@ let init isDevMode =
                 UserName = "admin"
                 Password = "admin"
                 UpdateInterval = 3
+                HelperUrl = None
+                HelperUser = None
+                HelperPassword = None
             }
+            GlobalsLoaded = false
             Client = Error null
             IsLoading = Ok false
             Accessories = Map.empty
