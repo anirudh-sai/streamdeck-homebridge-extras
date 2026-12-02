@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.19.1.0] - 2026-12-03
+
+- TV Status dial: the badges stay on one row (SCREEN OFF, HDR, GAME, HGIG), shrinking to fit instead of wrapping out of view
+- Temporary: TV Status dial events are written to the plugin's log file, to find why taps do not change pages in a Dial Stack
+
 ## [1.19.0.0] - 2026-12-03
 
 - **TV Status** dial pages, stepped through with a tap: Status, Inputs, Brightness, Input

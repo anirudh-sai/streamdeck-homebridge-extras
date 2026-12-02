@@ -152,6 +152,36 @@ function drawChips(ctx, chips, x, y, maxWidth, size, rowGap) {
     }
 }
 
+/**
+ * One row of chips from x, never wrapping: the text shrinks (down to 8 px) and the padding
+ * tightens until all fit in maxWidth.
+ */
+function drawChipRow(ctx, chips, x, y, maxWidth, size) {
+    const gap = 3;
+    let fit = size;
+    for (; fit > 8; fit--) {
+        ctx.font = `bold ${fit}px ${FONT}`;
+        const total = chips.reduce((sum, chip) => sum + ctx.measureText(chip.text).width + fit * 0.8 + 2, 0) + gap * (chips.length - 1);
+        if (total <= maxWidth) break;
+    }
+    const h = size + 8;
+    ctx.font = `bold ${fit}px ${FONT}`;
+    let cx = x;
+    for (const chip of chips) {
+        const [bg, fg] = CHIP[chip.kind] || CHIP.sdr;
+        const w = Math.min(ctx.measureText(chip.text).width + fit * 0.8 + 2, x + maxWidth - cx);
+        if (w <= h) break;
+        pill(ctx, cx, y, w, h, bg);
+        ctx.fillStyle = fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(ellipsis(ctx, chip.text, w - 4), cx + w / 2, y + h / 2 + 0.5);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        cx += w + gap;
+    }
+}
+
 /** "OFF" / "SCREEN OFF" at the top right, ending at x. Returns its width. */
 function powerTag(ctx, text, x, y, size) {
     if (!text) return 0;
@@ -190,7 +220,7 @@ export function renderDial(model) {
 
     fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184, "#ffffff");
     modeLine(ctx, model, 8, 60, 186, 11);
-    drawChips(ctx, model.chips, 8, 67, 186, 11, 3);
+    drawChipRow(ctx, model.chips, 8, 67, 186, 11);
     return canvas.toDataURL("image/png");
 }
 
