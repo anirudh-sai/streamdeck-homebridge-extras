@@ -228,9 +228,11 @@ function newCanvas(width, height) {
     return [canvas, canvas.getContext("2d")];
 }
 
-/** "🔊 48%", "Muted", or "" when the helper has no volume (no LG TV on). */
+/** "🔊 48%", "Muted", "Update helper", or "" when the helper has no volume (no LG TV on). */
 function volumeText(info) {
     if (info.muted) return "Muted";
+    // Helpers before 1.18.2 send no version and no volume: say so instead of showing nothing.
+    if (!info.helperVersion) return "Update helper";
     if (typeof info.volume !== "number") return "";
     return `🔊 ${Math.round(info.volume)}%`;
 }
@@ -324,12 +326,12 @@ function drawDial(info, art, icon, titleOffset) {
         if (volume) {
             // The TV volume between the two times.
             ctx.textAlign = "center";
-            drawText(ctx, volume, 100, 96, 64, `bold 11px ${FONT}`, info.muted ? "#ff8a80" : "#ffffff");
+            drawText(ctx, volume, 100, 96, 64, `bold 11px ${FONT}`, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
             ctx.textAlign = "left";
         }
     } else if (volume) {
         ctx.textAlign = "right";
-        drawText(ctx, volume, 194, 92, 80, `bold 12px ${FONT}`, info.muted ? "#ff8a80" : "#ffffff");
+        drawText(ctx, volume, 194, 92, 80, `bold 12px ${FONT}`, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
         ctx.textAlign = "left";
     }
 

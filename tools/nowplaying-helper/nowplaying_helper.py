@@ -87,6 +87,9 @@ from pyatv.interface import DeviceListener, PushListener
 
 LOG = logging.getLogger("nowplaying")
 
+# Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
+HELPER_VERSION = "1.18.2"
+
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
 ICON_RETRY_MISSING = 6 * 3600  # seconds before asking the App Store again for an unlisted app
@@ -1213,6 +1216,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         if tv is not None:
             info["volume"] = tv.volume
             info["muted"] = tv.muted
+        info["helperVersion"] = HELPER_VERSION
         return web.json_response(info)
 
     async def artwork(_request):
@@ -1272,7 +1276,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     async def tv_status(request):
         wanted = request.query.get("tv")
         listed = [tv.status() for tv in tvs if not wanted or tv.id == wanted]
-        return web.json_response({"tvs": listed})
+        return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
     async def tv_input(request):
         tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
@@ -1414,7 +1418,7 @@ def main() -> None:
     if args.username and not args.password:
         parser.error("--username needs a password (--password or $NOWPLAYING_HELPER_PASSWORD)")
     if args.username:
-        LOG.info("Login required (user %s)", args.username)
+        LOG.info("Helper %s. Login required (user %s)", HELPER_VERSION, args.username)
     else:
         LOG.warning("No login set: anyone on the network can use the helper (see --username)")
 

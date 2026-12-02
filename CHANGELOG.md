@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.18.2.0] - 2026-12-03
+
+- TV Status: when an input switch fails, the strip says why for 4 s (e.g. "Helper too old: update it") instead of nothing happening
+- Now Playing strip: "Update helper" where the volume goes when the helper is older than 1.18.2 (older helpers send no volume)
+- Helper 1.18.2: reports its version in /nowplaying and /tv, and logs it at start
+
 ## [1.18.1.0] - 2026-12-03
 
 - Air Purifier strip: the status dot shows the air quality colour (as the rating text) while the purifier is on, and grey when it is off. Green only when there is no graded rating

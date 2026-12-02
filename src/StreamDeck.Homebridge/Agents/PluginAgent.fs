@@ -1760,6 +1760,10 @@ let private tvsCursors =
 let private tvsPending =
     System.Collections.Generic.Dictionary<string, string * DateTime>()
 
+/// Why the last input switch failed, shown on the strip until the time passes.
+let private tvsError =
+    System.Collections.Generic.Dictionary<string, string * DateTime>()
+
 // Release after press-and-turn: some setups (a dial in a Dial Stack) never send dialUp after a
 // pressed turn. Dials that have sent one rely on it; the others switch once the turning has
 // stopped for releaseFallbackMs. The latest pressed turn per dial, to tell which timer is current.
@@ -2263,10 +2267,20 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             |> Option.defaultValue ""
 
         let fetched =
-            if url = "" then
-                Some(Error "Set the helper URL")
-            else
-                cached |> Option.map fst
+            match tvsError.TryGetValue context with
+            | true, (text, until) when until > DateTime.Now -> Some(Error text)
+            | true, _ ->
+                tvsError.Remove context |> ignore
+
+                if url = "" then
+                    Some(Error "Set the helper URL")
+                else
+                    cached |> Option.map fst
+            | _ ->
+                if url = "" then
+                    Some(Error "Set the helper URL")
+                else
+                    cached |> Option.map fst
 
         let tv =
             match fetched with
@@ -2375,8 +2389,10 @@ let private switchTvsInput (state: PluginInnerState) (context: string) =
                     let! error = TvStatus.switchInput(url, tv.Id, input.Id) |> Async.AwaitPromise
 
                     if error <> "" then
+                        // Shown on the strip for 4 s (then the status comes back).
                         console.warn("TV input switch failed", error)
                         tvsPending.Remove context |> ignore
+                        tvsError[context] <- (error, DateTime.Now.AddSeconds 4.0)
 
                     postTvStatusRedraw.Value()
                 }
