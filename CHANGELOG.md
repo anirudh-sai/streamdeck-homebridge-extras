@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.3.0] - 2026-12-03
+
+- Now Playing strip: the TV volume moved to the app name's line (right end); the artwork, times and progress bar are back to their earlier layout
+
 ## [1.18.2.0] - 2026-12-03
 
 - TV Status: when an input switch fails, the strip says why for 4 s (e.g. "Helper too old: update it") instead of nothing happening

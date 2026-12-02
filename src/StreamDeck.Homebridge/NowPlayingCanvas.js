@@ -313,25 +313,26 @@ function drawDial(info, art, icon, titleOffset) {
     }
     const second = details(info);
     if (second) drawText(ctx, second, TITLE_X, 42, TITLE_W, `13px ${FONT}`, "#e6e6e6");
-    drawText(ctx, info.app || "", TITLE_X, second ? 64 : 42, TITLE_W, `12px ${FONT}`, "#c8c8c8");
+    // App name, with the TV volume at the right end of the same line.
+    const appY = second ? 64 : 42;
+    const volume = volumeText(info);
+    let volumeWidth = 0;
+    if (volume) {
+        const volumeFont = `bold 12px ${FONT}`;
+        ctx.font = volumeFont;
+        volumeWidth = Math.min(ctx.measureText(volume).width, TITLE_W - 30) + 8;
+        ctx.textAlign = "right";
+        drawText(ctx, volume, 194, appY, TITLE_W - 30, volumeFont, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
+        ctx.textAlign = "left";
+    }
+    drawText(ctx, info.app || "", TITLE_X, appY, TITLE_W - volumeWidth, `12px ${FONT}`, "#c8c8c8");
 
     const p = progress(info);
-    const volume = volumeText(info);
     if (p != null) {
         drawBar(ctx, 6, 78, 188, 5, p);
-        drawText(ctx, formatTime(info.position), 6, 96, 60, `11px ${FONT}`, "#d0d0d0");
+        drawText(ctx, formatTime(info.position), 6, 96, 90, `11px ${FONT}`, "#d0d0d0");
         ctx.textAlign = "right";
-        drawText(ctx, "-" + formatTime(info.total - (info.position || 0)), 194, 96, 60, `11px ${FONT}`, "#d0d0d0");
-        ctx.textAlign = "left";
-        if (volume) {
-            // The TV volume between the two times.
-            ctx.textAlign = "center";
-            drawText(ctx, volume, 100, 96, 64, `bold 11px ${FONT}`, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
-            ctx.textAlign = "left";
-        }
-    } else if (volume) {
-        ctx.textAlign = "right";
-        drawText(ctx, volume, 194, 92, 80, `bold 12px ${FONT}`, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
+        drawText(ctx, "-" + formatTime(info.total - (info.position || 0)), 194, 96, 90, `11px ${FONT}`, "#d0d0d0");
         ctx.textAlign = "left";
     }
 
