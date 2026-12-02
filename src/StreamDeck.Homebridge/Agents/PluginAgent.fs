@@ -3053,31 +3053,58 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             // Volume: the configured presses per detent, capped so a fast spin
                             // does not blast the volume.
                             let step = setting.VolumeStep |> Option.defaultValue 1 |> max 1 |> min 5
-                            let presses = min 20 (abs payload.ticks * step)
-                            let command = if payload.ticks > 0 then "volume_up" else "volume_down"
 
-                            for _ in 1..presses do
-                                NowPlaying.sendCommand(url, command)
+                            match
+                                setting.AccessoryId
+                                |> Option.bind(fun id ->
+                                    state.characteristics
+                                    |> Map.tryFind(id, "RotationSpeed")
+                                    |> Option.map(fun ch -> id, ch))
+                            with
+                            | Some(id, ch) ->
+                                // Volume from a Homebridge fan: set its rotation speed directly, as
+                                // the Adjust dial does (step: the characteristic's step x the setting).
+                                let current =
+                                    Climate.number state.characteristics id "RotationSpeed"
+                                    |> Option.defaultValue 0.0
 
-                            // Show the expected volume at once (one press is one TV volume step).
-                            let known =
-                                match npVolumeShown.TryGetValue event.context with
-                                | true, (volume, until) when until > DateTime.Now -> Some volume
-                                | _ ->
-                                    match npInfos.TryGetValue url with
-                                    | true, info -> volumeOf info
-                                    | _ -> None
+                                let minStep = ch.minStep |> Option.map float |> Option.defaultValue 1.0
 
-                            match known with
-                            | Some volume ->
-                                let delta = float(if payload.ticks > 0 then presses else -presses)
+                                let target =
+                                    current + float payload.ticks * minStep * float step
+                                    |> min(ch.maxValue |> Option.map float |> Option.defaultValue 100.0)
+                                    |> max(ch.minValue |> Option.map float |> Option.defaultValue 0.0)
 
-                                npVolumeShown[event.context] <-
-                                    (max 0.0 (min 100.0 (volume + delta)), DateTime.Now.AddSeconds 4.0)
-                            | None -> ()
+                                let state = writeAc state event.context id "RotationSpeed" target
+                                let! state = renderNowPlayingWith true state
+                                return! loop state
+                            | None ->
 
-                            let! state = renderNowPlayingWith true state
-                            return! loop state
+                                let presses = min 20 (abs payload.ticks * step)
+                                let command = if payload.ticks > 0 then "volume_up" else "volume_down"
+
+                                for _ in 1..presses do
+                                    NowPlaying.sendCommand(url, command)
+
+                                // Show the expected volume at once (one press is one TV volume step).
+                                let known =
+                                    match npVolumeShown.TryGetValue event.context with
+                                    | true, (volume, until) when until > DateTime.Now -> Some volume
+                                    | _ ->
+                                        match npInfos.TryGetValue url with
+                                        | true, info -> volumeOf info
+                                        | _ -> None
+
+                                match known with
+                                | Some volume ->
+                                    let delta = float(if payload.ticks > 0 then presses else -presses)
+
+                                    npVolumeShown[event.context] <-
+                                        (max 0.0 (min 100.0 (volume + delta)), DateTime.Now.AddSeconds 4.0)
+                                | None -> ()
+
+                                let! state = renderNowPlayingWith true state
+                                return! loop state
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.NowPlaying ->
                         let! state =
                             {

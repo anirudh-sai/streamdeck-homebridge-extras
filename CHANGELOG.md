@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.5.0] - 2026-12-03
+
+- Now Playing dial with **Volume from** set to a Homebridge fan: turning sets that fan's rotation speed directly, like the Adjust dial (characteristic step x the Volume step setting per detent), instead of sending Apple TV volume presses
+
 ## [1.18.4.0] - 2026-12-03
 
 - Now Playing dial: "Volume from" setting. Pick a Homebridge fan (any accessory with a rotation speed, such as a HomePod volume exposed as a fan) and the strip shows its rotation speed as the volume. Default: the helper (LG TV volume)
