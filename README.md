@@ -20,7 +20,7 @@ Added in this fork:
   - Dial: press for play/pause, turn for volume.
   - Keys: play/pause, skip back/forward (seconds configurable), previous, next. A key shows the whole cover, one quarter of a cover across a 2 × 2 block of keys, or a button icon.
 - **TV Input**: switch a TV between its inputs (HDMI ports, apps), e.g. with homebridge-webos-tv.
-  - Dial: turn to pick, press or tap to switch.
+  - Dial: press and turn to pick, release to switch (a plain turn does nothing), or tap an input.
   - Key: one input, or the next one.
   - Rename inputs, set their order, and leave some out. A TV that is off is turned on first.
 - **AC** (e.g. LG ThinQ): temperature, mode, fan speed and swing on a dial strip, or one control per key.

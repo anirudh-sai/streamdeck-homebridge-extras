@@ -94,7 +94,7 @@ export function renderDial(model) {
     ctx.textBaseline = "alphabetic";
     if (model.browsing) {
         ctx.textAlign = "right";
-        legibleText(ctx, "Press to switch", 194, 19, `600 11px ${FONT}`, ACCENT);
+        legibleText(ctx, "Release to switch", 194, 19, `600 11px ${FONT}`, ACCENT);
         ctx.textAlign = "left";
         fittedText(ctx, model.title, 22, 19, "500", 12, 10, 84, "#d0d0d0");
     } else {

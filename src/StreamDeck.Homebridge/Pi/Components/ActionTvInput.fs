@@ -154,6 +154,6 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
             ]
 
             hint
-                "Inputs: tick the ones to show, type a name to rename one (blank: the TV's name), and use ↑ ↓ to set the order. Dial: turn to pick an input, press to switch, or tap an input on the strip. Key: switches to the chosen input, or to the next one. If the TV is off, it turns on first."
+                "Inputs: tick the ones to show, type a name to rename one (blank: the TV's name), and use ↑ ↓ to set the order. Dial: hold it down and turn to pick an input, let go to switch (turning without pressing does nothing), or tap an input on the strip. Key: switches to the chosen input, or to the next one. If the TV is off, it turns on first."
     | _ -> ()
 ]

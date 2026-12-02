@@ -930,7 +930,19 @@ let private moveTvCursor (state: PluginInnerState) (context: string) (ticks: int
             }
     | None -> state
 
-/// Dial press: switches to the highlighted input. With nothing highlighted, turns a TV that is off on.
+/// Dial released after press-and-turn: switches to the input picked while held.
+/// A plain press (no turn) does nothing.
+let private releaseTvDial (state: PluginInnerState) (context: string) =
+    match tvActionFor state context with
+    | Some(action, tv) ->
+        let inputs = TvInputs.selected action.Setting tv |> Array.ofList
+
+        match validCursor state context inputs.Length with
+        | Some index -> switchTo state context tv inputs[index].Identifier
+        | None -> state
+    | None -> state
+
+/// Strip tap above the chips: turns a TV that is off on.
 let private pressTvDial (state: PluginInnerState) (context: string) =
     match tvActionFor state context with
     | Some(action, tv) ->
@@ -2602,11 +2614,24 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop state
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.TvInput ->
-                        let state = moveTvCursor state event.context payload.ticks |> renderTvActions
+                        // Press and turn picks an input; a plain turn does nothing.
+                        if payload.pressed then
+                            let state = moveTvCursor state event.context payload.ticks |> renderTvActions
+                            return! loop state
+                        else
+                            return! loop state
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvInput ->
+                        // A new press starts from the current input, not an old highlight.
+                        let state =
+                            {
+                                state with
+                                    tvCursors = state.tvCursors |> Map.remove event.context
+                            }
+                            |> renderTvActions
 
                         return! loop state
-                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvInput ->
-                        let state = pressTvDial state event.context |> renderTvActions
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvInput ->
+                        let state = releaseTvDial state event.context |> renderTvActions
                         return! loop state
                     | PluginEvent.TouchTap(event, payload) when event.action = Domain.ActionName.TvInput ->
                         let state = tapTvDial state event.context payload.tapPos |> renderTvActions

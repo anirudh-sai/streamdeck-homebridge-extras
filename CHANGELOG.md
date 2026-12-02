@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.16.2.0] - 2026-12-02
+
+- TV Input dial: hold it down and turn to pick an input, then let go to switch to it. Turning without pressing does nothing, so a brushed dial no longer changes the input. A plain press does nothing either. Tapping an input on the strip still switches at once
+
 ## [1.16.1.0] - 2026-12-02
 
 - Lower memory use: the plugin no longer logs every event and command to its console. Most commands carry a key or strip image, and the console kept everything logged, so memory grew all the time (faster since the Energy reads run in the background)
