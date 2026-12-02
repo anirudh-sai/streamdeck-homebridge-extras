@@ -102,15 +102,24 @@ let speedStep (characteristics: Characteristics) (layout: PurifierLayout) =
 let isOn (characteristics: Characteristics) (layout: PurifierLayout) =
     number characteristics layout.UniqueId "Active" = Some 1.0
 
-/// Automatic fan speed: the Auto Mode switch where the plugin has one (Dyson), else
+/// The fan speed in percent, when the purifier reports one.
+let private speed (characteristics: Characteristics) (layout: PurifierLayout) =
+    number characteristics layout.UniqueId "RotationSpeed"
+
+/// Automatic fan speed. While on, the fan speed is the truth: the Dyson reports 0% in auto and
+/// the level's percent otherwise, while its Auto switch and TargetAirPurifierState can lag or
+/// disagree. Off (or no speed): the Auto Mode switch where there is one, else
 /// TargetAirPurifierState 1.
 let isAuto (characteristics: Characteristics) (layout: PurifierLayout) =
-    let switchOn =
-        layout.AutoId |> Option.bind(fun id -> number characteristics id "On")
+    match speed characteristics layout with
+    | Some percent when isOn characteristics layout -> percent < 0.5
+    | _ ->
+        let switchOn =
+            layout.AutoId |> Option.bind(fun id -> number characteristics id "On")
 
-    match switchOn with
-    | Some v -> v = 1.0
-    | None -> number characteristics layout.UniqueId "TargetAirPurifierState" = Some 1.0
+        match switchOn with
+        | Some v -> v = 1.0
+        | None -> number characteristics layout.UniqueId "TargetAirPurifierState" = Some 1.0
 
 /// The next single command that moves the purifier towards auto (or a manual level), or
 /// None when it is there. The Auto Mode switch is set first, then TargetAirPurifierState,
@@ -127,7 +136,15 @@ let nextCommand (characteristics: Characteristics) (layout: PurifierLayout) (aut
     | _ ->
         match number characteristics layout.UniqueId "TargetAirPurifierState" with
         | Some v when v <> wanted -> Some(layout.UniqueId, "TargetAirPurifierState", wanted)
-        | _ when auto -> None
+        | _ when auto ->
+            // The switch and state say auto, but a fan speed above 0% means it is not:
+            // set auto again (through the switch where there is one).
+            match speed characteristics layout with
+            | Some percent when percent >= 0.5 && isOn characteristics layout ->
+                match layout.AutoId with
+                | Some id -> Some(id, "On", 1.0)
+                | None -> Some(layout.UniqueId, "TargetAirPurifierState", 1.0)
+            | _ -> None
         | _ ->
             let step, _ = speedStep characteristics layout
             let speed = float level * step
@@ -136,11 +153,12 @@ let nextCommand (characteristics: Characteristics) (layout: PurifierLayout) (aut
             | Some v when abs(v - speed) < 0.5 -> None
             | _ -> Some(layout.UniqueId, "RotationSpeed", speed)
 
-/// Manual fan level (1 to top), or None in auto or without data.
+/// Manual fan level (1 to top), or None in auto (0%) or without data.
 let level (characteristics: Characteristics) (layout: PurifierLayout) =
     let step, top = speedStep characteristics layout
 
-    number characteristics layout.UniqueId "RotationSpeed"
+    speed characteristics layout
+    |> Option.filter(fun v -> v >= 0.5)
     |> Option.map(fun v -> int(System.Math.Round(v / step)) |> max 1 |> min top)
 
 let private switchOn (characteristics: Characteristics) (id: string option) =

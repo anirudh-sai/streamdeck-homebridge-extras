@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.15.4.0] - 2026-12-02
+
+- Air Purifier: auto is read from the fan speed while the purifier is on. The Dyson reports 0% in auto and the level's percent otherwise, so a speed above 0% always shows its fan number, not AUTO (the Auto switch could lag and show AUTO on a fan number). The 1 s check uses the same rule: if auto was asked for but the speed is still above 0%, auto is set again
+
 ## [1.15.3.0] - 2026-12-02
 
 - Helper URL, user and password are set once for the whole plugin, like the Homebridge login: every Now Playing and Energy Meter action uses them, and new actions need no helper setup. The first action you open that still has its own helper settings moves them to the shared ones
