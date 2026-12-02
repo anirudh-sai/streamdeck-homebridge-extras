@@ -17,7 +17,7 @@ Added in this fork:
 - **Sensor Readout**: any readable characteristic (temperature, humidity, battery, ...) on a key or dial strip.
 - **Air Quality**: rating, PM2.5 and PM10 of an air quality sensor on one dial strip. The rating is the sensor's own, unless PM2.5 or PM10 is worse. Long values shrink, then scroll once.
 - **Now Playing**: what an Apple TV is playing, with artwork, app icon and progress, through the helper (see below).
-  - Dial: turn for volume (step configurable), press for play/pause, or press and turn to skip tracks (optional). The strip shows the TV volume.
+  - Dial: turn for volume (step configurable), press for play/pause, or press and turn to skip tracks (optional). The strip shows the volume: a Homebridge fan's rotation speed if one is picked (e.g. a HomePod volume), else the LG TV's.
   - Keys: play/pause, skip back/forward (seconds configurable), previous, next. A key shows the whole cover, one quarter of a cover across a 2 × 2 block of keys, or a button icon.
 - **TV Input**: switch a TV between its inputs (HDMI ports, apps), e.g. with homebridge-webos-tv.
   - Dial: press and turn to pick, release to switch (a plain turn does nothing), or tap an input. In a Dial Stack it switches 1.5 s after the dial stops.

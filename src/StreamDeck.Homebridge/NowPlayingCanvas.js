@@ -231,10 +231,10 @@ function newCanvas(width, height) {
 /** "🔊 48%", "Muted", "Update helper", or "" when the helper has no volume (no LG TV on). */
 function volumeText(info) {
     if (info.muted) return "Muted";
+    if (typeof info.volume === "number") return `🔊 ${Math.round(info.volume)}%`;
     // Helpers before 1.18.2 send no version and no volume: say so instead of showing nothing.
     if (!info.helperVersion) return "Update helper";
-    if (typeof info.volume !== "number") return "";
-    return `🔊 ${Math.round(info.volume)}%`;
+    return "";
 }
 
 /** Clears a rounded area to transparent, e.g. a gap around a badge. */

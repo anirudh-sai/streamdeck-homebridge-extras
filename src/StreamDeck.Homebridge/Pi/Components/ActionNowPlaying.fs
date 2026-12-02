@@ -96,6 +96,29 @@ let private keySettings (model: PiModel) (dispatch: PiMsg -> unit) = [
 /// Dial: volume step and what press-and-turn does.
 let private dialSettings (model: PiModel) (dispatch: PiMsg -> unit) = [
     let setting = model.ActionSetting
+
+    // Any Homebridge accessory with a rotation speed (a fan), e.g. a HomePod volume.
+    let fans =
+        model.Accessories
+        |> Map.toArray
+        |> Array.map snd
+        |> Array.filter(fun s ->
+            s.serviceCharacteristics
+            |> Array.exists(fun c -> c.``type`` = "RotationSpeed"))
+        |> Array.sortBy(fun s -> s.serviceName.ToLower())
+
+    Pi.select "Volume from" [
+        prop.value(setting.AccessoryId |> Option.defaultValue "")
+        prop.children [
+            Html.option [ prop.value ""; prop.text "Helper (LG TV)" ]
+            for s in fans do
+                Html.option [ prop.value s.uniqueId; prop.text s.serviceName ]
+        ]
+        prop.onChange(fun (value: string) ->
+            dispatch
+            <| PiMsg.SelectAccessory(if value = "" then None else Some value))
+    ]
+
     let step = setting.VolumeStep |> Option.defaultValue 1
     let skip = setting.PressTurnSkip = Some true
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.18.4.0] - 2026-12-03
+
+- Now Playing dial: "Volume from" setting. Pick a Homebridge fan (any accessory with a rotation speed, such as a HomePod volume exposed as a fan) and the strip shows its rotation speed as the volume. Default: the helper (LG TV volume)
+
 ## [1.18.3.0] - 2026-12-03
 
 - Now Playing strip: the TV volume moved to the app name's line (right end); the artwork, times and progress bar are back to their earlier layout

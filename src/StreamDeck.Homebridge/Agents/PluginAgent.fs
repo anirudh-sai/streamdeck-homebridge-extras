@@ -588,15 +588,23 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         return info
                     }
 
-            // A volume the dial has just set wins for a few seconds.
+            // The volume: a Homebridge fan's rotation speed when one is picked (e.g. the HomePod
+            // volume exposed as a fan); else the helper's, with a dial turn's estimate for a while.
+            let homebridgeVolume =
+                action.Setting.AccessoryId
+                |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+
             let info =
-                match npVolumeShown.TryGetValue context with
-                | true, (volume, until) when until > DateTime.Now && volumeOf info |> Option.isSome ->
-                    withVolume info volume
-                | true, _ ->
-                    npVolumeShown.Remove context |> ignore
-                    info
-                | _ -> info
+                match homebridgeVolume with
+                | Some volume -> withVolume info volume
+                | None ->
+                    match npVolumeShown.TryGetValue context with
+                    | true, (volume, until) when until > DateTime.Now && volumeOf info |> Option.isSome ->
+                        withVolume info volume
+                    | true, _ ->
+                        npVolumeShown.Remove context |> ignore
+                        info
+                    | _ -> info
 
             let display = action.Setting.KeyDisplay |> Option.defaultValue "artwork"
             let command = action.Setting.KeyCommand |> Option.defaultValue "play_pause"
