@@ -1,0 +1,451 @@
+// Drawing and networking for the Now Playing action.
+// Plain JavaScript (imported from NowPlaying.fs) because it is mostly canvas calls.
+// Every image is drawn on a canvas and sent to Stream Deck as one PNG.
+
+const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
+const REQUEST_TIMEOUT_MS = 4000;
+const MISSING_IMAGE_RETRY_MS = 10 * 60 * 1000; // after a 404, e.g. an app with no App Store icon
+
+const images = new Map(); // url -> Promise<ImageBitmap | null>
+
+function trimBase(url) {
+    return (url || "").trim().replace(/\/+$/, "");
+}
+
+function fetchWithTimeout(url, options) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    return fetch(url, { cache: "no-store", ...options, signal: controller.signal }).finally(() =>
+        clearTimeout(timer),
+    );
+}
+
+/**
+ * Image from the helper, cached per URL. URLs carry a version, so a new item means a new URL.
+ * A 404 (nothing to show) is remembered for a while; any other failure is retried on the next poll.
+ */
+function loadImage(url) {
+    const cached = images.get(url);
+    if (cached && !(cached.retryAt && Date.now() >= cached.retryAt)) return cached.promise;
+
+    if (images.size > 60) images.clear();
+    const entry = { retryAt: 0, promise: null };
+    entry.promise = fetchWithTimeout(url)
+        .then((response) => {
+            if (response.status === 404) entry.retryAt = Date.now() + MISSING_IMAGE_RETRY_MS;
+            return response.ok ? response.blob() : null;
+        })
+        .then((blob) => (blob ? createImageBitmap(blob) : null))
+        .catch(() => null)
+        .then((image) => {
+            if (!image && !entry.retryAt) images.delete(url);
+            return image;
+        });
+    images.set(url, entry);
+    return entry.promise;
+}
+
+/** Current state from the helper. Never rejects: problems come back as flags. */
+export async function fetchNowPlaying(baseUrl) {
+    const base = trimBase(baseUrl);
+    if (!base) return { configured: false };
+
+    try {
+        const response = await fetchWithTimeout(base + "/nowplaying");
+        if (!response.ok) return { configured: true, reachable: false };
+        return { configured: true, reachable: true, ...(await response.json()) };
+    } catch (e) {
+        return { configured: true, reachable: false };
+    }
+}
+
+export function sendCommand(baseUrl, name) {
+    const base = trimBase(baseUrl);
+    if (!base) return;
+    fetchWithTimeout(base + "/command/" + name, { method: "POST" }).catch((e) =>
+        console.warn("Now Playing command failed", name, e),
+    );
+}
+
+function formatTime(seconds) {
+    if (seconds == null || !isFinite(seconds)) return "";
+    const s = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** Second line: "Series · S2 E4" for TV, the artist for music, else the album. */
+function details(info) {
+    if (info.series) {
+        const episode = [
+            info.season != null ? "S" + info.season : "",
+            info.episode != null ? "E" + info.episode : "",
+        ]
+            .filter(Boolean)
+            .join(" ");
+        return episode ? `${info.series} · ${episode}` : info.series;
+    }
+    return info.artist || info.album || "";
+}
+
+function progress(info) {
+    if (!info.total) return null;
+    return Math.min(1, Math.max(0, (info.position || 0) / info.total));
+}
+
+/** A message instead of media, or null when there is something to show. */
+function statusMessage(info) {
+    if (info.configured === false) return "Set the helper URL";
+    if (!info.reachable) return "Helper offline";
+    if (!info.connected) return "Apple TV not connected";
+    if (!info.title || info.state === "idle" || info.state === "stopped") return "Nothing playing";
+    return null;
+}
+
+/** Changes whenever the drawing would change, so unchanged frames are not re-sent. */
+export function signature(info, width) {
+    const p = progress(info);
+    return [
+        statusMessage(info),
+        info.state,
+        info.title,
+        details(info),
+        info.app,
+        info.appId,
+        info.artworkId,
+        p == null ? "" : Math.floor(p * width),
+        formatTime(info.position),
+    ].join("|");
+}
+
+// Drawing helpers ---------------------------------------------------------
+
+function roundedPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+}
+
+function drawCover(ctx, image, x, y, w, h, r) {
+    ctx.save();
+    roundedPath(ctx, x, y, w, h, r);
+    ctx.clip();
+    const scale = Math.max(w / image.width, h / image.height);
+    const dw = image.width * scale;
+    const dh = image.height * scale;
+    ctx.drawImage(image, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    ctx.restore();
+}
+
+/** Grey tile with the first letter, for apps without an App Store icon. */
+function drawLetterTile(ctx, x, y, size, name) {
+    ctx.fillStyle = "#3d3d3d";
+    roundedPath(ctx, x, y, size, size, size * 0.22);
+    ctx.fill();
+    ctx.fillStyle = "#e0e0e0";
+    ctx.font = `bold ${Math.round(size * 0.5)}px ${FONT}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(((name || "?").trim()[0] || "?").toUpperCase(), x + size / 2, y + size / 2 + 1);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+}
+
+function drawAppIcon(ctx, icon, x, y, size, name) {
+    if (icon) drawCover(ctx, icon, x, y, size, size, size * 0.22);
+    else drawLetterTile(ctx, x, y, size, name);
+}
+
+function fitText(ctx, text, maxWidth) {
+    if (!text) return "";
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (ctx.measureText(text.slice(0, mid) + "…").width <= maxWidth) lo = mid;
+        else hi = mid - 1;
+    }
+    return text.slice(0, lo) + "…";
+}
+
+/** Dark halo under text and bars, so they stay readable on any Stream Deck background. */
+function withShadow(ctx, draw) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,1)";
+    ctx.shadowBlur = 2;
+    draw();
+    draw(); // second pass makes the halo dense enough for light backgrounds
+    ctx.restore();
+}
+
+function drawText(ctx, text, x, y, maxWidth, font, color) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    withShadow(ctx, () => ctx.fillText(fitText(ctx, text, maxWidth), x, y));
+}
+
+function drawPauseGlyph(ctx, cx, cy, size) {
+    const w = size * 0.28;
+    const gap = size * 0.18;
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    roundedPath(ctx, cx - gap / 2 - w, cy - size / 2, w, size, 2);
+    ctx.fill();
+    roundedPath(ctx, cx + gap / 2, cy - size / 2, w, size, 2);
+    ctx.fill();
+}
+
+function drawBar(ctx, x, y, w, h, fraction) {
+    withShadow(ctx, () => {
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        roundedPath(ctx, x, y, w, h, h / 2);
+        ctx.fill();
+    });
+    ctx.fillStyle = "#ffffff";
+    roundedPath(ctx, x, y, Math.max(h, w * fraction), h, h / 2);
+    ctx.fill();
+}
+
+async function loadImages(info, base) {
+    return Promise.all([
+        info.artworkId ? loadImage(`${base}/artwork?v=${encodeURIComponent(info.artworkId)}`) : null,
+        info.appId ? loadImage(`${base}/appicon?v=${encodeURIComponent(info.appId)}`) : null,
+    ]);
+}
+
+/** Transparent canvas, so the image sits on the Stream Deck's own background like other actions. */
+function newCanvas(width, height) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return [canvas, canvas.getContext("2d")];
+}
+
+/** Clears a rounded area to transparent, e.g. a gap around a badge. */
+function cutOut(ctx, x, y, w, h, r) {
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "#000000";
+    roundedPath(ctx, x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+}
+
+// Dial strip (200 x 100) --------------------------------------------------
+
+const TITLE_X = 78;
+const TITLE_W = 200 - TITLE_X - 6;
+const TITLE_FONT = `bold 15px ${FONT}`;
+const SCROLL_HOLD_MS = 1200; // title sits still this long before scrolling
+const SCROLL_SPEED = 32; // pixels per second
+const SCROLL_GAP = 36; // space between the end of the title and its repeat
+const SCROLL_FRAME_MS = 50;
+
+/** Dial strip, with the title shifted left by titleOffset pixels (0 = static, ellipsised). */
+function drawDial(info, art, icon, titleOffset) {
+    const [canvas, ctx] = newCanvas(200, 100);
+
+    const message = statusMessage(info);
+    if (message) {
+        if (info.app) drawAppIcon(ctx, icon, 10, 26, 48, info.app);
+        const x = info.app ? 70 : 12;
+        drawText(ctx, info.app || "Apple TV", x, 45, 200 - x - 8, `bold 15px ${FONT}`, "#ffffff");
+        drawText(ctx, message, x, 65, 200 - x - 8, `13px ${FONT}`, "#9e9e9e");
+        return canvas.toDataURL("image/png");
+    }
+
+    // Artwork, or the app icon when the item has none.
+    const size = 62;
+    const ax = 6;
+    const ay = 6;
+    if (art) drawCover(ctx, art, ax, ay, size, size, 6);
+    else drawAppIcon(ctx, icon, ax, ay, size, info.app || info.title);
+
+    if (info.state !== "playing") {
+        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        roundedPath(ctx, ax, ay, size, size, 6);
+        ctx.fill();
+        drawPauseGlyph(ctx, ax + size / 2, ay + size / 2, 22);
+    }
+
+    if (art) {
+        // App badge on the artwork's corner, with a transparent gap to separate it.
+        const b = 22;
+        const bx = ax + size - b + 5;
+        const by = ay + size - b + 5;
+        cutOut(ctx, bx - 2, by - 2, b + 4, b + 4, 7);
+        drawAppIcon(ctx, icon, bx, by, b, info.app);
+    }
+
+    // Text spans the artwork's height (y 6-68): title at the top, app name at the bottom.
+    if (titleOffset > 0) {
+        // Mid-scroll: the full title and its repeat, clipped to the text column.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(TITLE_X, 0, TITLE_W + 4, 30);
+        ctx.clip();
+        ctx.font = TITLE_FONT;
+        ctx.fillStyle = "#ffffff";
+        const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP;
+        withShadow(ctx, () => {
+            ctx.fillText(info.title, TITLE_X - titleOffset, 21);
+            ctx.fillText(info.title, TITLE_X - titleOffset + repeatAt, 21);
+        });
+        ctx.restore();
+    } else {
+        drawText(ctx, info.title, TITLE_X, 21, TITLE_W, TITLE_FONT, "#ffffff");
+    }
+    const second = details(info);
+    if (second) drawText(ctx, second, TITLE_X, 42, TITLE_W, `13px ${FONT}`, "#e6e6e6");
+    drawText(ctx, info.app || "", TITLE_X, second ? 64 : 42, TITLE_W, `12px ${FONT}`, "#c8c8c8");
+
+    const p = progress(info);
+    if (p != null) {
+        drawBar(ctx, 6, 78, 188, 5, p);
+        drawText(ctx, formatTime(info.position), 6, 96, 90, `11px ${FONT}`, "#d0d0d0");
+        ctx.textAlign = "right";
+        drawText(ctx, "-" + formatTime(info.total - (info.position || 0)), 194, 96, 90, `11px ${FONT}`, "#d0d0d0");
+        ctx.textAlign = "left";
+    }
+
+    return canvas.toDataURL("image/png");
+}
+
+/** How far the title must travel to come back round to the start, or 0 if it fits. */
+function scrollDistance(title) {
+    if (!title) return 0;
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = TITLE_FONT;
+    const width = ctx.measureText(title).width;
+    return width > TITLE_W ? width + SCROLL_GAP : 0;
+}
+
+/** Timer that keeps running in the hidden plugin page (see startTicker in PluginAgent.fs). */
+function workerTicker(ms, onTick) {
+    try {
+        const src = "setInterval(function () { postMessage(0); }, " + ms + ");";
+        const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+        const worker = new Worker(url);
+        worker.onmessage = onTick;
+        return () => {
+            worker.terminate();
+            URL.revokeObjectURL(url);
+        };
+    } catch (e) {
+        const id = setInterval(onTick, ms);
+        return () => clearInterval(id);
+    }
+}
+
+// Per dial: the title last shown, and the one-off scroll if it is running.
+const lastTitles = new Map(); // context -> title
+const scrolls = new Map(); // context -> { info, base, started, distance, onFrame, stop, busy }
+
+function scrollOffset(scroll) {
+    const elapsed = Date.now() - scroll.started - SCROLL_HOLD_MS;
+    return Math.max(0, Math.min(scroll.distance, (elapsed * SCROLL_SPEED) / 1000));
+}
+
+function stopScroll(context) {
+    const scroll = scrolls.get(context);
+    if (scroll) {
+        scroll.stop();
+        scrolls.delete(context);
+    }
+}
+
+async function scrollTick(context) {
+    const scroll = scrolls.get(context);
+    if (!scroll || scroll.busy) return;
+    scroll.busy = true;
+    try {
+        const offset = scrollOffset(scroll);
+        const done = offset >= scroll.distance;
+        if (done) stopScroll(context);
+        const [art, icon] = await loadImages(scroll.info, scroll.base);
+        // Once round, the title is drawn static (ellipsised) again and stays that way.
+        scroll.onFrame(drawDial(scroll.info, art, icon, done ? 0 : offset));
+    } finally {
+        scroll.busy = false;
+    }
+}
+
+/**
+ * Dial strip for one dial. When a new title is too long to fit, it scrolls through
+ * once (frames go to onFrame), then stays static. Returns the frame for now.
+ */
+export async function renderDial(info, baseUrl, context, onFrame) {
+    const base = trimBase(baseUrl);
+    const [art, icon] = info.reachable ? await loadImages(info, base) : [null, null];
+
+    const showing = statusMessage(info) ? null : info.title;
+    if (showing !== lastTitles.get(context)) {
+        lastTitles.set(context, showing);
+        stopScroll(context);
+        const distance = scrollDistance(showing);
+        if (distance > 0 && onFrame) {
+            const scroll = { info, base, started: Date.now(), distance, onFrame, busy: false, stop: () => {} };
+            scroll.stop = workerTicker(SCROLL_FRAME_MS, () => scrollTick(context));
+            scrolls.set(context, scroll);
+        }
+    }
+
+    const scroll = scrolls.get(context);
+    if (scroll) {
+        scroll.info = info; // keep progress and play state current while scrolling
+        return drawDial(info, art, icon, scrollOffset(scroll));
+    }
+    return drawDial(info, art, icon, 0);
+}
+
+/** Stops a dial's scroll and forgets its title, e.g. when the dial disappears. */
+export function forgetDial(context) {
+    stopScroll(context);
+    lastTitles.delete(context);
+}
+
+// Key (144 x 144) ---------------------------------------------------------
+
+/** Key: full-bleed artwork, app badge, title and details over a fade, progress along the bottom. */
+export async function renderKey(info, baseUrl) {
+    const base = trimBase(baseUrl);
+    const [art, icon] = info.reachable ? await loadImages(info, base) : [null, null];
+    const [canvas, ctx] = newCanvas(144, 144);
+
+    const message = statusMessage(info);
+    if (message) {
+        drawAppIcon(ctx, icon, 44, 18, 56, info.app || "Apple TV");
+        ctx.textAlign = "center";
+        drawText(ctx, info.app || "Apple TV", 72, 100, 136, `bold 17px ${FONT}`, "#ffffff");
+        drawText(ctx, message, 72, 122, 136, `14px ${FONT}`, "#9e9e9e");
+        ctx.textAlign = "left";
+        return canvas.toDataURL("image/png");
+    }
+
+    if (art) drawCover(ctx, art, 0, 0, 144, 144, 0);
+    else drawAppIcon(ctx, icon, 32, 14, 80, info.app || info.title);
+
+    const fade = ctx.createLinearGradient(0, 64, 0, 144);
+    fade.addColorStop(0, "rgba(0,0,0,0)");
+    fade.addColorStop(1, "rgba(0,0,0,0.9)");
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 64, 144, 80);
+
+    if (art) drawAppIcon(ctx, icon, 6, 6, 28, info.app);
+    if (info.state !== "playing") drawPauseGlyph(ctx, 72, 60, 30);
+
+    drawText(ctx, info.title, 7, 114, 130, `bold 17px ${FONT}`, "#ffffff");
+    drawText(ctx, details(info), 7, 131, 130, `13px ${FONT}`, "#d0d0d0");
+
+    const p = progress(info);
+    if (p != null) {
+        ctx.fillStyle = "#3a3a3a";
+        ctx.fillRect(0, 139, 144, 5);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 139, 144 * p, 5);
+    }
+
+    return canvas.toDataURL("image/png");
+}

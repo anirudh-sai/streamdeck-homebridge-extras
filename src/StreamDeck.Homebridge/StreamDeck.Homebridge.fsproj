@@ -6,6 +6,8 @@
   <ItemGroup>
     <Compile Include="Domain.fs" />
     <Compile Include="HomebridgeClient.fs" />
+    <Compile Include="Readout.fs" />
+    <Compile Include="NowPlaying.fs" />
     <Compile Include="Pi\PiModel.fs" />
     <Compile Include="Pi\PiUpdate.fs" />
     <Compile Include="Pi\Components\AccessorySelector.fs" />
@@ -15,6 +17,9 @@
     <Compile Include="Pi\Components\ActionSwitch.fs" />
     <Compile Include="Pi\Components\ActionSet.fs" />
     <Compile Include="Pi\Components\ActionAdjust.fs" />
+    <Compile Include="Pi\Components\ActionReadout.fs" />
+    <Compile Include="Pi\Components\ActionNowPlaying.fs" />
+    <Compile Include="Pi\Components\ActionAirQuality.fs" />
     <Compile Include="Pi\PiView.fs" />
     <Compile Include="Agents\PiAgent.fs" />
     <Compile Include="Agents\PluginAgent.fs" />

@@ -15,6 +15,7 @@ type PiModel = {
     Accessories: Map<string, Client.AccessoryDetails>
     SwitchAccessories: Map<string, Client.AccessoryDetails>
     RangeAccessories: Map<string, Client.AccessoryDetails>
+    ReadoutAccessories: Map<string, Client.AccessoryDetails>
     Layout: Client.RoomLayout[]
 
     ActionType: string option
@@ -39,6 +40,8 @@ type PiMsg =
     | SelectCharacteristic of characteristicType: string option
     | ChangeTargetValue of targetValue: float option
     | ChangeSpeed of speed: int option
+    | ChangeLabel of label: string option
+    | ChangeHelperUrl of url: string option
     | EmitEvent of payload: int option
 
 let init isDevMode =
@@ -57,14 +60,10 @@ let init isDevMode =
             Accessories = Map.empty
             SwitchAccessories = Map.empty
             RangeAccessories = Map.empty
+            ReadoutAccessories = Map.empty
             Layout = [||]
             ActionType = None
-            ActionSetting = {
-                AccessoryId = None
-                CharacteristicType = None
-                TargetValue = None
-                Speed = None
-            }
+            ActionSetting = Domain.emptyActionSetting
         }
 
         state, Cmd.none

@@ -14,6 +14,19 @@ type ActionSetting = {
     CharacteristicType: string option
     TargetValue: float option
     Speed: int option
+    /// Readout only: text shown above the value. Defaults to the accessory name.
+    Label: string option
+    /// Now Playing only: base URL of the helper on the Homebridge Mac, e.g. http://mac.local:8765
+    HelperUrl: string option
+}
+
+let emptyActionSetting = {
+    AccessoryId = None
+    CharacteristicType = None
+    TargetValue = None
+    Speed = None
+    Label = None
+    HelperUrl = None
 }
 
 module ActionName =
@@ -28,6 +41,20 @@ module ActionName =
 
     [<Literal>]
     let Adjust = "com.sergeytihon.homebridge.adjust"
+
+    [<Literal>]
+    let Readout = "com.sergeytihon.homebridge.readout"
+
+    [<Literal>]
+    let NowPlaying = "com.sergeytihon.homebridge.nowplaying"
+
+    /// A Sensor Readout fixed to an air quality sensor: rating, PM2.5 and PM10 on one dial strip.
+    [<Literal>]
+    let AirQuality = "com.sergeytihon.homebridge.airquality"
+
+    /// Actions drawn by the readout code (they share its polling and rendering).
+    let isReadout(action: string) =
+        action = Readout || action = AirQuality
 
 let inline tryParse<'t>(setting: obj) : 't option =
     SimpleJson.fromObjectLiteral setting

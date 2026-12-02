@@ -59,6 +59,70 @@
         }
       ],
       "UUID": "com.sergeytihon.homebridge.adjust"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Sensor Readout",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "$A1",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Show a live sensor value: temperature, humidity, air quality, CO2, power and more.",
+      "UUID": "com.sergeytihon.homebridge.readout"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Air Quality",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "layouts/airquality.json",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Air quality rating, PM2.5 and PM10 from one sensor, together on the dial strip.",
+      "UUID": "com.sergeytihon.homebridge.airquality"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Now Playing",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/nowplaying.json",
+        "TriggerDescription": {
+          "Push": "Play / Pause",
+          "Rotate": "Volume",
+          "Touch": "Play / Pause"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Apple TV now playing: app, artwork, title and progress. Needs the Now Playing helper on the Homebridge Mac.",
+      "UUID": "com.sergeytihon.homebridge.nowplaying"
     }
   ],
   "Category": "Homebridge",

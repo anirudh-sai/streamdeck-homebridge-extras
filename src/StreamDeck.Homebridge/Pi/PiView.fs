@@ -30,6 +30,9 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                                 Html.option [ prop.value Domain.ActionName.Switch; prop.text "Switch" ]
                                 Html.option [ prop.value Domain.ActionName.Set; prop.text "Set State" ]
                                 Html.option [ prop.value Domain.ActionName.Adjust; prop.text "Adjust State" ]
+                                Html.option [ prop.value Domain.ActionName.Readout; prop.text "Sensor Readout" ]
+                                Html.option [ prop.value Domain.ActionName.NowPlaying; prop.text "Now Playing" ]
+                                Html.option [ prop.value Domain.ActionName.AirQuality; prop.text "Air Quality" ]
                             ]
                             prop.onChange(fun value ->
                                 let msg = if value = "DEFAULT" then None else Some value
@@ -39,6 +42,9 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                     | Some Domain.ActionName.Switch -> yield! PiActionSwitch.view model dispatch
                     | Some Domain.ActionName.Set -> yield! PiActionSet.view model dispatch
                     | Some Domain.ActionName.Adjust -> yield! PiActionAdjust.view model dispatch
+                    | Some Domain.ActionName.Readout -> yield! PiActionReadout.view model dispatch
+                    | Some Domain.ActionName.NowPlaying -> yield! PiActionNowPlaying.view model dispatch
+                    | Some Domain.ActionName.AirQuality -> yield! PiActionAirQuality.view model dispatch
                     | Some ty -> Html.p [ prop.text $"Unsupported action type {ty}" ]
 
                     Pi.button "Logout" (fun _ -> dispatch <| PiMsg.Logout)

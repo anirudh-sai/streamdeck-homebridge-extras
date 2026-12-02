@@ -27,6 +27,7 @@ and AccessoryServiceCharacteristic = {
     description: string
     value: obj option
     format: string
+    unit: string option
     maxValue: int option
     minValue: int option
     minStep: int option

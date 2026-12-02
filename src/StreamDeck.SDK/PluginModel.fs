@@ -234,7 +234,7 @@ let connectPlugin (args: Dto.StartArgs) (agent: MailboxProcessor<PluginEvent>) =
                     Some(PluginEvent.DialRotate(event, p))
                 | "dialUp" ->
                     let p = event.payload :?> EncoderPayload
-                    Some(PluginEvent.DialDown(event, p))
+                    Some(PluginEvent.DialUp(event, p))
                 | "didReceiveDeepLink" ->
                     let p = event.payload :?> DidReceiveDeepLinkPayload
                     Some(PluginEvent.DidReceiveDeepLink p.url)

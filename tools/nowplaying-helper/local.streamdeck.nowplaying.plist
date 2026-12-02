@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps the Now Playing helper running on the Homebridge Mac.
+  Replace YOU, the Apple TV id and the device folder, then see README.md.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.streamdeck.nowplaying</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/YOU/.homebridge/appletv-enhanced/.venv/bin/python3</string>
+        <string>/Users/YOU/nowplaying-helper/nowplaying_helper.py</string>
+        <string>--id</string>
+        <string>AA:BB:CC:DD:EE:FF</string>
+        <string>--credentials-file</string>
+        <string>/Users/YOU/.homebridge/appletv-enhanced/DEVICE_FOLDER/credentials.txt</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/tmp/nowplaying-helper.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/nowplaying-helper.log</string>
+</dict>
+</plist>

@@ -1,0 +1,30 @@
+/// Bindings to NowPlayingCanvas.js, which talks to the Now Playing helper on the
+/// Homebridge Mac and draws the dial strip and key images.
+module StreamDeck.Homebridge.NowPlaying
+
+open Fable.Core
+
+/// State from the helper. Never fails; problems come back as flags inside the object.
+[<Import("fetchNowPlaying", "./NowPlayingCanvas.js")>]
+let fetchInfo(baseUrl: string) : JS.Promise<obj> = jsNative
+
+/// Changes whenever the image for this state would change.
+[<Import("signature", "./NowPlayingCanvas.js")>]
+let signature(info: obj, width: int) : string = jsNative
+
+/// 200 x 100 PNG data URL for the Stream Deck+ dial strip. When a new title is too
+/// long to fit, it scrolls through once: those frames are passed to onFrame.
+[<Import("renderDial", "./NowPlayingCanvas.js")>]
+let renderDial(info: obj, baseUrl: string, context: string, onFrame: string -> unit) : JS.Promise<string> = jsNative
+
+/// Stops a dial's title scroll and forgets its title.
+[<Import("forgetDial", "./NowPlayingCanvas.js")>]
+let forgetDial(context: string) : unit = jsNative
+
+/// 144 x 144 PNG data URL for a key.
+[<Import("renderKey", "./NowPlayingCanvas.js")>]
+let renderKey(info: obj, baseUrl: string) : JS.Promise<string> = jsNative
+
+/// Fire-and-forget remote command: play_pause, next, previous, volume_up, volume_down.
+[<Import("sendCommand", "./NowPlayingCanvas.js")>]
+let sendCommand(baseUrl: string, name: string) : unit = jsNative

@@ -36,6 +36,9 @@ let filterRangeCharacteristics =
         else
             false)
 
+/// Anything with a current value can be shown on a readout key, writable or not.
+let filterReadableCharacteristics = filterCharacteristics hasValue
+
 let getCharacteristic characteristicType (accessory: Client.AccessoryDetails) =
     accessory.serviceCharacteristics
     |> Array.find(fun x -> x.``type`` = characteristicType)
@@ -173,6 +176,7 @@ let update (msg: PiMsg) (model: PiModel) =
                 Accessories = accessories |> toMap
                 SwitchAccessories = accessories |> Array.map filterBoolCharacteristics |> toMap
                 RangeAccessories = accessories |> Array.map filterRangeCharacteristics |> toMap
+                ReadoutAccessories = accessories |> Array.map filterReadableCharacteristics |> toMap
                 Layout = layout
                 IsLoading = Ok false
         }
@@ -202,7 +206,11 @@ let update (msg: PiMsg) (model: PiModel) =
                     |> Map.find accessoryId
                     |> getCharacteristic characteristicType
 
-                Some(ch.value.Value :?> float)
+                // Readouts can pick string-valued characteristics; only numbers are valid targets.
+                match ch.value with
+                | Some(:? float as value) -> Some value
+                | Some(:? bool as value) -> Some(if value then 1.0 else 0.0)
+                | _ -> None
             | _ -> None
 
         let model' = {
@@ -233,6 +241,28 @@ let update (msg: PiMsg) (model: PiModel) =
                 ActionSetting = {
                     model.ActionSetting with
                         Speed = speed
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.ChangeLabel label ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        Label = label
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.ChangeHelperUrl url ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        HelperUrl = url
                 }
         }
 
