@@ -508,6 +508,56 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.MoveStatusInput(inputId, delta) ->
+        // The order is stored in full, from the TV's inputs as currently arranged.
+        let tvs =
+            match model.TvStatuses with
+            | Some(Ok tvs) -> tvs
+            | _ -> [||]
+
+        match TvStatus.pick tvs model.ActionSetting.StatusTv with
+        | None -> model, Cmd.none
+        | Some tv ->
+            let order =
+                TvStatus.arranged model.ActionSetting.StatusInputOrder tv
+                |> Array.map(fun i -> i.Id)
+
+            match Array.tryFindIndex ((=) inputId) order with
+            | Some i when i + delta >= 0 && i + delta < order.Length ->
+                let moved = Array.copy order
+                moved[i] <- order[i + delta]
+                moved[i + delta] <- inputId
+
+                let model' = {
+                    model with
+                        ActionSetting = {
+                            model.ActionSetting with
+                                StatusInputOrder = Some moved
+                        }
+                }
+
+                model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+                model', Cmd.none
+            | _ -> model, Cmd.none
+    | PiMsg.ToggleStatusInput inputId ->
+        let hidden = model.ActionSetting.StatusInputsHidden |> Option.defaultValue [||]
+
+        let hidden =
+            if Array.contains inputId hidden then
+                hidden |> Array.filter((<>) inputId)
+            else
+                Array.append hidden [| inputId |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        StatusInputsHidden = if hidden.Length = 0 then None else Some hidden
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.SetPowerDevices result ->
         {
             model with

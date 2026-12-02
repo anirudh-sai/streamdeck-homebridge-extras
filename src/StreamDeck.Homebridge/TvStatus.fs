@@ -174,10 +174,27 @@ let pictureModeName(mode: string) =
         else
             string(System.Char.ToUpper spaced.[0]) + spaced.Substring 1
 
-/// The inputs the Inputs pane steps through: the connected ones (all of them if none is).
-let switchable(tv: Tv) =
-    let connected = tv.Inputs |> Array.filter(fun i -> i.Connected)
-    if connected.Length > 0 then connected else tv.Inputs
+/// All the TV's inputs in the user's order: the ordered ones first, then the rest in the TV's order.
+let arranged (order: string[] option) (tv: Tv) =
+    let order = order |> Option.defaultValue [||]
+
+    let ordered =
+        order
+        |> Array.choose(fun id -> tv.Inputs |> Array.tryFind(fun i -> i.Id = id))
+
+    Array.append ordered (tv.Inputs |> Array.filter(fun i -> not(Array.contains i.Id order)))
+
+/// The inputs the Inputs pane steps through, in the user's order without the hidden ones:
+/// the connected ones (all of them if none is).
+let switchable (order: string[] option) (hidden: string[] option) (tv: Tv) =
+    let hidden = hidden |> Option.defaultValue [||]
+
+    let shown =
+        arranged order tv
+        |> Array.filter(fun i -> not(Array.contains i.Id hidden))
+
+    let connected = shown |> Array.filter(fun i -> i.Connected)
+    if connected.Length > 0 then connected else shown
 
 /// The user's name for an input, else the TV's.
 let nameOf (names: Domain.PlugRef[] option) (input: TvInput) =
@@ -218,6 +235,8 @@ let private soundOutputName(output: string) =
 let model
     (title: string)
     (names: Domain.PlugRef[] option)
+    (order: string[] option)
+    (hidden: string[] option)
     (fetched: Result<Tv[], string> option)
     (tvId: string option)
     (page: string)
@@ -325,7 +344,7 @@ let model
                     sound = tv.SoundOutput |> Option.map soundOutputName |> Option.defaultValue ""
                 |}
             elif page = "inputs" || cursor.IsSome then
-                let inputs = switchable tv
+                let inputs = switchable order hidden tv
 
                 let items =
                     inputs

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.19.4.0] - 2026-12-03
+
+- TV Status: reorder, rename and hide inputs. The settings list the TV's inputs with a checkbox (on the Inputs page or not), a name box and up / down buttons; the Inputs page follows that order
+- TV Status Input page: the badge reads eARC: ON or eARC: OFF
+
 ## [1.19.3.0] - 2026-12-03
 
 - TV Status Input page: the eARC badge shows whether the sound goes out over eARC now (eARC, ARC, or NO eARC), from the sound output. It showed the TV's eARC Support setting, which stays on with nothing connected

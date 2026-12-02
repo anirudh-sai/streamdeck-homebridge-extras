@@ -50,27 +50,75 @@ let private tvPicker (model: PiModel) (dispatch: PiMsg -> unit) =
     else
         Html.none
 
-/// One name box per input of the TV (placeholder: the TV's own name for it).
+/// One row per input of the TV, in the action's order: a checkbox (on the Inputs page or not),
+/// its name (placeholder: the TV's own name) and buttons to move it up or down.
 let private inputNames (model: PiModel) (dispatch: PiMsg -> unit) =
     match TvStatus.pick (tvs model) model.ActionSetting.StatusTv with
     | Some tv when tv.Inputs.Length > 0 ->
-        let names = model.ActionSetting.StatusInputNames |> Option.defaultValue [||]
+        let setting = model.ActionSetting
+        let names = setting.StatusInputNames |> Option.defaultValue [||]
+        let hidden = setting.StatusInputsHidden |> Option.defaultValue [||]
+        let inputs = TvStatus.arranged setting.StatusInputOrder tv
+        let last = inputs.Length - 1
+
+        let arrow (text: string) (enabled: bool) (onClick: unit -> unit) =
+            Html.button [
+                prop.text text
+                prop.disabled(not enabled)
+                prop.style [ style.width 22; style.padding 0; style.marginLeft 2 ]
+                prop.onClick(fun _ -> onClick())
+            ]
 
         [
-            for input in tv.Inputs do
-                Pi.input (input.Id.Replace("_", " ")) [
-                    prop.placeholder input.Label
-                    prop.value(
-                        names
-                        |> Array.tryFind(fun n -> n.Id = input.Id)
-                        |> Option.map(fun n -> n.Name)
-                        |> Option.defaultValue ""
-                    )
-                    prop.onChange(fun (value: string) -> dispatch <| PiMsg.RenameStatusInput(input.Id, value))
+            Html.div [
+                prop.className SdPi.Item
+                prop.type' "checkbox"
+                prop.children [
+                    Html.div [ prop.className SdPi.ItemLabel; prop.text "Inputs" ]
+                    Html.div [
+                        prop.className SdPi.ItemValue
+                        prop.children [
+                            for index, input in Array.indexed inputs do
+                                let id = $"tvsinput-{input.Id}"
+
+                                Html.span [
+                                    prop.className "sdpi-item-child"
+                                    prop.style [ style.display.flex; style.alignItems.center ]
+                                    prop.children [
+                                        Html.input [
+                                            prop.id id
+                                            prop.type' "checkbox"
+                                            prop.isChecked(not(Array.contains input.Id hidden))
+                                            prop.onChange(fun (_: bool) -> dispatch <| PiMsg.ToggleStatusInput input.Id)
+                                        ]
+                                        Html.label [ prop.htmlFor id; prop.children [ Html.span [] ] ]
+                                        Html.input [
+                                            prop.type' "text"
+                                            prop.style [ style.flexGrow 1; style.minWidth 0 ]
+                                            prop.placeholder $"{input.Label} ({TvStatus.portName input.Id})"
+                                            prop.value(
+                                                names
+                                                |> Array.tryFind(fun n -> n.Id = input.Id)
+                                                |> Option.map(fun n -> n.Name)
+                                                |> Option.defaultValue ""
+                                            )
+                                            prop.onChange(fun (value: string) ->
+                                                dispatch <| PiMsg.RenameStatusInput(input.Id, value))
+                                        ]
+                                        arrow "↑" (index > 0) (fun () ->
+                                            dispatch <| PiMsg.MoveStatusInput(input.Id, -1))
+                                        arrow "↓" (index < last) (fun () ->
+                                            dispatch <| PiMsg.MoveStatusInput(input.Id, 1))
+                                    ]
+                                ]
+                        ]
+                    ]
                 ]
+            ]
+            hint "Ticked inputs are on the Inputs page, in this order. A name replaces the TV's; blank keeps it."
         ]
     | Some _ -> [
-        hint "The TV's input names appear here once the helper is connected to it (the TV must be on)."
+        hint "The TV's inputs appear here once the helper is connected to it (the TV must be on)."
       ]
     | None -> []
 

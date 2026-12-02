@@ -63,6 +63,10 @@ type ActionSetting = {
     StatusTv: string option
     /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
     StatusInputNames: PlugRef[] option
+    /// TV Status only: the TV's inputs in the order to show them (by input id). None: the TV's order.
+    StatusInputOrder: string[] option
+    /// TV Status only: inputs left out of the Inputs page (by input id).
+    StatusInputsHidden: string[] option
     /// Now Playing dial only: volume presses per dial detent (1-5). None: 1.
     VolumeStep: int option
     /// Now Playing dial only: press and turn skips to the next / previous track.
@@ -99,6 +103,8 @@ let emptyActionSetting = {
     PowerDeviceList = None
     StatusTv = None
     StatusInputNames = None
+    StatusInputOrder = None
+    StatusInputsHidden = None
     VolumeStep = None
     PressTurnSkip = None
 }

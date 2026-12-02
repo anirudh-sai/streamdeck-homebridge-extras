@@ -2388,7 +2388,17 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             |> Option.bind(fun id -> Climate.number state.characteristics id "Brightness")
 
         let model =
-            TvStatus.model title setting.StatusInputNames fetched setting.StatusTv page cursor pending brightness
+            TvStatus.model
+                title
+                setting.StatusInputNames
+                setting.StatusInputOrder
+                setting.StatusInputsHidden
+                fetched
+                setting.StatusTv
+                page
+                cursor
+                pending
+                brightness
 
         let signature = TvStatus.signature model
 
@@ -2492,8 +2502,9 @@ let private tvStatusTv (state: PluginInnerState) (context: string) =
 /// TV Status press-and-turn: moves the pick through the inputs, starting at the current one.
 let private moveTvsCursor (state: PluginInnerState) (context: string) (ticks: int) =
     match tvStatusTv state context with
-    | Some(_, _, tv) when tv.On ->
-        let inputs = TvStatus.switchable tv
+    | Some(action, _, tv) when tv.On ->
+        let inputs =
+            TvStatus.switchable action.Setting.StatusInputOrder action.Setting.StatusInputsHidden tv
 
         if inputs.Length > 0 then
             let from =
@@ -2517,8 +2528,9 @@ let private switchTvsInput (state: PluginInnerState) (context: string) =
         tvsCursors.Remove context |> ignore
 
         match tvStatusTv state context with
-        | Some(_, url, tv) ->
-            let inputs = TvStatus.switchable tv
+        | Some(action, url, tv) ->
+            let inputs =
+                TvStatus.switchable action.Setting.StatusInputOrder action.Setting.StatusInputsHidden tv
 
             if index < inputs.Length then
                 let input = inputs[index]

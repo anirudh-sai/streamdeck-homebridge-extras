@@ -277,9 +277,8 @@ function infoDial(canvas, ctx, model) {
     }
     const chips = [];
     // eARC / ARC: the sound goes out to a receiver or soundbar now. NO eARC: it does not.
-    if (model.earc === "earc") chips.push({ text: "eARC", kind: "game" });
-    else if (model.earc === "arc") chips.push({ text: "ARC", kind: "game" });
-    else if (model.earc === "none") chips.push({ text: "NO eARC", kind: "sdr" });
+    if (model.earc === "earc" || model.earc === "arc") chips.push({ text: "eARC: ON", kind: "game" });
+    else if (model.earc === "none") chips.push({ text: "eARC: OFF", kind: "sdr" });
     drawChips(ctx, chips, 8, 58, 186, 11, 3);
     if (model.sound) legibleText(ctx, `🔊 ${model.sound}`, 8, 94, `500 11px ${FONT}`, "#d0d0d0");
     return canvas.toDataURL("image/png");

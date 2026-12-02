@@ -35,12 +35,12 @@ Added in this fork:
   - A switched-off plug shows OFF with its values greyed out. Watts or amps above zero while off are shown in red.
   - Press or tap to read it again at once.
 - **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
-- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and badges for SCREEN OFF, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper. The badges stay on one row and shrink to fit.
+- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed, reordered and hidden), picture mode, brightness, and badges for SCREEN OFF, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper. The badges stay on one row and shrink to fit.
   - Dial: tap to step through the pages:
     - **Status**: as above.
     - **Inputs**: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops).
     - **Brightness**: with **Brightness from** set to the TV's backlight bulb in Homebridge (e.g. homebridge-webos-tv's). Turn to adjust; it is set directly, like the Adjust dial, and Adjust dials on the same bulb follow at once. The Status page shows this brightness too.
-    - **Input**: the HDMI port (HDMI 1), the input's name, whether the sound goes out over eARC (eARC, ARC or NO eARC) and where it goes (eARC device, TV speakers, optical, ...).
+    - **Input**: the HDMI port (HDMI 1), the input's name, eARC: ON / OFF (whether the sound goes out over eARC now) and where the sound goes (eARC device, TV speakers, optical, ...).
   - Key: the Status page.
   - Frame rate, QMS, VRR, ALLM and the signal format are not shown: the TV's network API does not give them.
 
