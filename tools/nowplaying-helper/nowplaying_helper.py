@@ -7,7 +7,8 @@ playing over HTTP, for the plugin's Now Playing action:
   GET  /nowplaying          JSON: app, title, artist, series, position, ...
   GET  /artwork?v=<id>      current artwork, 404 if none
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
-  POST /command/<name>      play_pause | next | previous | volume_up | volume_down
+  POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
+                            skip_forward | skip_backward (?seconds=N, default 10)
 
 Homebridge's API drops the custom title/artist characteristics that Apple TV
 Enhanced publishes, which is why this runs beside Homebridge instead of
@@ -315,10 +316,19 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         if state.atv is None:
             return web.Response(status=503, text="Apple TV not connected")
 
+        # Skips take ?seconds=N (default 10, kept between 1 and 600).
+        try:
+            seconds = float(request.query.get("seconds", "10"))
+        except ValueError:
+            seconds = 10.0
+        seconds = max(1.0, min(600.0, seconds))
+
         actions = {
             "play_pause": lambda: state.atv.remote_control.play_pause(),
             "next": lambda: state.atv.remote_control.next(),
             "previous": lambda: state.atv.remote_control.previous(),
+            "skip_forward": lambda: state.atv.remote_control.skip_forward(seconds),
+            "skip_backward": lambda: state.atv.remote_control.skip_backward(seconds),
             "volume_up": lambda: state.atv.audio.volume_up(),
             "volume_down": lambda: state.atv.audio.volume_down(),
         }

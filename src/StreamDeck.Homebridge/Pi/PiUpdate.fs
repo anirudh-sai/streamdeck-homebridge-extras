@@ -55,6 +55,9 @@ let update (msg: PiMsg) (model: PiModel) =
             model with
                 ReplyAgent = Some replyAgent
                 ActionType = startArgs.ActionInfo |> Option.map(fun x -> x.action)
+                IsEncoder =
+                    startArgs.ActionInfo
+                    |> Option.exists(fun x -> x.payload.controller = "Encoder")
         }
 
         let model' =
@@ -192,6 +195,8 @@ let update (msg: PiMsg) (model: PiModel) =
                         AccessoryId = uniqueId
                         CharacteristicType = None
                         TargetValue = None
+                        InputIds = None
+                        InputId = None
                 }
         }
 
@@ -257,12 +262,72 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ToggleTvInput identifier ->
+        // Ticking every input again stores None, so inputs added to the TV later appear too.
+        let all =
+            match
+                model.ActionSetting.AccessoryId
+                |> Option.bind(fun id -> Map.tryFind id model.Accessories)
+            with
+            | Some tv ->
+                TvInputs.inputsOf tv (model.Accessories |> Map.toSeq |> Seq.map snd)
+                |> List.map(fun input -> input.Identifier)
+            | None -> []
+
+        let current = model.ActionSetting.InputIds |> Option.defaultValue(Array.ofList all)
+
+        let toggled =
+            if Array.contains identifier current then
+                current |> Array.filter((<>) identifier)
+            else
+                Array.append current [| identifier |]
+
+        let inputIds =
+            if all |> List.forall(fun id -> Array.contains id toggled) then
+                None
+            else
+                Some toggled
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        InputIds = inputIds
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.SelectKeyInput inputId ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        InputId = inputId
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeHelperUrl url ->
         let model' = {
             model with
                 ActionSetting = {
                     model.ActionSetting with
                         HelperUrl = url
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.ChangeNowPlayingKey(command, display, skipSeconds) ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        KeyCommand = command
+                        KeyDisplay = display
+                        SkipSeconds = skipSeconds
                 }
         }
 

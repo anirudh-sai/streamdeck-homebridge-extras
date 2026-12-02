@@ -18,6 +18,81 @@ let private hint(text: string) =
         ]
     ]
 
+let private commands = [
+    "play_pause", "Play / Pause"
+    "skip_backward", "Skip back"
+    "skip_forward", "Skip forward"
+    "previous", "Previous track"
+    "next", "Next track"
+    "none", "Nothing"
+]
+
+let private displays = [
+    "artwork", "Artwork"
+    "tl", "Artwork, top-left of 2×2"
+    "tr", "Artwork, top-right of 2×2"
+    "bl", "Artwork, bottom-left of 2×2"
+    "br", "Artwork, bottom-right of 2×2"
+    "button", "Button icon"
+]
+
+let private optionsOf(items: (string * string) list) = [
+    for value, text in items do
+        Html.option [ prop.value value; prop.text text ]
+]
+
+let private keySettings (model: PiModel) (dispatch: PiMsg -> unit) = [
+    let setting = model.ActionSetting
+    let command = setting.KeyCommand |> Option.defaultValue "play_pause"
+    let display = setting.KeyDisplay |> Option.defaultValue "artwork"
+
+    let change command display seconds =
+        let orNone fallback value =
+            if value = fallback then None else Some value
+
+        dispatch
+        <| PiMsg.ChangeNowPlayingKey(orNone "play_pause" command, orNone "artwork" display, seconds)
+
+    Pi.select "Key press" [
+        prop.value command
+        prop.children(optionsOf commands)
+        prop.onChange(fun (value: string) ->
+            // A new press also picks its matching look: a skip key shows its button.
+            let display' =
+                if value <> "play_pause" && value <> "none" && display = "artwork" then
+                    "button"
+                else
+                    display
+
+            change value display' setting.SkipSeconds)
+    ]
+
+    Pi.select "Key shows" [
+        prop.value display
+        prop.children(optionsOf displays)
+        prop.onChange(fun (value: string) -> change command value setting.SkipSeconds)
+    ]
+
+    if command = "skip_forward" || command = "skip_backward" then
+        Pi.input "Seconds" [
+            prop.type' "number"
+            prop.min 1
+            prop.max 600
+            prop.placeholder "10"
+            prop.value(setting.SkipSeconds |> Option.map string |> Option.defaultValue "")
+            prop.onChange(fun (value: string) ->
+                let seconds =
+                    match System.Int32.TryParse value with
+                    | true, n when n >= 1 && n <= 600 && n <> 10 -> Some n
+                    | _ -> None
+
+                change command display seconds)
+        ]
+
+    hint
+        "For a cover across four keys, add four Now Playing keys in a square and set them to top-left, top-right, bottom-left and bottom-right. Each key can do any press."
+]
+
 let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     Pi.input "Helper URL" [
         prop.placeholder "http://homebridge-mac.local:8765"
@@ -27,6 +102,9 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
             dispatch <| PiMsg.ChangeHelperUrl url)
     ]
 
-    hint
-        "The Now Playing helper on the Homebridge Mac (tools/nowplaying-helper). Dial: press for play/pause, turn for volume. Key: press for play/pause."
+    if model.IsEncoder then
+        hint
+            "The Now Playing helper on the Homebridge Mac (tools/nowplaying-helper). Dial: press for play/pause, turn for volume."
+    else
+        yield! keySettings model dispatch
 ]

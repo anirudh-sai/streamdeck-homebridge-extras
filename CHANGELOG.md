@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.9.2.0] - 2026-12-02
+
+- Air Quality strip shows the sensor's own rating (e.g. Excellent) again. It switches to the PM2.5 / PM10 level, on Dyson's scale, only when that is worse than the sensor's rating. Before, any sensor with PM readings showed Dyson's best level, Good, instead of Excellent
+
+## [1.9.1.0] - 2026-12-02
+
+- Fixed the 1.9.0.0 package, which was missing the plugin code (no action worked). Same features as 1.9.0.0
+
+## [1.9.0.0] - 2026-12-02
+
+- New TV Input action. It switches a TV between its inputs (HDMI ports, apps). On a dial, turn to pick an input, then press, or tap an input on the strip. On a key, it switches to one chosen input (the key lights up while that input is on screen) or to the next input. A TV that is off is turned on first and then switched. Works with Television accessories such as homebridge-webos-tv. Only inputs shown in the Home app are listed
+- Now Playing keys have a press setting: play/pause, skip back, skip forward (seconds configurable, default 10), previous, next, or nothing
+- Now Playing keys have a display setting: the whole cover, one quarter of a cover spread over a 2 × 2 block of keys (app badge top-left, pause sign top-right, title and progress across the bottom pair), or a button icon
+- Now Playing helper: new skip_forward and skip_backward commands (restart the helper after updating)
+
 ## [1.8.8.0] - 2026-12-02
 
 - Air Quality strip: lighter text outline and shadow

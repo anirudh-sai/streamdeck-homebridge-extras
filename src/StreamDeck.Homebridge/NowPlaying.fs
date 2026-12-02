@@ -25,6 +25,15 @@ let forgetDial(context: string) : unit = jsNative
 [<Import("renderKey", "./NowPlayingCanvas.js")>]
 let renderKey(info: obj, baseUrl: string) : JS.Promise<string> = jsNative
 
+/// Signature for a key, taking its display setting into account.
+[<Import("keySignature", "./NowPlayingCanvas.js")>]
+let keySignature(info: obj, display: string, command: string, seconds: int) : string = jsNative
+
+/// 144 x 144 PNG data URL for a key: whole cover, a quarter of a 2 x 2 cover, or a button.
+[<Import("renderKeyFor", "./NowPlayingCanvas.js")>]
+let renderKeyFor(info: obj, baseUrl: string, display: string, command: string, seconds: int) : JS.Promise<string> =
+    jsNative
+
 /// Fire-and-forget remote command: play_pause, next, previous, volume_up, volume_down.
 [<Import("sendCommand", "./NowPlayingCanvas.js")>]
 let sendCommand(baseUrl: string, name: string) : unit = jsNative

@@ -69,6 +69,8 @@ type ActionInfo = {
 }
 
 and ActionInfoPayload = {
+    /// "Keypad" for a key, "Encoder" for a Stream Deck+ dial.
+    controller: string
     /// This json object contains data that you can set and are stored persistently.
     settings: obj
     /// The coordinates of the action triggered.

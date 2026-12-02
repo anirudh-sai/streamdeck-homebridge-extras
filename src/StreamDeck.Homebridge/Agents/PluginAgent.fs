@@ -15,6 +15,15 @@ type TrackedAction = {
     LastRendered: string
 }
 
+/// An input switch the plugin asked for. Shown as current until Homebridge reports it
+/// (webOS takes a moment), or, when the TV was off, sent once the TV has turned on.
+type PendingInput = {
+    Target: int
+    Until: DateTime
+    /// False while waiting for the TV to turn on.
+    Sent: bool
+}
+
 type PluginInnerState = {
     replyAgent: MailboxProcessor<PluginCommand>
     client: Client.HomebridgeClient option
@@ -26,6 +35,13 @@ type PluginInnerState = {
     readouts: Map<string, TrackedAction>
     dials: Map<string, TrackedAction>
     nowPlaying: Map<string, TrackedAction>
+    tvActions: Map<string, TrackedAction>
+    /// Every TV in the last successful poll, by Television service uniqueId.
+    tvs: Map<string, TvInputs.Tv>
+    /// TV Input dials being turned: index into the dial's input list, and when the highlight lapses.
+    tvCursors: Map<string, int * DateTime>
+    /// Input switches in flight, by TV uniqueId.
+    tvPending: Map<string, PendingInput>
     /// Values just set by a dial. The poll keeps these until Homebridge has caught up,
     /// so the display does not jump back to the old value mid-turn.
     optimisticUntil: Map<string * string, DateTime>
@@ -146,7 +162,18 @@ let processKeyUp (state: PluginInnerState) (event: Dto.Event) (payload: Dto.Acti
             | _ -> onError "Action is not properly configured"
         | Domain.ActionName.Readout
         | Domain.ActionName.AirQuality -> () // Display only; the key press just forces a refresh.
-        | Domain.ActionName.NowPlaying -> NowPlaying.sendCommand(helperUrl payload.settings, "play_pause")
+        | Domain.ActionName.NowPlaying ->
+            let setting =
+                Domain.tryParse<Domain.ActionSetting> payload.settings
+                |> Option.defaultValue Domain.emptyActionSetting
+
+            match setting.KeyCommand |> Option.defaultValue "play_pause" with
+            | "none" -> ()
+            | "skip_forward"
+            | "skip_backward" as command ->
+                let seconds = setting.SkipSeconds |> Option.defaultValue 10
+                NowPlaying.sendCommand(helperUrl payload.settings, $"{command}?seconds={seconds}")
+            | command -> NowPlaying.sendCommand(helperUrl payload.settings, command)
         | _ -> onError $"Action {event.action} is not yet supported"
     }
 
@@ -275,6 +302,7 @@ let updateAccessories(state: PluginInnerState) =
                     state with
                         characteristics = characteristics
                         serviceNames = serviceNames
+                        tvs = TvInputs.ofAccessories accessories
                         optimisticUntil = optimisticUntil
                         lastCharacteristicUpdate = now
                         lastSuccessfulUpdate = now
@@ -431,8 +459,15 @@ let renderNowPlaying(state: PluginInnerState) =
                         return info
                     }
 
-            let width = if action.IsEncoder then 200 else 144
-            let signature = NowPlaying.signature(info, width)
+            let display = action.Setting.KeyDisplay |> Option.defaultValue "artwork"
+            let command = action.Setting.KeyCommand |> Option.defaultValue "play_pause"
+            let seconds = action.Setting.SkipSeconds |> Option.defaultValue 10
+
+            let signature =
+                if action.IsEncoder then
+                    NowPlaying.signature(info, 200)
+                else
+                    NowPlaying.keySignature(info, display, command, seconds)
 
             if signature <> action.LastRendered then
                 if action.IsEncoder then
@@ -448,7 +483,9 @@ let renderNowPlaying(state: PluginInnerState) =
 
                     showFrame image
                 else
-                    let! image = NowPlaying.renderKey(info, url) |> Async.AwaitPromise
+                    let! image =
+                        NowPlaying.renderKeyFor(info, url, display, command, seconds)
+                        |> Async.AwaitPromise
 
                     let payload: Dto.SetImagePayload = {
                         image = image
@@ -467,6 +504,391 @@ let renderNowPlaying(state: PluginInnerState) =
                 nowPlaying = actions.Value
         }
     }
+
+// TV Input ------------------------------------------------------------------
+
+/// How long a dial's highlighted input stays up without a press.
+let private cursorTimeout = TimeSpan.FromSeconds 6.0
+/// How long a switched input is shown as current while webOS catches up.
+let private switchSettle = TimeSpan.FromSeconds 8.0
+/// How long to wait for a TV that was off to come on before giving up on the switch.
+let private wakeTimeout = TimeSpan.FromSeconds 60.0
+/// Chips that fit on the dial strip; longer lists scroll with the highlight.
+let private maxChips = 5
+
+let private tvFor (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    setting.AccessoryId |> Option.bind(fun id -> Map.tryFind id state.tvs)
+
+let private tvTitle (setting: Domain.ActionSetting) (tv: TvInputs.Tv) =
+    match setting.Label with
+    | Some label when label.Trim() <> "" -> label
+    | _ -> tv.Name
+
+/// The input to show as current: a switch just sent wins until Homebridge reports it.
+let private shownInput (state: PluginInnerState) (tv: TvInputs.Tv) =
+    match state.tvPending |> Map.tryFind tv.UniqueId with
+    | Some pending when pending.Sent && pending.Until > DateTime.Now -> Some pending.Target
+    | _ -> tv.ActiveIdentifier
+
+let private isWaking (state: PluginInnerState) (tv: TvInputs.Tv) =
+    match state.tvPending |> Map.tryFind tv.UniqueId with
+    | Some pending -> not pending.Sent && pending.Until > DateTime.Now
+    | None -> false
+
+let private validCursor (state: PluginInnerState) (context: string) (count: int) =
+    match state.tvCursors |> Map.tryFind context with
+    | Some(index, until) when until > DateTime.Now && index < count -> Some index
+    | _ -> None
+
+/// First chip shown on the strip, keeping the focused input in view.
+let private chipWindowStart (count: int) (focus: int) =
+    if count <= maxChips then
+        0
+    else
+        focus - maxChips / 2 |> min(count - maxChips) |> max 0
+
+let private dialFocus (state: PluginInnerState) (context: string) (tv: TvInputs.Tv) (inputs: TvInputs.TvInput[]) =
+    let current = shownInput state tv
+
+    validCursor state context inputs.Length
+    |> Option.orElse(
+        inputs
+        |> Array.tryFindIndex(fun input -> Some input.Identifier = current)
+    )
+    |> Option.defaultValue 0
+
+let private dialModel (state: PluginInnerState) (context: string) (setting: Domain.ActionSetting) : obj =
+    match tvFor state setting with
+    | None ->
+        box {|
+            title = "TV Input"
+            on = false
+            headline = ""
+            browsing = false
+            message =
+                if setting.AccessoryId.IsSome then
+                    "TV not found"
+                else
+                    "Pick a TV"
+            chips = [||]
+        |}
+    | Some tv ->
+        let inputs = TvInputs.selected setting.InputIds tv |> Array.ofList
+        let current = shownInput state tv
+        let cursor = validCursor state context inputs.Length
+
+        let activeIndex =
+            inputs
+            |> Array.tryFindIndex(fun input -> Some input.Identifier = current)
+
+        let start = chipWindowStart inputs.Length (dialFocus state context tv inputs)
+
+        let chips =
+            inputs
+            |> Array.skip start
+            |> Array.truncate maxChips
+            |> Array.mapi(fun i input -> {|
+                name = input.Name
+                active = tv.IsOn && Some input.Identifier = current
+                cursor = cursor = Some(start + i)
+            |})
+
+        let headline =
+            match cursor |> Option.orElse activeIndex with
+            | Some index -> inputs[index].Name
+            | None -> ""
+
+        let message =
+            if inputs.Length = 0 then "No inputs"
+            elif cursor.IsSome then ""
+            elif isWaking state tv then "Turning on…"
+            elif not tv.IsOn then "TV off"
+            elif activeIndex.IsNone then "Other source" // an app that is not one of the inputs
+            else ""
+
+        box {|
+            title = tvTitle setting tv
+            on = tv.IsOn
+            headline = headline
+            browsing = cursor.IsSome
+            message = message
+            chips = chips
+        |}
+
+let private keyModel (state: PluginInnerState) (setting: Domain.ActionSetting) : obj =
+    let model title on name active message dots =
+        box {|
+            title = title
+            on = on
+            name = name
+            active = active
+            message = message
+            dots = dots
+        |}
+
+    match tvFor state setting with
+    | None ->
+        let message =
+            if setting.AccessoryId.IsSome then
+                "TV not found"
+            else
+                "Pick a TV"
+
+        model "TV Input" false "" false message [||]
+    | Some tv ->
+        let title = tvTitle setting tv
+        let current = shownInput state tv
+
+        match setting.InputId with
+        | Some id ->
+            // A key for one input: lit while that input is on screen.
+            match tv.Inputs |> List.tryFind(fun input -> input.Identifier = id) with
+            | Some input -> model title tv.IsOn input.Name (tv.IsOn && current = Some id) "" [||]
+            | None -> model title tv.IsOn "" false "Input not found" [||]
+        | None ->
+            // A "next input" key: the current input and a dot per input.
+            let inputs = TvInputs.selected setting.InputIds tv
+
+            let currentInput =
+                inputs |> List.tryFind(fun input -> Some input.Identifier = current)
+
+            let message =
+                if inputs.IsEmpty then "No inputs"
+                elif isWaking state tv then "Turning on…"
+                elif not tv.IsOn then "TV off"
+                elif currentInput.IsNone then "Other source"
+                else ""
+
+            let dots =
+                inputs
+                |> List.map(fun input -> tv.IsOn && Some input.Identifier = current)
+                |> Array.ofList
+
+            let name =
+                currentInput
+                |> Option.map(fun input -> input.Name)
+                |> Option.defaultValue ""
+
+            model title tv.IsOn name false message dots
+
+/// Redraws each TV Input dial and key whose image would change.
+let renderTvActions(state: PluginInnerState) =
+    let actions =
+        state.tvActions
+        |> Map.map(fun context action ->
+            let model =
+                if action.IsEncoder then
+                    dialModel state context action.Setting
+                else
+                    keyModel state action.Setting
+
+            let signature = TvInputCanvas.signature model
+
+            if signature = action.LastRendered then
+                action
+            else
+                if action.IsEncoder then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(
+                        context,
+                        box {|
+                            canvas = TvInputCanvas.renderDial model
+                        |}
+                    )
+                else
+                    let image: Dto.SetImagePayload = {
+                        image = TvInputCanvas.renderKey model
+                        target = None
+                        state = None
+                    }
+
+                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                { action with LastRendered = signature })
+
+    { state with tvActions = actions }
+
+/// Sends one characteristic write; a failure shows the alert triangle on the action and is logged.
+let private sendTv (state: PluginInnerState) (context: string) (tv: TvInputs.Tv) (characteristic: string) (value: int) =
+    match state.client with
+    | Some client ->
+        async {
+            match! client.SetAccessoryCharacteristic tv.UniqueId characteristic value with
+            | Ok _ -> ()
+            | Error e ->
+                console.error e
+
+                state.replyAgent.Post
+                <| PluginCommand.LogMessage $"TV Input: {characteristic} failed: {e}"
+
+                state.replyAgent.Post <| PluginCommand.ShowAlert context
+        }
+        |> Async.StartImmediate
+    | None -> state.replyAgent.Post <| PluginCommand.ShowAlert context
+
+/// Switches the TV to an input. A TV that is off is turned on first; the switch follows
+/// once a poll sees it on (see applyPendingInputs).
+let private switchTo (state: PluginInnerState) (context: string) (tv: TvInputs.Tv) (identifier: int) =
+    let now = DateTime.Now
+
+    let pending =
+        if tv.IsOn then
+            sendTv state context tv "ActiveIdentifier" identifier
+
+            {
+                Target = identifier
+                Until = now + switchSettle
+                Sent = true
+            }
+        else
+            sendTv state context tv "Active" 1
+
+            {
+                Target = identifier
+                Until = now + wakeTimeout
+                Sent = false
+            }
+
+    {
+        state with
+            tvPending = state.tvPending |> Map.add tv.UniqueId pending
+            tvCursors = state.tvCursors |> Map.remove context
+    }
+
+/// After each poll: sends switches that were waiting for the TV to turn on, and drops
+/// switches Homebridge has caught up with or that timed out.
+let private applyPendingInputs(state: PluginInnerState) =
+    let now = DateTime.Now
+
+    let pending =
+        state.tvPending
+        |> Map.toList
+        |> List.choose(fun (tvId, pending) ->
+            match state.tvs |> Map.tryFind tvId with
+            | _ when pending.Until <= now -> None
+            | Some tv when pending.Sent && tv.ActiveIdentifier = Some pending.Target -> None
+            | Some tv when not pending.Sent && tv.IsOn ->
+                sendTv state "" tv "ActiveIdentifier" pending.Target
+
+                Some(
+                    tvId,
+                    {
+                        pending with
+                            Sent = true
+                            Until = now + switchSettle
+                    }
+                )
+            | _ -> Some(tvId, pending))
+        |> Map.ofList
+
+    { state with tvPending = pending }
+
+let private tvActionFor (state: PluginInnerState) (context: string) =
+    state.tvActions
+    |> Map.tryFind context
+    |> Option.bind(fun action -> tvFor state action.Setting |> Option.map(fun tv -> action, tv))
+
+/// Dial turn: moves the highlight through the inputs, wrapping around.
+let private moveTvCursor (state: PluginInnerState) (context: string) (ticks: int) =
+    match tvActionFor state context with
+    | Some(action, tv) ->
+        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+        let count = inputs.Length
+
+        if count = 0 then
+            state
+        else
+            let current = shownInput state tv
+
+            let from =
+                match validCursor state context count with
+                | Some index -> index
+                | None ->
+                    match
+                        inputs
+                        |> Array.tryFindIndex(fun input -> Some input.Identifier = current)
+                    with
+                    | Some index -> index
+                    | None -> if ticks > 0 then -1 else count // first turn lands on the first or last input
+
+            let index = ((from + ticks) % count + count) % count
+
+            {
+                state with
+                    tvCursors =
+                        state.tvCursors
+                        |> Map.add context (index, DateTime.Now + cursorTimeout)
+            }
+    | None -> state
+
+/// Dial press: switches to the highlighted input. With nothing highlighted, turns a TV that is off on.
+let private pressTvDial (state: PluginInnerState) (context: string) =
+    match tvActionFor state context with
+    | Some(action, tv) ->
+        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+
+        match validCursor state context inputs.Length with
+        | Some index -> switchTo state context tv inputs[index].Identifier
+        | None ->
+            if not tv.IsOn then
+                sendTv state context tv "Active" 1
+
+            state
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+/// Strip tap: switches to the tapped input. A tap above the chip row acts like a press.
+let private tapTvDial (state: PluginInnerState) (context: string) (tapPos: int[]) =
+    match tvActionFor state context with
+    | Some(action, tv) when tapPos.Length >= 2 && tapPos[1] >= 60 ->
+        let inputs = TvInputs.selected action.Setting.InputIds tv |> Array.ofList
+
+        if inputs.Length = 0 then
+            state
+        else
+            let start = chipWindowStart inputs.Length (dialFocus state context tv inputs)
+            let shown = min maxChips (inputs.Length - start)
+
+            let slot =
+                (tapPos[0] - TvInputCanvas.chipLeft) * shown / TvInputCanvas.chipWidth
+                |> max 0
+                |> min(shown - 1)
+
+            switchTo state context tv inputs[start + slot].Identifier
+    | _ -> pressTvDial state context
+
+/// Key press (also from a multi-action): the chosen input, or the next one.
+let private pressTvKey (state: PluginInnerState) (context: string) (settings: obj) =
+    let setting =
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.defaultValue Domain.emptyActionSetting
+
+    match tvFor state setting with
+    | Some tv ->
+        match setting.InputId with
+        | Some id -> switchTo state context tv id
+        | None when not tv.IsOn ->
+            sendTv state context tv "Active" 1
+            state
+        | None ->
+            match TvInputs.selected setting.InputIds tv with
+            | [] -> state
+            | inputs ->
+                let current = shownInput state tv
+
+                let next =
+                    match
+                        inputs
+                        |> List.tryFindIndex(fun input -> Some input.Identifier = current)
+                    with
+                    | Some index -> inputs[(index + 1) % inputs.Length]
+                    | None -> inputs.Head
+
+                switchTo state context tv next.Identifier
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
 
 let updateActions(state: PluginInnerState) =
     async {
@@ -498,8 +920,10 @@ let updateActions(state: PluginInnerState) =
                 state with
                     visibleActions = visibleActions
             }
+            |> applyPendingInputs
             |> renderReadouts
             |> renderDials
+            |> renderTvActions
             |> renderNowPlaying
     }
 
@@ -595,6 +1019,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             readouts = Map.empty
                             dials = Map.empty
                             nowPlaying = Map.empty
+                            tvActions = Map.empty
+                            tvs = Map.empty
+                            tvCursors = Map.empty
+                            tvPending = Map.empty
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
                             updateInterval = 0
@@ -624,6 +1052,31 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 }
                                 |> updateTimer
                             | _ -> state
+
+                        return! loop state
+                    | PluginEvent.KeyUp(event, payload) when event.action = Domain.ActionName.TvInput ->
+                        let state = pressTvKey state event.context payload.settings |> renderTvActions
+
+                        return! loop state
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.TvInput ->
+                        let state = moveTvCursor state event.context payload.ticks |> renderTvActions
+
+                        return! loop state
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvInput ->
+                        let state = pressTvDial state event.context |> renderTvActions
+                        return! loop state
+                    | PluginEvent.TouchTap(event, payload) when event.action = Domain.ActionName.TvInput ->
+                        let state = tapTvDial state event.context payload.tapPos |> renderTvActions
+
+                        return! loop state
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.TvInput ->
+                        let! state =
+                            {
+                                state with
+                                    tvActions = state.tvActions |> track event payload
+                                    tvCursors = state.tvCursors |> Map.remove event.context
+                            }
+                            |> updateActions
 
                         return! loop state
                     | PluginEvent.KeyUp(event, payload) ->
@@ -723,10 +1176,16 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.nowPlaying |> track event payload
                                         else
                                             state.nowPlaying
+                                    tvActions =
+                                        if event.action = Domain.ActionName.TvInput then
+                                            state.tvActions |> track event payload
+                                        else
+                                            state.tvActions
                             }
                             |> ensureTimer
                             |> renderReadouts
                             |> renderDials
+                            |> renderTvActions
 
                         let! state = renderNowPlaying state
                         return! loop state
@@ -735,6 +1194,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let readouts = state.readouts |> Map.remove event.context
                         let dials = state.dials |> Map.remove event.context
                         let nowPlaying = state.nowPlaying |> Map.remove event.context
+                        let tvActions = state.tvActions |> Map.remove event.context
                         NowPlaying.forgetDial event.context
 
                         let stopTimer =
@@ -744,6 +1204,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && readouts.IsEmpty
                                 && dials.IsEmpty
                                 && nowPlaying.IsEmpty
+                                && tvActions.IsEmpty
                                 ->
                                 stop()
                                 None
@@ -755,6 +1216,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 readouts = readouts
                                 dials = dials
                                 nowPlaying = nowPlaying
+                                tvActions = tvActions
+                                tvCursors = state.tvCursors |> Map.remove event.context
                                 stopTimer = stopTimer
                         }
 

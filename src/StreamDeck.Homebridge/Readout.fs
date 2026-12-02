@@ -294,8 +294,8 @@ let private renderAirQuality(strip: obj) : string = jsNative
 let AirQualityLayout = "layouts/airquality.json"
 
 /// Payload for the air quality layout: one image with a dot and rating, then PM2.5 and PM10,
-/// coloured on Dyson's scale. When the sensor reports PM, the rating is the worse of the
-/// two PM levels, named as Dyson does; otherwise it is the sensor's own rating.
+/// coloured on Dyson's scale. The rating is the sensor's own (Excellent, Good, Fair...),
+/// unless PM2.5 or PM10 is worse than it: then it is the worse PM level, named as Dyson does.
 /// Missing readings show "--"; stale data is all grey.
 let airQualityFeedback (label: string) (quality: Reading) (pm25: Reading) (pm10: Reading) (stale: bool) : obj =
     let grey = levelColor Level.NoData
@@ -308,9 +308,14 @@ let airQualityFeedback (label: string) (quality: Reading) (pm25: Reading) (pm10:
 
     let worstPm = [ pm25.Level; pm10.Level ] |> List.maxBy severity
 
+    // The sensor's rating wins unless a PM level is worse (Excellent and Good both rank as Good).
+    let sensorRated = severity quality.Level > 0
+
     let rating, ratingColor =
         if stale then
             "No data", grey
+        elif sensorRated && severity quality.Level >= severity worstPm then
+            quality.Text, levelColor quality.Level
         elif severity worstPm > 0 then
             levelName worstPm, levelColor worstPm
         elif quality.Level = Level.NoData then

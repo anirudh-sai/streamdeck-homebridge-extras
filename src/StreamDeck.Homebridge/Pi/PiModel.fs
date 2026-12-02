@@ -19,6 +19,8 @@ type PiModel = {
     Layout: Client.RoomLayout[]
 
     ActionType: string option
+    /// True when the action sits on a Stream Deck+ dial rather than a key.
+    IsEncoder: bool
     ActionSetting: Domain.ActionSetting
 }
 
@@ -42,6 +44,9 @@ type PiMsg =
     | ChangeSpeed of speed: int option
     | ChangeLabel of label: string option
     | ChangeHelperUrl of url: string option
+    | ChangeNowPlayingKey of command: string option * display: string option * skipSeconds: int option
+    | ToggleTvInput of identifier: int
+    | SelectKeyInput of inputId: int option
     | EmitEvent of payload: int option
 
 let init isDevMode =
@@ -63,6 +68,7 @@ let init isDevMode =
             ReadoutAccessories = Map.empty
             Layout = [||]
             ActionType = None
+            IsEncoder = false
             ActionSetting = Domain.emptyActionSetting
         }
 

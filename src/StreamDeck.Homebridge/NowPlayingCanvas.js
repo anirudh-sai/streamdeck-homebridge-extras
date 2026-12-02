@@ -449,3 +449,167 @@ export async function renderKey(info, baseUrl) {
 
     return canvas.toDataURL("image/png");
 }
+
+// Keys with a role: a quarter of a 2 x 2 cover, or a transport button ------
+
+const TILES = { tl: [0, 0], tr: [144, 0], bl: [0, 144], br: [144, 144] };
+
+/**
+ * Signature for a key with its display setting. Tiles change with the whole cover
+ * (progress measured across two keys); buttons only with what their icon shows.
+ */
+export function keySignature(info, display, command, seconds) {
+    if (display === "button") {
+        const idle = statusMessage(info) != null;
+        return ["button", command, seconds, command === "play_pause" ? info.state : "", idle].join("|");
+    }
+    return [display, signature(info, display in TILES ? 288 : 144)].join("|");
+}
+
+/** Image for a Now Playing key, following its display setting. */
+export async function renderKeyFor(info, baseUrl, display, command, seconds) {
+    if (display === "button") return drawButton(command, seconds, info);
+    if (display in TILES) return renderTile(info, baseUrl, TILES[display]);
+    return renderKey(info, baseUrl);
+}
+
+/** The whole 288 x 288 cover for a 2 x 2 block of keys, cut down to one key. */
+async function renderTile(info, baseUrl, [sx, sy]) {
+    const base = trimBase(baseUrl);
+    const [art, icon] = info.reachable ? await loadImages(info, base) : [null, null];
+    const [big, ctx] = newCanvas(288, 288);
+
+    const message = statusMessage(info);
+    if (message) {
+        drawAppIcon(ctx, icon, 94, 50, 100, info.app || "Apple TV");
+        ctx.textAlign = "center";
+        drawText(ctx, info.app || "Apple TV", 144, 196, 260, `bold 26px ${FONT}`, "#ffffff");
+        drawText(ctx, message, 144, 230, 260, `21px ${FONT}`, "#9e9e9e");
+        ctx.textAlign = "left";
+    } else {
+        if (art) drawCover(ctx, art, 0, 0, 288, 288, 0);
+        else drawAppIcon(ctx, icon, 69, 30, 150, info.app || info.title);
+
+        const fade = ctx.createLinearGradient(0, 160, 0, 288);
+        fade.addColorStop(0, "rgba(0,0,0,0)");
+        fade.addColorStop(1, "rgba(0,0,0,0.9)");
+        ctx.fillStyle = fade;
+        ctx.fillRect(0, 160, 288, 128);
+
+        // App badge on the top-left key, pause sign on the top-right key.
+        if (art) drawAppIcon(ctx, icon, 10, 10, 40, info.app);
+        if (info.state !== "playing") {
+            withShadow(ctx, () => drawPauseGlyph(ctx, 258, 30, 24));
+        }
+
+        // Title and details run across both bottom keys.
+        drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");
+        drawText(ctx, details(info), 12, 268, 264, `22px ${FONT}`, "#d0d0d0");
+
+        const p = progress(info);
+        if (p != null) {
+            ctx.fillStyle = "#3a3a3a";
+            ctx.fillRect(0, 280, 288, 8);
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 280, 288 * p, 8);
+        }
+    }
+
+    const [canvas, key] = newCanvas(144, 144);
+    key.drawImage(big, sx, sy, 144, 144, 0, 0, 144, 144);
+    return canvas.toDataURL("image/png");
+}
+
+/** Circular arrow with the seconds inside, like the Apple TV remote's skip buttons. */
+function drawSkip(ctx, forward, seconds) {
+    const cx = 72;
+    const cy = 74;
+    const r = 40;
+    ctx.save();
+    if (!forward) {
+        ctx.translate(144, 0);
+        ctx.scale(-1, 1);
+    }
+    ctx.lineWidth = 8;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI * 0.42, Math.PI * 1.35);
+    ctx.stroke();
+    // Arrowhead at the open end of the arc, pointing clockwise.
+    const a = -Math.PI * 0.42;
+    const ex = cx + r * Math.cos(a);
+    const ey = cy + r * Math.sin(a);
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(ex + 16, ey);
+    ctx.lineTo(ex - 6, ey - 14);
+    ctx.lineTo(ex - 6, ey + 14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `bold ${seconds >= 100 ? 24 : 32}px ${FONT}`;
+    ctx.fillText(String(seconds), cx, cy + 2);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+}
+
+/** |◀ or ▶| */
+function drawTrackSkip(ctx, forward) {
+    ctx.save();
+    if (!forward) {
+        ctx.translate(144, 0);
+        ctx.scale(-1, 1);
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(44, 42);
+    ctx.lineTo(90, 72);
+    ctx.lineTo(44, 102);
+    ctx.closePath();
+    ctx.fill();
+    roundedPath(ctx, 92, 42, 10, 60, 3);
+    ctx.fill();
+    ctx.restore();
+}
+
+function drawPlay(ctx) {
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(52, 38);
+    ctx.lineTo(106, 72);
+    ctx.lineTo(52, 106);
+    ctx.closePath();
+    ctx.fill();
+}
+
+/** Transport button. Dimmed while nothing is playing, so a dead button looks dead. */
+function drawButton(command, seconds, info) {
+    const [canvas, ctx] = newCanvas(144, 144);
+    ctx.globalAlpha = statusMessage(info) ? 0.4 : 1;
+    switch (command) {
+        case "skip_forward":
+            drawSkip(ctx, true, seconds);
+            break;
+        case "skip_backward":
+            drawSkip(ctx, false, seconds);
+            break;
+        case "next":
+            drawTrackSkip(ctx, true);
+            break;
+        case "previous":
+            drawTrackSkip(ctx, false);
+            break;
+        case "play_pause":
+            if (info.state === "playing") drawPauseGlyph(ctx, 72, 72, 64);
+            else drawPlay(ctx);
+            break;
+        default:
+            break;
+    }
+    return canvas.toDataURL("image/png");
+}

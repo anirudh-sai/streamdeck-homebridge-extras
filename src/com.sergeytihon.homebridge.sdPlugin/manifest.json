@@ -123,6 +123,28 @@
       "SupportedInMultiActions": false,
       "Tooltip": "Apple TV now playing: app, artwork, title and progress. Needs the Now Playing helper on the Homebridge Mac.",
       "UUID": "com.sergeytihon.homebridge.nowplaying"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "TV Input",
+      "Controllers": ["Keypad", "Encoder"],
+      "Encoder": {
+        "layout": "layouts/tvinput.json",
+        "TriggerDescription": {
+          "Rotate": "Pick input",
+          "Push": "Switch",
+          "Touch": "Switch to tapped input"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Switch the TV between its inputs (HDMI ports, apps). Shows the current input.",
+      "UUID": "com.sergeytihon.homebridge.tvinput"
     }
   ],
   "Category": "Homebridge",
