@@ -1846,8 +1846,23 @@ let private pressPurifierKey (state: PluginInnerState) (context: string) (settin
 
 // Energy meter ------------------------------------------------------------------
 
+/// Draws an energy action's model on its dial strip or key.
+let private postEnergy (state: PluginInnerState) (context: string) (isEncoder: bool) (model: obj) =
+    if isEncoder then
+        state.replyAgent.Post
+        <| PluginCommand.SetFeedback(context, box {| canvas = Energy.renderDial model |})
+    else
+        let image: Dto.SetImagePayload = {
+            image = Energy.renderKey model
+            target = None
+            state = None
+        }
+
+        state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
 /// Reads each energy action's plug through the helper and redraws what changed.
-let renderEnergy(state: PluginInnerState) =
+/// fresh: actions just pressed, whose plug the helper reads now rather than from its cache.
+let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
     async {
         let fetched = ref Map.empty
         let actions = ref state.energyActions
@@ -1895,6 +1910,7 @@ let renderEnergy(state: PluginInnerState) =
                 | Some query ->
                     async {
                         let url = Domain.helperBase state.globals setting
+                        let query = if fresh.Contains context then query + "&fresh=1" else query
                         let key = $"{url}|{query}"
 
                         let! result =
@@ -1984,6 +2000,41 @@ let renderEnergy(state: PluginInnerState) =
             state with
                 energyActions = actions.Value
         }
+    }
+
+let renderEnergy(state: PluginInnerState) =
+    renderEnergyWith Set.empty state
+
+/// A press or tap on an energy action: shows "Refreshing…" at once, then reads that plug
+/// fresh from the helper (not its cache) and redraws, even if nothing changed.
+let refreshEnergy (state: PluginInnerState) (context: string) =
+    async {
+        match state.energyActions |> Map.tryFind context with
+        | None -> return state
+        | Some action ->
+            let setting = action.Setting
+
+            let title =
+                [ setting.Label; setting.PowerDeviceName ]
+                |> List.choose id
+                |> List.tryFind(fun t -> t.Trim() <> "")
+                |> Option.defaultValue "Energy"
+
+            box {|
+                title = title
+                readings = [||]
+                message = "Refreshing…"
+            |}
+            |> postEnergy state context action.IsEncoder
+
+            let state = {
+                state with
+                    energyActions =
+                        state.energyActions
+                        |> Map.add context { action with LastRendered = "" }
+            }
+
+            return! renderEnergyWith (Set.singleton context) state
     }
 
 let updateActions(state: PluginInnerState) =
@@ -2440,8 +2491,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.KeyUp(event, _)
                     | PluginEvent.DialUp(event, _)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Energy ->
-                        // Readings only: a press or tap just reads them again now.
-                        let! state = updateActions(forceRefresh state)
+                        // Readings only: a press or tap reads this plug again now, fresh.
+                        let! state = refreshEnergy state event.context
                         return! loop state
                     | PluginEvent.DialRotate(event, _)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Energy -> return! loop state

@@ -11,8 +11,9 @@ playing over HTTP, for the plugin's Now Playing action:
                             skip_forward | skip_backward (?seconds=N, default 10)
   GET  /power/devices       JSON: {"devices": [{id, name, kind, model}], "scannedAt": ...}
                             plugs whose power the helper can read (?rescan=1 to look again)
-  GET  /power?device=<id>   JSON: name, watts, volts, amps, kwh of one of those plugs
-                            (null where not reported; Tapo kwh is today's)
+  GET  /power?device=<id>   JSON: name, on, watts, volts, amps, kwh of one of those plugs
+                            (null where not reported; Tapo kwh is today's). &fresh=1
+                            reads the plug now instead of from the 2 s cache
   GET  /power?bridge=<ip:port>&aid=<n>
                             the same for one Homebridge accessory (Eve characteristics)
 
@@ -856,12 +857,13 @@ class PowerDevices:
             "scannedAt": self.scanned_at,
         }
 
-    async def read(self, session, device_id: str) -> dict:
+    async def read(self, session, device_id: str, fresh: bool = False) -> dict:
+        """fresh: read the plug now (a press on the action), not from the 2 s cache."""
         device = self.devices.get(device_id)
         if device is None:
             raise PlugError("Plug not found by the helper" if self.scanned_at else "Helper still looking for plugs")
         cached = self.cache.get(device_id)
-        if cached and time.monotonic() - cached[0] < POWER_CACHE_SECONDS:
+        if cached and not fresh and time.monotonic() - cached[0] < POWER_CACHE_SECONDS:
             return cached[1]
         readings = {"name": device["name"], **await device["plug"].read(session)}
         self.cache[device_id] = (time.monotonic(), readings)
@@ -968,7 +970,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         device_id = request.query.get("device")
         if device_id:
             try:
-                return web.json_response(await plugs.read(session_holder["plugs"], device_id))
+                fresh = request.query.get("fresh") == "1"
+                return web.json_response(await plugs.read(session_holder["plugs"], device_id, fresh))
             except PlugError as exc:
                 return web.Response(status=502, text=str(exc))
             except Exception as exc:

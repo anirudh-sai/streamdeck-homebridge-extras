@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.15.5.0] - 2026-12-02
+
+- Energy Meter: pressing the key, or pressing or tapping the dial, shows "Refreshing…" at once and reads that plug fresh (the helper skips its 2 s cache; Tuya plugs re-measure), then redraws. With an older helper the press still refreshes, from its cache
+
 ## [1.15.4.0] - 2026-12-02
 
 - Air Purifier: auto is read from the fan speed while the purifier is on. The Dyson reports 0% in auto and the level's percent otherwise, so a speed above 0% always shows its fan number, not AUTO (the Auto switch could lag and show AUTO on a fan number). The 1 s check uses the same rule: if auto was asked for but the speed is still above 0%, auto is set again
