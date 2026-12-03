@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.35.1.0] - 2026-12-04
+
+- Smart Panel layout key: Album art and Now Playing show the cover over the keys even while nothing plays (the last or paused track), so every layout looks different; Controls puts the scene key and Movie Mode first
+- Smart Panel keys: the other circuit total rather than an empty key when there is nothing else
+
 ## [1.35.0.0] - 2026-12-04
 
 - Smart Panel: dials no longer swap back and forth every second (two things remembered on the same dial); each dial is remembered for one thing only, and the order depends only on what is shown

@@ -4771,8 +4771,13 @@ let private smartAssign(state: PluginInnerState) =
     for p in switches do
         result[p.Context] <- "switch"
 
-    // Now Playing over the keys, while something plays.
-    if List.contains "nowplaying" live then
+    // Now Playing over the keys, while something plays, or whenever Album art or Now Playing
+    // is the layout (picked with the layout key: the last or paused track).
+    let npLayout =
+        let id = fst smartLayouts[smartLayout]
+        (id = "album" || id = "full") && (smartSourceFor false "np:tl").IsSome
+
+    if List.contains "nowplaying" live || npLayout then
         let keys = smartNowPlayingKeys panels
 
         if not keys.IsEmpty then
@@ -4880,10 +4885,24 @@ let private smartAssign(state: PluginInnerState) =
         | Some kind -> give p kind
         | None -> ()
 
+        // Nothing else: the other circuit total, rather than an empty key.
+        if not(result.ContainsKey p.Context) && not p.IsEncoder then
+            let other = if smartTotalKind = "inverter" then "power" else "inverter"
+
+            if
+                not(used.Contains other)
+                && smartSuits p other
+                && (smartSourceFor false other).IsSome
+            then
+                result[p.Context] <- other
+                used.Add other |> ignore
+
         if not(result.ContainsKey p.Context) then
             result[p.Context] <- ""
 
     // Keys in groups, in reading order: power, then sensors and air, then the scene controls.
+    let controlsFirst = fst smartLayouts[smartLayout] = "controls"
+
     let groupOf(kind: string) =
         if kind = "inverter" then
             0
@@ -4907,10 +4926,11 @@ let private smartAssign(state: PluginInnerState) =
             15
         elif kind = "tvstatus" then
             20
+        // The Controls layout: the scene controls first.
         elif kind = "scenekey" then
-            30
+            if controlsFirst then -2 else 30
         elif kind = "movie" then
-            31
+            if controlsFirst then -1 else 31
         elif kind = "" then
             99
         else
