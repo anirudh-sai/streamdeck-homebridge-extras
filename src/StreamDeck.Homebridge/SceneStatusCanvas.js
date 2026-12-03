@@ -7,8 +7,11 @@
 //   sub      line under the name ("" for none), subTone "grey" | "blue" | "red"
 //   saver    power cut: the orange energy saver line
 //   bedroom  "on" | "off" | "" (not configured)
-//   sleep    sleep mode on: a moon in the top corner
-//   wake     "set": an alarm clock in the top corner; "unset" | "" nothing
+//   sleep    sleep mode on: a bed in the top corner
+//   wake     "set": a sunrise in the top corner; "unset" | "" nothing
+//   wfh      Work from Home on: a briefcase in the top corner
+//   autoOn   "on" (a green lock) | "off" (a red open lock) | "" (not configured)
+//   daypart  "day" | "night" | "": a DAY / NIGHT chip
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
@@ -26,83 +29,178 @@ const TONE = {
 };
 const SUB = { grey: GREY, blue: "#409cff", red: "#ff6961" };
 
-const SLEEP = "#7d7aff"; // system indigo, as the Sleep focus
-const ALARM = "#ff9f0a"; // system orange, as the Clock app's alarms
+// Home state icons, drawn like the iOS Focus symbols (bed, sunrise, briefcase) and a lock.
+const SLEEP = "#5ad8cc"; // teal, as the Sleep focus
+const WAKE = "#ff9f0a"; // orange, as Wake Up
+const WFH = "#409cff"; // blue
+const AUTO_ON = "#34c759";
+const AUTO_OFF = "#ff453a";
+const DAY = "#ffd60a";
+const NIGHT = "#7d7aff";
 
-/** Crescent moon (like SF Symbols moon.fill), filled; s is its height. */
-function moon(ctx, cx, cy, s, color) {
-    const r = s / 2;
-    const c = document.createElement("canvas");
-    c.width = c.height = Math.ceil(s) + 2;
-    const g = c.getContext("2d");
-    g.fillStyle = color;
-    g.beginPath();
-    g.arc(r + 1, r + 1, r, 0, Math.PI * 2);
-    g.fill();
-    g.globalCompositeOperation = "destination-out";
-    g.beginPath();
-    g.arc(r + 1 + r * 0.62, r + 1 - r * 0.42, r * 0.86, 0, Math.PI * 2);
-    g.fill();
-    ctx.drawImage(c, cx - r - 1, cy - r - 1);
+function rounded(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
 }
 
-/** Alarm clock (like SF Symbols alarm.fill): filled face, two bells, feet, dark hands. */
-function alarmClock(ctx, cx, cy, s, color) {
-    const r = s * 0.36;
-    const fy = cy + s * 0.06;
+/** Double bed, front view (bed.double.fill): two pillows on a mattress, short legs. */
+function bedGlyph(ctx, cx, cy, s, color) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    ctx.fillStyle = color;
+    // Headboard behind the pillows.
+    rounded(ctx, x + s * 0.06, y + s * 0.16, s * 0.88, s * 0.42, s * 0.1);
+    // Mattress.
+    rounded(ctx, x, y + s * 0.5, s, s * 0.3, s * 0.08);
+    // Legs.
+    ctx.fillRect(x + s * 0.02, y + s * 0.78, s * 0.12, s * 0.12);
+    ctx.fillRect(x + s * 0.86, y + s * 0.78, s * 0.12, s * 0.12);
+    // Pillows: cut out of the headboard.
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-out";
+    rounded(ctx, x + s * 0.14, y + s * 0.26, s * 0.32, s * 0.2, s * 0.06);
+    rounded(ctx, x + s * 0.54, y + s * 0.26, s * 0.32, s * 0.2, s * 0.06);
+    ctx.restore();
+}
+
+/** Sunrise (sunrise.fill): half sun on the horizon, rays, an arrow up. */
+function sunriseGlyph(ctx, cx, cy, s, color) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    const hz = y + s * 0.78;
     ctx.save();
     ctx.fillStyle = color;
     ctx.strokeStyle = color;
     ctx.lineCap = "round";
-    // Bells.
-    for (const side of [-1, 1]) {
-        ctx.beginPath();
-        ctx.arc(cx + side * r * 0.86, fy - r * 0.92, r * 0.42, 0, Math.PI * 2);
-        ctx.fill();
-    }
-    // Feet.
-    ctx.lineWidth = Math.max(1.4, s * 0.09);
+    ctx.lineWidth = Math.max(1.3, s * 0.08);
+    // Half sun.
     ctx.beginPath();
-    ctx.moveTo(cx - r * 0.62, fy + r * 0.78);
-    ctx.lineTo(cx - r * 0.95, fy + r * 1.12);
-    ctx.moveTo(cx + r * 0.62, fy + r * 0.78);
-    ctx.lineTo(cx + r * 0.95, fy + r * 1.12);
-    ctx.stroke();
-    // Face.
-    ctx.beginPath();
-    ctx.arc(cx, fy, r * 1.04, 0, Math.PI * 2);
+    ctx.arc(cx, hz - s * 0.02, s * 0.24, Math.PI, 0);
+    ctx.closePath();
     ctx.fill();
-    // Hands.
-    ctx.strokeStyle = "rgba(0,0,0,0.85)";
-    ctx.lineWidth = Math.max(1.2, s * 0.075);
+    // Horizon.
     ctx.beginPath();
-    ctx.moveTo(cx, fy - r * 0.62);
-    ctx.lineTo(cx, fy);
-    ctx.lineTo(cx + r * 0.42, fy + r * 0.3);
+    ctx.moveTo(x + s * 0.02, hz + s * 0.12);
+    ctx.lineTo(x + s * 0.98, hz + s * 0.12);
+    ctx.stroke();
+    // Rays.
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.02, hz - s * 0.02);
+    ctx.lineTo(x + s * 0.14, hz - s * 0.02);
+    ctx.moveTo(x + s * 0.86, hz - s * 0.02);
+    ctx.lineTo(x + s * 0.98, hz - s * 0.02);
+    ctx.moveTo(x + s * 0.17, hz - s * 0.33);
+    ctx.lineTo(x + s * 0.24, hz - s * 0.26);
+    ctx.moveTo(x + s * 0.83, hz - s * 0.33);
+    ctx.lineTo(x + s * 0.76, hz - s * 0.26);
+    ctx.stroke();
+    // Arrow up.
+    ctx.beginPath();
+    ctx.moveTo(cx, y + s * 0.38);
+    ctx.lineTo(cx, y + s * 0.02);
+    ctx.moveTo(cx - s * 0.13, y + s * 0.15);
+    ctx.lineTo(cx, y + s * 0.02);
+    ctx.lineTo(cx + s * 0.13, y + s * 0.15);
     ctx.stroke();
     ctx.restore();
 }
 
+/** Briefcase (briefcase.fill): body, handle, a band with a clasp. */
+function briefcaseGlyph(ctx, cx, cy, s, color) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.3, s * 0.09);
+    // Handle.
+    ctx.beginPath();
+    ctx.roundRect(x + s * 0.34, y + s * 0.1, s * 0.32, s * 0.2, s * 0.06);
+    ctx.stroke();
+    // Body.
+    rounded(ctx, x, y + s * 0.26, s, s * 0.64, s * 0.14);
+    // Band and clasp, cut out.
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillRect(x, y + s * 0.52, s, s * 0.07);
+    rounded(ctx, cx - s * 0.1, y + s * 0.46, s * 0.2, s * 0.19, s * 0.04);
+    ctx.globalCompositeOperation = "source-over";
+    rounded(ctx, cx - s * 0.05, y + s * 0.5, s * 0.1, s * 0.11, s * 0.02);
+    ctx.restore();
+}
+
+/** Padlock (lock.fill / lock.open.fill): shackle and body. */
+function lockGlyph(ctx, cx, cy, s, color, locked) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    const bw = s * 0.7;
+    const bx = cx - bw / 2;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(1.4, s * 0.11);
+    const r = s * 0.21;
+    const top = y + s * 0.08 + r;
+    ctx.beginPath();
+    if (locked) {
+        ctx.moveTo(cx - r, y + s * 0.48);
+        ctx.lineTo(cx - r, top);
+        ctx.arc(cx, top, r, Math.PI, 0);
+        ctx.lineTo(cx + r, y + s * 0.48);
+    } else {
+        // Open: swung up and to the right, the left leg free.
+        const ox = cx + r * 1.5;
+        ctx.moveTo(ox - r, top + s * 0.08);
+        ctx.lineTo(ox - r, top - s * 0.02);
+        ctx.arc(ox, top - s * 0.02, r, Math.PI, 0);
+        ctx.lineTo(ox + r, y + s * 0.48);
+    }
+    ctx.stroke();
+    rounded(ctx, bx, y + s * 0.44, bw, s * 0.5, s * 0.1);
+    ctx.restore();
+}
+
 /**
- * The sleep and wake-up icons, right-aligned to x in the top corner (moon, then alarm).
- * Returns the width they take (0 for none).
+ * The home state icons in the top corner, right-aligned to right: Work from Home, Wake-up set,
+ * Sleep, then Auto On (a green lock when on, a red open lock when off). Each icon is drawn on
+ * its own canvas (cut-outs stay inside it). Returns the width they take (0 for none).
  */
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
-    if (model.sleep) icons.push((x) => moon(ctx, x, cy, s * 0.86, SLEEP));
-    if (model.wake === "set") icons.push((x) => alarmClock(ctx, x, cy, s, ALARM));
+    if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
+    if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
+    if (model.sleep) icons.push((g, c) => bedGlyph(g, c, c, s, SLEEP));
+    if (model.autoOn === "on") icons.push((g, c) => lockGlyph(g, c, c, s, AUTO_ON, true));
+    if (model.autoOn === "off") icons.push((g, c) => lockGlyph(g, c, c, s, AUTO_OFF, false));
     if (icons.length === 0) return 0;
     const gap = s * 0.3;
+    const size = Math.ceil(s) + 4;
     let x = right - s / 2;
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.85)";
     ctx.shadowBlur = 3;
     for (const draw of icons.reverse()) {
-        draw(x);
+        const c = document.createElement("canvas");
+        c.width = c.height = size;
+        draw(c.getContext("2d"), size / 2);
+        ctx.drawImage(c, x - size / 2, cy - size / 2);
         x -= s + gap;
     }
     ctx.restore();
     return icons.length * s + (icons.length - 1) * gap + 4;
+}
+
+/** Keys: smaller icons when three or more share the corner. */
+function keyIconSize(model) {
+    const n = [model.wfh, model.wake === "set", model.sleep, !!model.autoOn].filter(Boolean).length;
+    return n >= 3 ? 15 : 18;
+}
+
+/** Day or Night, as a chip like the TV's SDR / HGIG ones. Returns its width (0 for none). */
+function dayChip(ctx, model, x, y, size, alignRight) {
+    if (model.daypart === "day") return statusPill(ctx, "DAY", x, y, size, DAY, alignRight);
+    if (model.daypart === "night") return statusPill(ctx, "NIGHT", x, y, size, NIGHT, alignRight);
+    return 0;
 }
 
 /** Changes whenever the drawing would change. */
@@ -256,6 +354,7 @@ export function renderDial(model) {
     fittedText(ctx, named ? model.name : "None", 8, 50, "bold", 26, 16, 184, named && model.status !== "off" ? "#ffffff" : GREY);
     subLine(ctx, model, 8, 68, 12, 184, true);
     bedroomLine(ctx, model, 8, 91, 13, true);
+    dayChip(ctx, model, 194, 79, 10, true);
     return canvas.toDataURL("image/png");
 }
 
@@ -263,7 +362,7 @@ export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     const tone = TONE[model.status] || TONE.off;
     dot(ctx, 14, 20, tone, 5);
-    const iconsW = cornerIcons(ctx, model, 136, 20, 18);
+    const iconsW = cornerIcons(ctx, model, 136, 20, keyIconSize(model));
     fittedText(ctx, model.title, 26, 25, "600", 15, 10, 110 - iconsW, "#d0d0d0");
 
     if (model.status === "setup") {
@@ -276,7 +375,8 @@ export function renderKey(model) {
     fittedText(ctx, named ? model.name : "None", 8, 60, "bold", 24, 13, 130, named && model.status !== "off" ? "#ffffff" : GREY);
     // A key has room for one short line: the power cut, else nothing (the pill says the rest).
     if (model.saver) subLine(ctx, { saver: true }, 8, 80, 12, 130, false);
-    if (model.label) statusPill(ctx, model.label, 8, 92, 11, tone, false);
+    const pillW = model.label ? statusPill(ctx, model.label, 8, 92, 11, tone, false) : 0;
+    dayChip(ctx, model, pillW ? 8 + pillW + 4 : 8, 92, 11, false);
     bedroomLine(ctx, model, 8, 133, 13, false);
     return canvas.toDataURL("image/png");
 }
@@ -410,7 +510,7 @@ export function renderControlKey(model) {
     dot(ctx, 16, 20, tone, 5);
     const withBattery = model.saver && (model.kind === "scene" || model.kind === "movie");
     if (withBattery) battery(ctx, 120, 20, 14);
-    const iconsW = cornerIcons(ctx, model, withBattery ? 114 : 136, 20, 18);
+    const iconsW = cornerIcons(ctx, model, withBattery ? 114 : 136, 20, keyIconSize(model));
     strongFitted(ctx, model.title || "", 28, 25, "600", 15, 10, iconsW ? (withBattery ? 114 : 136) - iconsW - 30 : 98, "#ffffff");
 
     if (model.kind === "setup") {
@@ -448,10 +548,22 @@ export function renderControlKey(model) {
     ctx.textAlign = "center";
     strongFitted(ctx, model.name || "—", 72, 78, "bold", 28, 13, 130, "#ffffff");
     ctx.textAlign = "left";
-    if (active && model.label) {
-        ctx.font = `bold 14px ${FONT}`;
-        const w = Math.ceil(ctx.measureText(model.label).width) + 17;
-        statusPill(ctx, model.label, 72 - w / 2, 96, 14, tone, false);
+    {
+        const pill = active && model.label ? model.label : "";
+        const chip = model.daypart === "day" ? "DAY" : model.daypart === "night" ? "NIGHT" : "";
+        const widthOf = (text, size) => {
+            ctx.font = `bold ${size}px ${FONT}`;
+            return Math.ceil(ctx.measureText(text).width) + Math.round(size * 1.2);
+        };
+        const pw = pill ? widthOf(pill, 14) : 0;
+        const cw = chip ? widthOf(chip, 11) : 0;
+        const total = pw + cw + (pw && cw ? 5 : 0);
+        let left = 72 - total / 2;
+        if (pill) {
+            statusPill(ctx, pill, left, 96, 14, tone, false);
+            left += pw + 5;
+        }
+        if (chip) dayChip(ctx, model, left, 99, 11, false);
     }
     ctx.textAlign = "center";
     strongText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, "#ffffff");
@@ -503,5 +615,6 @@ export function renderControlDial(model) {
         fittedText(ctx, "Power cut · energy saver", 24, 72, "600", 12, 10, 168, ORANGE);
     }
     legibleText(ctx, model.hint || "", 8, 92, `12px ${FONT}`, GREY);
+    dayChip(ctx, model, 194, 80, 10, true);
     return canvas.toDataURL("image/png");
 }

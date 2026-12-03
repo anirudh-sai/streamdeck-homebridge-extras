@@ -70,6 +70,29 @@ let isOn (characteristics: Climate.Characteristics) (id: string option) =
     id
     |> Option.bind(fun id -> Climate.number characteristics id "On" |> Option.map(fun v -> v = 1.0))
 
+/// Auto On: "on" while its lock is locked (or its switch is on), "off" when not, "" unset.
+let autoOnOf (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
+    match cfg.AutoOnId with
+    | Some id ->
+        match Climate.number characteristics id "LockCurrentState" with
+        | Some 1.0 -> "on"
+        | Some _ -> "off"
+        | None ->
+            match Climate.number characteristics id "On" with
+            | Some 1.0 -> "on"
+            | Some _ -> "off"
+            | None -> ""
+    | None -> ""
+
+/// "day", "night" or "" (neither switch on, or not set up).
+let daypartOf (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
+    if isOn characteristics cfg.DayId = Some true then
+        "day"
+    elif isOn characteristics cfg.NightId = Some true then
+        "night"
+    else
+        ""
+
 let private blank(text: string option) =
     text |> Option.forall(fun t -> t.Trim() = "")
 
@@ -102,8 +125,14 @@ type View = {
     bedroom: string
     /// Sleep mode is on (a moon in the top corner).
     sleep: bool
-    /// The wake-up: "set" (an alarm clock in the top corner), "unset" or "" (not configured).
+    /// The wake-up: "set" (a sunrise in the top corner), "unset" or "" (not configured).
     wake: string
+    /// Work from Home is on (a briefcase in the top corner).
+    wfh: bool
+    /// Auto On: "on" (a green lock), "off" (a red open lock) or "" (not configured).
+    autoOn: string
+    /// "day" | "night" | "": a DAY / NIGHT chip.
+    daypart: string
 }
 
 /// Updates the tracking from the switches and works out what to show.
@@ -257,6 +286,9 @@ let evaluate
         bedroom = bedroom
         sleep = sleep
         wake = wake
+        wfh = on cfg.WfhId = Some true
+        autoOn = autoOnOf characteristics cfg
+        daypart = daypartOf characteristics cfg
     }
 
     let lockAge =
@@ -331,6 +363,9 @@ type ControlModel = {
     hint: string
     sleep: bool
     wake: string
+    wfh: bool
+    autoOn: string
+    daypart: string
 }
 
 let private emptyControl = {
@@ -349,6 +384,9 @@ let private emptyControl = {
     hint = ""
     sleep = false
     wake = ""
+    wfh = false
+    autoOn = ""
+    daypart = ""
 }
 
 let private titleOr (label: string option) (fallback: string) =
@@ -413,6 +451,9 @@ let controlModel
                 saver = powerCut
                 sleep = view.sleep
                 wake = view.wake
+                wfh = view.wfh
+                autoOn = view.autoOn
+                daypart = view.daypart
                 hint =
                     if kind = "movie" then
                         (if active then "Tap to turn off" else "Double tap or hold")

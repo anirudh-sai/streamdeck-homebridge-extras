@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.38.0.0] - 2026-12-04
+
+- Scene setup: Auto On (a lock or switch), Day, Night and Work from Home. Next to the scene: a green lock while Auto On is on, a red open lock while it is off, a briefcase for Work from Home, and a DAY or NIGHT chip
+- Sleep and Wake-up set now show as a bed and a sunrise, like the iOS Focus symbols
+
 ## [1.37.0.0] - 2026-12-04
 
 - Scene setup: Sleep and Wake-up set switches. Scene Status, Scene Controller, the Smart Panel and the Sensors scene panel show a moon while sleep mode is on and an alarm clock while a wake-up is set, in the top corner next to the scene; with no scene on, "Sleep Mode" or "Wake-up not set" is the state shown

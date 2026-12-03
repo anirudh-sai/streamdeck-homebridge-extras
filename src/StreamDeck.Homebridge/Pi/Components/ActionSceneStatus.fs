@@ -54,6 +54,18 @@ let private switches(model: PiModel) =
         else
             s.uniqueId, s.serviceName)
 
+/// Locks and switches (Auto On can be either), sorted by name.
+let private locksAndSwitches(model: PiModel) =
+    let locks =
+        model.Accessories
+        |> Map.toArray
+        |> Array.map snd
+        |> Array.filter(fun s -> s.``type`` = "LockMechanism")
+        |> Array.sortBy(fun s -> s.serviceName.ToLower(), s.aid)
+        |> Array.map(fun s -> s.uniqueId, s.serviceName + " (lock)")
+
+    Array.append locks (switches model)
+
 let private switchSelect
     (all: (string * string)[])
     (label: string)
@@ -271,9 +283,19 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
 
     switchSelect all "Sleep" cfg.SleepId (fun id -> change { cfg with SleepId = id })
     switchSelect all "Wake-up set" cfg.WakeId (fun id -> change { cfg with WakeId = id })
+    switchSelect all "Work from Home" cfg.WfhId (fun id -> change { cfg with WfhId = id })
 
     hint
-        "Sleep: on in sleep mode (a moon shows next to the scene). Wake-up set: on while a wake-up is set (an alarm clock shows). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
+        "Sleep: on in sleep mode (a bed shows next to the scene). Wake-up set: on while a wake-up is set (a sunrise shows). Work from Home: on while working from home (a briefcase shows). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
+
+    heading "Auto On and time of day"
+
+    switchSelect (locksAndSwitches model) "Auto On" cfg.AutoOnId (fun id -> change { cfg with AutoOnId = id })
+    switchSelect all "Day" cfg.DayId (fun id -> change { cfg with DayId = id })
+    switchSelect all "Night" cfg.NightId (fun id -> change { cfg with NightId = id })
+
+    hint
+        "Auto On: a lock (or switch) that is locked while the home turns lights and plugs back on by itself and its sensor automations run: a green lock shows; unlocked (Auto On disabled): a red open lock. Day / Night: a DAY or NIGHT chip shows."
 ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) =

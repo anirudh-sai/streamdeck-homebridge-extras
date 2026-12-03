@@ -139,6 +139,15 @@ and SceneConfig = {
     SleepId: string option
     /// On while a wake-up (alarm) is set (e.g. IsWakeUpSet).
     WakeId: string option
+    /// Auto On: a lock (or switch); locked (on) while the home turns things back on by itself
+    /// and its sensor automations run, unlocked (off) while that is disabled.
+    AutoOnId: string option
+    /// On in the day (e.g. IsDay).
+    DayId: string option
+    /// On at night (e.g. IsNight).
+    NightId: string option
+    /// On while working from home.
+    WfhId: string option
 }
 
 let emptyActionSetting = {
@@ -189,6 +198,10 @@ let emptySceneConfig = {
     BedroomOffId = None
     SleepId = None
     WakeId = None
+    AutoOnId = None
+    DayId = None
+    NightId = None
+    WfhId = None
 }
 
 module ActionName =
