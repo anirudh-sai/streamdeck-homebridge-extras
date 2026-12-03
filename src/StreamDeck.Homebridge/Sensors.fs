@@ -21,6 +21,8 @@ type Sensor = {
     Open: bool option
     Online: bool
     LowBattery: bool
+    /// Where the helper reads it: the Tapo hub's name, or "Tuya cloud".
+    Hub: string
 }
 
 [<Import("fetchSensors", "./SensorsCanvas.js")>]
@@ -66,6 +68,10 @@ let fetch (helperUrl: string) (fresh: bool) : Async<Result<Sensor[], string>> =
                         match s?lowBattery: obj with
                         | :? bool as b -> b
                         | _ -> false
+                    Hub =
+                        match s?hub: obj with
+                        | :? string as h -> h
+                        | _ -> ""
                 })
                 |> Ok
     }

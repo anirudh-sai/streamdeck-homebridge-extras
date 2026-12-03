@@ -179,6 +179,13 @@ window sensors (T110) are served; buttons and motion sensors are left out.
 curl -u user:pass http://localhost:8765/sensors
 ```
 
+Tuya door sensors (category `mcs`, `doorcontact_state`) and temperature / humidity sensors
+come from the Tuya cloud, since battery sensors sleep and cannot be asked over the LAN. The
+helper uses the cloud project already in Homebridge's `config.json` (`TuyaDoorCloud` or
+`TuyaPlatform`: access id, secret, region) and lists the devices of its linked app account.
+It asks every 90 s (each call counts against the project's quota); an offline sensor keeps
+its last state and is reported `online: false`.
+
 Answers `{"sensors": [{id, name, kind: "climate" | "contact", temp, unit, humidity, open, online, lowBattery}], "hubs": n}`.
 `?fresh=1` reads the hub now instead of from the 5 s cache.
 

@@ -45,6 +45,7 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
             Sensors.Sensor.Open = None
             Sensors.Sensor.Online = true
             Sensors.Sensor.LowBattery = false
+            Sensors.Sensor.Hub = ""
         })
 
     Html.div [
@@ -64,6 +65,16 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
                             | "contact" -> kindName sensor
                             | other -> other
 
+                        let detail =
+                            [
+                                kind
+                                if sensor.Hub <> "" then
+                                    sensor.Hub
+                                if not sensor.Online then
+                                    "offline"
+                            ]
+                            |> String.concat ", "
+
                         Html.span [
                             prop.className "sdpi-item-child"
                             prop.children [
@@ -75,7 +86,7 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
                                 ]
                                 Html.label [
                                     prop.htmlFor id
-                                    prop.children [ Html.span []; Html.text $"{sensor.Name} ({kind})" ]
+                                    prop.children [ Html.span []; Html.text $"{sensor.Name} ({detail})" ]
                                 ]
                             ]
                         ]
@@ -155,5 +166,5 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Temperature and humidity of the ticked sensors (each can be renamed in its Name box); with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper from the Tapo hub (T310 / T315 temperature and humidity, T110 door sensors). A press or tap reads the hub again."
+        "Temperature and humidity of the ticked sensors (each can be renamed in its Name box); with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper: Tapo hub sensors (T310 / T315 temperature and humidity, T110 door sensors) and Tuya door sensors (through the Tuya cloud, every 90 s). An offline sensor shows its last state. A press or tap reads the hub again."
 ]

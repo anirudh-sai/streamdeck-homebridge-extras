@@ -89,7 +89,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.20.0"
+HELPER_VERSION = "1.21.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -393,6 +393,7 @@ def power_of(data: dict, aid: int) -> dict:
 # Direct plug readings --------------------------------------------------------
 
 POWER_CACHE_SECONDS = 2  # one device read serves every action polling it at the same time
+TUYA_CLOUD_SECONDS = 90  # Tuya cloud sensors: each call counts against the project quota
 SENSOR_CACHE_SECONDS = 5  # hub sensors report every ~16 s, so a short cache loses nothing
 POWER_RESCAN_SECONDS = 600  # how often to look for plugs again
 ENERGY_TODAY_SECONDS = 60  # Tapo's daily kWh changes slowly
@@ -730,6 +731,98 @@ async def open_hosts(hosts, port: int) -> list:
     return [h for h in await asyncio.gather(*(probe(h) for h in hosts)) if h]
 
 
+TUYA_ENDPOINTS = {
+    "in": "https://openapi.tuyain.com",
+    "us": "https://openapi.tuyaus.com",
+    "us-e": "https://openapi-ueaz.tuyaus.com",
+    "eu": "https://openapi.tuyaeu.com",
+    "eu-w": "https://openapi-weaz.tuyaeu.com",
+    "cn": "https://openapi.tuyacn.com",
+    "sg": "https://openapi-sg.iotbing.com",
+}
+
+
+class TuyaCloud:
+    """The Tuya cloud API of a cloud project (the access id and secret of the Homebridge Tuya
+    plugins), for battery sensors, which sleep and so cannot be asked over the LAN."""
+
+    def __init__(self, access_id: str, secret: str, endpoint: str) -> None:
+        self.access_id = access_id
+        self.secret = secret
+        self.endpoint = endpoint.rstrip("/")
+        self.token = None
+        self.token_until = 0.0
+
+    async def _request(self, session, path: str, token: str = "") -> dict:
+        now = str(int(time.time() * 1000))
+        nonce = os.urandom(8).hex()
+        string_to_sign = f"GET\n{hashlib.sha256(b'').hexdigest()}\n\n{path}"
+        sign = hmac.new(
+            self.secret.encode(), (self.access_id + token + now + nonce + string_to_sign).encode(), hashlib.sha256
+        ).hexdigest().upper()
+        headers = {"client_id": self.access_id, "sign": sign, "t": now, "sign_method": "HMAC-SHA256", "nonce": nonce}
+        if token:
+            headers["access_token"] = token
+        async with session.get(self.endpoint + path, headers=headers) as response:
+            data = await response.json(content_type=None)
+        if not data.get("success"):
+            raise PlugError(f"Tuya cloud: {data.get('msg') or data.get('code')}")
+        return data.get("result") or {}
+
+    async def _token(self, session) -> str:
+        if self.token is None or time.time() > self.token_until:
+            result = await self._request(session, "/v1.0/token?grant_type=1")
+            self.token = result["access_token"]
+            self.token_until = time.time() + int(result.get("expire_time", 7200)) - 120
+        return self.token
+
+    async def devices(self, session) -> list:
+        """Every device of the project's linked app accounts, with its status codes."""
+        found, last = [], ""
+        for _ in range(20):
+            path = "/v1.0/iot-01/associated-users/devices?size=100" + (f"&last_row_key={last}" if last else "")
+            try:
+                result = await self._request(session, path, await self._token(session))
+            except PlugError:
+                self.token = None  # an expired token is the usual cause: log in again next time
+                raise
+            found += result.get("devices") or []
+            last = result.get("last_row_key") or ""
+            if not result.get("has_more") or not last:
+                break
+        return found
+
+
+def tuya_sensor(device: dict, source: str):
+    """A /sensors entry for a Tuya cloud device that is a door sensor or a temperature /
+    humidity sensor, else None."""
+    status = {item.get("code"): item.get("value") for item in device.get("status") or []}
+
+    def number(*codes, scale=1):
+        for code in codes:
+            value = status.get(code)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return value / scale
+        return None
+
+    common = {
+        "id": f"tuya:{device.get('id')}",
+        "name": (device.get("name") or "").strip() or "Tuya sensor",
+        "model": device.get("product_name") or device.get("category"),
+        "hub": source,
+        "online": bool(device.get("online")),
+        "unit": "celsius",
+        "lowBattery": status.get("battery_state") == "low" or (number("battery_percentage") or 100) <= 15,
+    }
+    if "doorcontact_state" in status:
+        opened = status["doorcontact_state"]
+        return {**common, "kind": "contact", "temp": None, "humidity": None, "open": opened is True or str(opened).lower() == "true"}
+    temp = number("va_temperature", "temp_current", scale=10)
+    if temp is not None:
+        return {**common, "kind": "climate", "temp": temp, "humidity": number("va_humidity", "humidity_value"), "open": None}
+    return None
+
+
 class PowerDevices:
     """The plugs the helper can read, found from Homebridge's config and the network."""
 
@@ -744,6 +837,7 @@ class PowerDevices:
         self.sensor_cache = (float("-inf"), None)  # (time read, answer)
         self.sensor_lock = asyncio.Lock()
         self.hub_children = {}  # hub id -> its last good child list
+        self.tuya_cloud_cache = (float("-inf"), [])  # (time read, sensors)
 
     def _config(self) -> dict:
         try:
@@ -916,6 +1010,46 @@ class PowerDevices:
         return readings
 
 
+    def _tuya_clouds(self) -> list:
+        """(source name, TuyaCloud) for each Tuya cloud project in Homebridge's config."""
+        clouds, seen = [], set()
+        for platform in self._platforms(self._config(), "TuyaDoorCloud", "TuyaPlatform"):
+            o = platform.get("options") or {}
+            access_id = o.get("access_id") or o.get("accessId")
+            secret = o.get("secret_id") or o.get("accessKey")
+            endpoint = o.get("endpoint") or TUYA_ENDPOINTS.get(str(o.get("cloudCode", "")).lower())
+            if access_id and secret and endpoint and access_id not in seen:
+                seen.add(access_id)
+                clouds.append((access_id, TuyaCloud(access_id, secret, endpoint)))
+        return clouds
+
+    async def _tuya_sensors(self, session, fresh: bool) -> list:
+        """Tuya cloud door / climate sensors. Asked at most every TUYA_CLOUD_SECONDS (every
+        call counts against the cloud project's quota); fresh asks again after 15 s."""
+        read_at, cached = self.tuya_cloud_cache
+        age = time.monotonic() - read_at
+        if age < (15 if fresh else TUYA_CLOUD_SECONDS):
+            return cached
+        if not hasattr(self, "tuya_clouds"):
+            self.tuya_clouds = {key: cloud for key, cloud in self._tuya_clouds()}
+            if self.tuya_clouds:
+                LOG.info("Tuya cloud projects for sensors: %d", len(self.tuya_clouds))
+        found = {}
+        for key, cloud in self.tuya_clouds.items():
+            try:
+                for device in await cloud.devices(session):
+                    sensor = tuya_sensor(device, "Tuya cloud")
+                    if sensor:
+                        found.setdefault(sensor["id"], sensor)
+            except Exception as exc:
+                LOG.warning("Tuya cloud sensors: %s", exc)
+                if cached:
+                    self.tuya_cloud_cache = (time.monotonic() - TUYA_CLOUD_SECONDS + 15, cached)  # retry in 15 s
+                    return cached
+        sensors = list(found.values())
+        self.tuya_cloud_cache = (time.monotonic(), sensors)
+        return sensors
+
     async def sensors(self, session, fresh: bool = False) -> dict:
         """The temperature / humidity and door (contact) sensors paired with the Tapo hubs
         (H100, H110...). One call per hub, kept for a few seconds for every action polling."""
@@ -960,11 +1094,12 @@ class PowerDevices:
                             "open": bool(child.get("open")) if kind == "contact" else None,
                         }
                     )
+            sensors += await self._tuya_sensors(session, fresh)
             if self.hubs and failed == len(self.hubs) and not sensors:
                 raise PlugError("Tapo hub unreachable")
             answer = {
                 "sensors": sorted(sensors, key=lambda s: (s["kind"], s["name"].lower())),
-                "hubs": len(self.hubs),
+                "hubs": len(self.hubs) + len(getattr(self, "tuya_clouds", {})),
                 "scannedAt": self.scanned_at,
             }
             self.sensor_cache = (time.monotonic(), answer)

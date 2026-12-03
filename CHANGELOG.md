@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.21.0.0] - 2026-12-03
+
+- Sensors: Tuya door sensors (and Tuya temperature / humidity sensors), next to the Tapo ones. They can be ticked together in one widget, and an open one of either kind shows the open doors
+  - The sensor list names where each one is read from (the Tapo hub, or Tuya cloud) and marks offline ones
+- Helper 1.21.0: reads Tuya cloud devices with the cloud project already in Homebridge's config (`TuyaDoorCloud` or `TuyaPlatform`), every 90 s to stay within the project's call quota
+
 ## [1.20.1.0] - 2026-12-03
 
 - Sensors: rename each ticked sensor (a Name box under the list; empty keeps the sensor's own name)
