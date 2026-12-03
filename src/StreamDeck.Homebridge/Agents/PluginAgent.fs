@@ -5006,7 +5006,9 @@ let private smartAssign(state: PluginInnerState) =
         let keyOf(kind: string) =
             $"""v2|{layoutId}|{(if isEncoder then "d" else "k")}|{kind}"""
 
-        let kinds = group |> List.map(fun p -> result[p.Context])
+        // Sorted, so the outcome depends only on what is shown, never on where it was last
+        // time (no swapping back and forth).
+        let kinds = group |> List.map(fun p -> result[p.Context]) |> List.sort
         let placed = System.Collections.Generic.Dictionary<string, string>()
 
         for kind in kinds do
@@ -5023,16 +5025,9 @@ let private smartAssign(state: PluginInnerState) =
         let placedKinds = placed.Values |> Set.ofSeq
         let rest = kinds |> List.filter(fun k -> not(placedKinds.Contains k))
 
-        // New things: on their own panel if it is free, else the first free one.
+        // New things: the free panels in slot order.
         let free =
             ResizeArray(group |> List.filter(fun p -> not(placed.ContainsKey p.Context)))
-
-        for kind in rest do
-            match free |> Seq.tryFind(fun p -> result[p.Context] = kind) with
-            | Some p ->
-                placed[p.Context] <- kind
-                free.Remove p |> ignore
-            | None -> ()
 
         for kind in rest do
             if not(placed.Values |> Seq.contains kind) && free.Count > 0 then
@@ -5044,7 +5039,12 @@ let private smartAssign(state: PluginInnerState) =
             | true, kind ->
                 result[p.Context] <- kind
 
-                if settled && not(smartOrder.ContainsKey(keyOf kind)) then
+                // Remembered only on a slot no other thing has (in this layout).
+                let slotTaken =
+                    smartOrder
+                    |> Seq.exists(fun (KeyValue(k, slot)) -> slot = p.Slot && k <> keyOf kind && k.StartsWith(keyOf ""))
+
+                if settled && not slotTaken && not(smartOrder.ContainsKey(keyOf kind)) then
                     smartOrder[keyOf kind] <- p.Slot
                     smartDirty <- true
             | _ -> ()

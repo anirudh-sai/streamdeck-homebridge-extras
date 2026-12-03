@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.35.0.0] - 2026-12-04
+
+- Smart Panel: dials no longer swap back and forth every second (two things remembered on the same dial); each dial is remembered for one thing only, and the order depends only on what is shown
+
 ## [1.34.8.0] - 2026-12-04
 
 - Scene Controller (Dynamic dial): no tap for the bedroom lights (they are in the picker, by turning); a tap retries after a failure
