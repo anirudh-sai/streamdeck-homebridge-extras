@@ -175,11 +175,11 @@ function dolbyGlyph(ctx, x, cy, h) {
 function formatBadgeSize(ctx, format, h, short, maxWidth) {
     const names = FORMAT_NAMES[format];
     if (!names) return null;
-    const font = `600 ${Math.round(h * 0.62)}px ${FONT}`;
+    const font = `600 ${Math.max(9, Math.round(h * 0.5))}px ${FONT}`;
     ctx.font = font;
-    const glyphH = h * 0.56;
+    const glyphH = h * 0.5;
     const glyphW = format === "atmos" ? glyphH * 1.2 + glyphH * 0.32 : 5 * glyphH * 0.21 - glyphH * 0.09;
-    const pad = h * 0.3;
+    const pad = h * 0.28;
     const width = (text) => (text ? pad + glyphW + h * 0.22 + ctx.measureText(text).width + pad : pad + glyphW + pad);
     let text = names[short ? 1 : 0];
     if (maxWidth !== undefined && width(text) > maxWidth) text = names[1];
@@ -636,7 +636,7 @@ async function renderTile(info, baseUrl, [sx, sy]) {
             withShadow(ctx, () => drawPauseGlyph(ctx, 258, 30, 24));
         }
         // The playing format (Lossless, Dolby Atmos) on the top-right key, left of a pause sign.
-        drawFormatBadge(ctx, info.audioFormat, 14, 30, { right: paused ? 236 : 278, maxWidth: paused ? 84 : 126 });
+        drawFormatBadge(ctx, info.audioFormat, 14, 26, { right: paused ? 236 : 278, maxWidth: paused ? 84 : 126 });
 
         // Title and details run across both bottom keys.
         drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");
