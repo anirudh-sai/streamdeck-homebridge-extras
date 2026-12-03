@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.32.4.0] - 2026-12-03
+
+- Smart Panel: the Inverter Circuit only during a power cut (the power switch off for 10 s; a brief blip no longer counts), not as an everyday reading
+- Smart Panel keys: single plugs only while they draw over 200 W, or over their Energy meter's own Smart Panel mark (e.g. 5 W to show a plug while it is on); otherwise the totals
+- Smart Panel dials: no sensors dial next to the scene dial (which shows the sensor status)
+- Smart Panel: no scene change shown right after a start
+
+## [1.32.2.0] - 2026-12-03
+
+- Smart Panel keys: Energy meters only for the plugs in the Power Circuit and Inverter Circuit totals (the others are unused), and only while they draw power (over 1 W, kept 30 s)
+- Smart Panel keys: more readings when no plug draws power: the Sensors scene panel, motion, the purifier's air rating, PM2.5, PM10 and filter (an Air Purifier info key can now start on any of them)
+- Smart Panel keys: grouped in reading order: power (Inverter, Power Circuit, plugs), then sensors and air, then the scene controls
+
 ## [1.32.0.0] - 2026-12-03
 
 - Smart Panel scene dial: shows the sensor status (which brings up scene changes by itself) until the dial is touched, then the scene switcher; a turn starts picking at once. Left alone for 10 s (and not picking), the sensor status again

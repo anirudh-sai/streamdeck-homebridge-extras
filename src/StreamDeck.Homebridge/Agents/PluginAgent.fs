@@ -1820,6 +1820,16 @@ let private purifierPage (state: PluginInnerState) (context: string) =
     | Some page -> page
     | None -> state.purifierPages |> Map.tryFind context |> Option.defaultValue 0
 
+/// Purifier info keys: the reading shown first (Control "info:N": 0 air, 1 PM2.5, 2 PM10,
+/// 3 filter).
+let private purifierInfoStart(setting: Domain.ActionSetting) =
+    match setting.Control with
+    | Some c when c.StartsWith "info:" ->
+        match Int32.TryParse(c.Substring 5) with
+        | true, n -> n % 4
+        | _ -> 0
+    | _ -> 0
+
 let private purifierModel
     (state: PluginInnerState)
     (context: string)
@@ -1881,7 +1891,10 @@ let private purifierModel
             filterChange = view.FilterChange
             page = if isEncoder then purifierPage state context else 0
             pages = Purifier.pageCount
-            info = state.purifierKeyInfo |> Map.tryFind context |> Option.defaultValue 0
+            info =
+                state.purifierKeyInfo
+                |> Map.tryFind context
+                |> Option.defaultValue(purifierInfoStart setting)
             adjusting =
                 state.acAdjusting
                 |> Map.tryFind context
@@ -2185,7 +2198,9 @@ let private pressPurifierKey (state: PluginInnerState) (context: string) (settin
         | "monitoring" -> toggleOptional state context layout.MonitoringId
         | "info" ->
             let next =
-                ((state.purifierKeyInfo |> Map.tryFind context |> Option.defaultValue 0)
+                ((state.purifierKeyInfo
+                  |> Map.tryFind context
+                  |> Option.defaultValue(purifierInfoStart setting))
                  + 1) % 4
 
             {
@@ -3639,6 +3654,7 @@ let private smartTouchSeconds = 10.0
 let private smartPausedMinutes = 10.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
+let mutable private smartSupplyOffSince = DateTime.MinValue
 let mutable private smartSceneSeen = ""
 let mutable private smartSceneUntil = DateTime.MinValue
 let mutable private smartAirHigh = false
@@ -3649,6 +3665,25 @@ let mutable private smartLastPlaying = DateTime.MinValue
 /// The plugs the helper reads (id, name): every one can show on a Smart Panel key as an Energy
 /// meter, without an Energy meter action set up for it. Read every few minutes.
 let mutable private smartPlugs: (string * string)[] = [||]
+
+/// The plugs in the Power Circuit and Inverter Circuit totals (id): the others are unused
+/// (0 W or not accurate) and never shown.
+let private smartTotalsPlugs() =
+    smartSources
+    |> Seq.filter(fun (KeyValue(key, _)) -> key.StartsWith "power:" || key.StartsWith "inverter:")
+    |> Seq.collect(fun (KeyValue(_, (_, settings))) ->
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.bind(fun s -> s.PowerDeviceList)
+        |> Option.defaultValue [||])
+    |> Seq.map(fun plug -> plug.Id)
+    |> Seq.distinct
+    |> Array.ofSeq
+
+/// Meters (kinds) of those plugs drawing over 200 W (kept 30 s): only they show.
+let mutable private smartActiveMeters: Set<string> = Set.empty
+
+let private smartMeterSeen =
+    System.Collections.Generic.Dictionary<string, DateTime>()
 
 /// Energy meters above their Smart Panel mark: until when they stay shown.
 let private smartMeterUntil =
@@ -3810,7 +3845,26 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
             match smartSources.TryGetValue "sensors:Keypad" with
             | true, (action, settings) -> Some(action, assignObj settings (box {| Control = null |}))
             | _ -> Some(Domain.ActionName.SceneController, emptyObj())
-    elif kind = "scene" then
+    // Purifier readings on keys: PM2.5, PM10, filter.
+    elif kind.StartsWith "aqi:" then
+        let found =
+            match smartSources.TryGetValue "purifier:Keypad" with
+            | true, v -> Some v
+            | _ ->
+                match smartSources.TryGetValue "purifier:Encoder" with
+                | true, v -> Some v
+                | _ -> None
+
+        found
+        |> Option.map(fun (action, settings) ->
+            action,
+            assignObj
+                settings
+                (box {|
+                    AcKey = "info"
+                    Control = "info:" + kind.Substring 4
+                |}))
+    elif kind = "scene" || kind = "scenepanel" then
         let found =
             match smartSources.TryGetValue "sensors:Keypad" with
             | true, v -> Some v
@@ -3945,9 +3999,16 @@ let private smartLive(state: PluginInnerState) =
     let on id =
         SceneStatus.isOn state.characteristics id
 
-    // A power cut: the inverter circuit, until 30 s after the power is back.
+    // A power cut (the power switch off for 10 s, not a brief blip): the inverter circuit,
+    // until 30 s after the power is back.
     if cfg |> Option.exists(fun c -> on c.SupplyId = Some false) then
-        smartInverterUntil <- now.AddSeconds smartEventSeconds
+        if smartSupplyOffSince = DateTime.MinValue then
+            smartSupplyOffSince <- now
+
+        if (now - smartSupplyOffSince).TotalSeconds >= 10.0 then
+            smartInverterUntil <- now.AddSeconds smartEventSeconds
+    else
+        smartSupplyOffSince <- DateTime.MinValue
 
     // Now Playing: read in the background only while no Now Playing is on screen (then its
     // own reads keep the answer fresh).
@@ -4020,7 +4081,13 @@ let private smartLive(state: PluginInnerState) =
                     | None -> "-")
                 |> String.concat ""
 
-            if smartSceneSeen <> "" && seen <> smartSceneSeen then
+            // Not the first full reading after a start (states still loading).
+            if
+                smartSceneSeen <> ""
+                && not(smartSceneSeen.Contains "-")
+                && not(seen.Contains "-")
+                && seen <> smartSceneSeen
+            then
                 smartSceneUntil <- now.AddSeconds smartEventSeconds
 
             smartSceneSeen <- seen
@@ -4112,6 +4179,60 @@ let private smartLive(state: PluginInnerState) =
                 | Ok devices -> smartPlugs <- devices |> Array.map(fun d -> d.Id, d.Name)
                 | Error _ -> ()
             })
+
+    // The plugs in the circuit totals: which draw power (read in the background, like the
+    // Energy meters' own reads).
+    let meterUrl = Domain.helperBase state.globals Domain.emptyActionSetting
+
+    if meterUrl <> "" then
+        let mutable active = Set.empty
+
+        // An Energy meter's own Smart Panel mark replaces the 200 W one (e.g. 5 W: "while on").
+        let marks =
+            smartSources
+            |> Seq.choose(fun (KeyValue(key, (_, settings))) ->
+                if key.StartsWith "meter:" then
+                    Domain.tryParse<Domain.ActionSetting> settings
+                    |> Option.bind(fun st ->
+                        match st.PowerDevice, st.SmartAbove with
+                        | Some id, Some mark -> Some(id, mark)
+                        | _ -> None)
+                else
+                    None)
+            |> Map.ofSeq
+
+        for id in smartTotalsPlugs() do
+            let query = $"device={Uri.EscapeDataString id}"
+            let key = $"{meterUrl}|{query}"
+
+            let stale =
+                match energyResults.TryGetValue key with
+                | true, (_, at) -> (now - at).TotalSeconds >= maxAge
+                | _ -> true
+
+            if stale && not(energyInFlight.Contains key) then
+                energyInFlight.Add key |> ignore
+
+                async {
+                    let! result = Energy.fetchPower meterUrl query
+                    energyResults[key] <- (result, DateTime.Now)
+                    energyInFlight.Remove key |> ignore
+                }
+                |> Async.StartImmediate
+
+            match energyResults.TryGetValue key with
+            | true, (Energy.Readings power, _) when
+                power.Watts
+                |> Option.exists(fun w -> w > (marks |> Map.tryFind id |> Option.defaultValue 200.0))
+                ->
+                smartMeterSeen[id] <- now
+            | _ -> ()
+
+            match smartMeterSeen.TryGetValue id with
+            | true, at when (now - at).TotalSeconds < smartEventSeconds -> active <- active.Add("meter:" + id)
+            | _ -> ()
+
+        smartActiveMeters <- active
 
     // Energy meters with a Smart Panel mark: the busiest one above it (one key). It stays
     // while above 80 % of the mark for 30 s after it was last above it.
@@ -4220,6 +4341,7 @@ let private smartDialKinds =
 
 let private smartKeySuits(kind: string) =
     match kind with
+    | "scene"
     | "ac"
     | "airquality"
     | "nowplaying" -> false
@@ -4255,7 +4377,9 @@ let private smartReadouts() =
         |> Array.filter(fun k -> not(List.contains k seen))
         |> List.ofArray
 
+    // Only plugs drawing power (see smartLive), of those in the circuit totals.
     seen @ plugs
+    |> List.filter(fun k -> not(k.StartsWith "meter:") || smartActiveMeters.Contains k)
 
 /// What idle panels fall back to, in order. Now Playing and TV Status only when picked: they
 /// give up their slot when nothing plays or the TV is off.
@@ -4264,18 +4388,21 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     let controls = [ "scenekey"; "movie" ]
 
     if isEncoder then
-        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power"; "inverter" ]
+        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power" ]
     else
-        // Keys: readings; the scene controls only in the Controls layout (the dial's scene
-        // switcher has the scenes and the bedroom lights).
+        // Keys: readings (plugs only while they draw power), then the scene controls; in the
+        // Controls layout the scene controls first.
+        // The Inverter Circuit only during a power cut (live).
         let readings = [
-            "sensors"
             "power"
-            "purifier"
-            "motion"
-            "scene"
-            "inverter"
             yield! smartReadouts()
+            "sensors"
+            "scenepanel"
+            "motion"
+            "purifier"
+            "aqi:1"
+            "aqi:2"
+            "aqi:3"
         ]
 
         if fst smartLayouts[smartLayout] = "controls" then
@@ -4356,6 +4483,8 @@ let private smartAssign(state: PluginInnerState) =
         && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
             | "scene" -> cfg.IsSome
+            // The scene dial shows the sensor status: no second sensors dial.
+            | "sensors" when p.IsEncoder -> cfg.IsNone
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
             | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
             // Not while a dial shows the scene switcher.
@@ -4487,6 +4616,42 @@ let private smartAssign(state: PluginInnerState) =
         with
         | Some kind -> give p kind
         | None -> result[p.Context] <- ""
+
+    // Keys in groups, in reading order: power, then sensors and air, then the scene controls.
+    let groupOf(kind: string) =
+        if kind = "inverter" then 0
+        elif kind = "power" then 1
+        elif kind.StartsWith "meter:" then 2
+        elif kind = "sensors" then 10
+        elif kind = "scenepanel" then 11
+        elif kind = "motion" then 12
+        elif kind = "purifier" then 13
+        elif kind.StartsWith "aqi:" then 14
+        elif kind.StartsWith "readout:" then 15
+        elif kind = "tvstatus" then 20
+        elif kind = "scenekey" then 30
+        elif kind = "movie" then 31
+        elif kind = "" then 99
+        else 40
+
+    let movable =
+        panels
+        |> List.filter(fun p ->
+            not p.IsEncoder
+            && p.Coordinates.IsSome
+            && (match result.TryGetValue p.Context with
+                | true, k -> not(k.StartsWith "np:")
+                | _ -> false)
+            && (now - p.TouchedAt).TotalSeconds >= smartTouchSeconds)
+        |> List.sortBy(fun p -> p.Coordinates.Value.row, p.Coordinates.Value.column)
+
+    let kinds =
+        movable
+        |> List.map(fun p -> result[p.Context])
+        |> List.sortBy(fun k -> groupOf k, k)
+
+    for p, k in List.zip movable kinds do
+        result[p.Context] <- k
 
     all |> List.map(fun p -> p, result[p.Context])
 

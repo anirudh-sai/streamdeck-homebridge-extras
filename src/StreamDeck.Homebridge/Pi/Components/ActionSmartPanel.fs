@@ -33,6 +33,8 @@ let private idleChoices = [
     "tvstatus", "TV Status"
     "nowplaying", "Now Playing"
     "motion", "Sensors: motion"
+    "scenepanel", "Sensors: scene"
+    "aqi:1", "Purifier: PM2.5"
     "scenekey", "Scene key (one key for every scene)"
     "movie", "Movie Mode"
 ]
