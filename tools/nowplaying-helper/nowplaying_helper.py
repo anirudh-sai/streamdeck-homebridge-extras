@@ -92,7 +92,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.24.0"
+HELPER_VERSION = "1.24.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -259,7 +259,8 @@ class NowPlaying(PushListener, DeviceListener):
                 codec = active.codec.to_bytes(4, "big").decode("latin-1") if active.codec else ""
                 if tier == 5 or active.spatialized or active.multiChannel or codec in ("ec-3", "ec+3", "ac-4"):
                     return "atmos"  # Spatial: Dolby Atmos
-                if tier in (3, 4) or codec == "alac":
+                # "qlac": the protected ALAC Apple Music streams (the Apple TV shows Lossless).
+                if tier in (3, 4) or codec in ("alac", "qlac"):
                     return "hires" if tier == 4 or active.sampleRate > 48000 else "lossless"
                 return ""
         except Exception as exc:
