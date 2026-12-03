@@ -10,7 +10,7 @@
 //   sleep    sleep mode on: a bed in the top corner
 //   wake     "set": a sunrise in the top corner; "unset" | "" nothing
 //   wfh      Work from Home on: a briefcase in the top corner
-//   autoOn   "on" (a green lock) | "off" (a red open lock) | "" (not configured)
+//   autoOn   "on" | "off" | "" (not configured): an AUTO ON chip, green or red
 //   daypart  "day" | "night" | "": a DAY / NIGHT chip
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
@@ -32,7 +32,7 @@ const SUB = { grey: GREY, blue: "#409cff", red: "#ff6961" };
 // Home state icons, drawn like the iOS Focus symbols (bed, sunrise, briefcase) and a lock.
 const SLEEP = "#5ad8cc"; // teal, as the Sleep focus
 const WAKE = "#ff9f0a"; // orange, as Wake Up
-const WFH = "#409cff"; // blue
+const WFH = "#ffcc00"; // yellow
 const AUTO_ON = "#34c759";
 const AUTO_OFF = "#ff453a";
 const DAY = "#ffd60a";
@@ -129,49 +129,16 @@ function briefcaseGlyph(ctx, cx, cy, s, color) {
     ctx.restore();
 }
 
-/** Padlock (lock.fill / lock.open.fill): shackle and body. */
-function lockGlyph(ctx, cx, cy, s, color, locked) {
-    const x = cx - s / 2;
-    const y = cy - s / 2;
-    const bw = s * 0.7;
-    const bx = cx - bw / 2;
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineWidth = Math.max(1.4, s * 0.11);
-    const r = s * 0.21;
-    const top = y + s * 0.08 + r;
-    ctx.beginPath();
-    if (locked) {
-        ctx.moveTo(cx - r, y + s * 0.48);
-        ctx.lineTo(cx - r, top);
-        ctx.arc(cx, top, r, Math.PI, 0);
-        ctx.lineTo(cx + r, y + s * 0.48);
-    } else {
-        // Open: swung up and to the right, the left leg free.
-        const ox = cx + r * 1.5;
-        ctx.moveTo(ox - r, top + s * 0.08);
-        ctx.lineTo(ox - r, top - s * 0.02);
-        ctx.arc(ox, top - s * 0.02, r, Math.PI, 0);
-        ctx.lineTo(ox + r, y + s * 0.48);
-    }
-    ctx.stroke();
-    rounded(ctx, bx, y + s * 0.44, bw, s * 0.5, s * 0.1);
-    ctx.restore();
-}
-
 /**
  * The home state icons in the top corner, right-aligned to right: Work from Home, Wake-up set,
- * Sleep, then Auto On (a green lock when on, a red open lock when off). Each icon is drawn on
- * its own canvas (cut-outs stay inside it). Returns the width they take (0 for none).
+ * Sleep. Each icon is drawn on its own canvas (cut-outs stay inside it). Returns the width
+ * they take (0 for none).
  */
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
     if (model.sleep) icons.push((g, c) => bedGlyph(g, c, c, s, SLEEP));
-    if (model.autoOn === "on") icons.push((g, c) => lockGlyph(g, c, c, s, AUTO_ON, true));
-    if (model.autoOn === "off") icons.push((g, c) => lockGlyph(g, c, c, s, AUTO_OFF, false));
     if (icons.length === 0) return 0;
     const gap = s * 0.3;
     const size = Math.ceil(s) + 4;
@@ -192,15 +159,44 @@ function cornerIcons(ctx, model, right, cy, s) {
 
 /** Keys: smaller icons when three or more share the corner. */
 function keyIconSize(model) {
-    const n = [model.wfh, model.wake === "set", model.sleep, !!model.autoOn].filter(Boolean).length;
+    const n = [model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
     return n >= 3 ? 15 : 18;
 }
 
-/** Day or Night, as a chip like the TV's SDR / HGIG ones. Returns its width (0 for none). */
-function dayChip(ctx, model, x, y, size, alignRight) {
-    if (model.daypart === "day") return statusPill(ctx, "DAY", x, y, size, DAY, alignRight);
-    if (model.daypart === "night") return statusPill(ctx, "NIGHT", x, y, size, NIGHT, alignRight);
-    return 0;
+/** The home chips, like the TV's SDR / HGIG ones: AUTO ON (green on, red off), DAY / NIGHT. */
+function homeChips(model) {
+    const chips = [];
+    if (model.autoOn === "on") chips.push({ text: "AUTO ON", color: AUTO_ON });
+    if (model.autoOn === "off") chips.push({ text: "AUTO ON", color: AUTO_OFF });
+    if (model.daypart === "day") chips.push({ text: "DAY", color: DAY });
+    if (model.daypart === "night") chips.push({ text: "NIGHT", color: NIGHT });
+    return chips;
+}
+
+/**
+ * One row of chips, all the same size (shrunk from size until they fit maxWidth), centred
+ * on cy. align "left": from x; "right": ending at x; "center": centred on x.
+ */
+function chipRow(ctx, chips, x, cy, maxWidth, size, align) {
+    if (chips.length === 0) return;
+    const gap = 4;
+    let fit = size;
+    let total = 0;
+    for (; fit >= 8; fit--) {
+        ctx.font = `bold ${fit}px ${FONT}`;
+        total = chips.reduce((sum, c) => sum + Math.ceil(ctx.measureText(c.text).width) + Math.round(fit * 1.2), 0) + gap * (chips.length - 1);
+        if (total <= maxWidth || fit === 8) break;
+    }
+    let left = align === "right" ? x - total : align === "center" ? x - total / 2 : x;
+    const top = cy - Math.round(fit * 1.7) / 2;
+    for (const c of chips) left += statusPill(ctx, c.text, left, top, fit, c.color, false) + gap;
+}
+
+/** The width of the bedroom line (0 when not shown). */
+function bedroomWidth(ctx, model, size) {
+    if (!model.bedroom) return 0;
+    ctx.font = `${size}px ${FONT}`;
+    return size + 3 + ctx.measureText(model.bedroom === "on" ? "Bedroom on" : "Bedroom off").width;
 }
 
 /** Changes whenever the drawing would change. */
@@ -354,7 +350,8 @@ export function renderDial(model) {
     fittedText(ctx, named ? model.name : "None", 8, 50, "bold", 26, 16, 184, named && model.status !== "off" ? "#ffffff" : GREY);
     subLine(ctx, model, 8, 68, 12, 184, true);
     bedroomLine(ctx, model, 8, 91, 13, true);
-    dayChip(ctx, model, 194, 79, 10, true);
+    const bw = bedroomWidth(ctx, model, 13);
+    chipRow(ctx, homeChips(model), 194, 87, 186 - (bw ? bw + 8 : 0), 10, "right");
     return canvas.toDataURL("image/png");
 }
 
@@ -375,8 +372,9 @@ export function renderKey(model) {
     fittedText(ctx, named ? model.name : "None", 8, 60, "bold", 24, 13, 130, named && model.status !== "off" ? "#ffffff" : GREY);
     // A key has room for one short line: the power cut, else nothing (the pill says the rest).
     if (model.saver) subLine(ctx, { saver: true }, 8, 80, 12, 130, false);
-    const pillW = model.label ? statusPill(ctx, model.label, 8, 92, 11, tone, false) : 0;
-    dayChip(ctx, model, pillW ? 8 + pillW + 4 : 8, 92, 11, false);
+    const chips = homeChips(model);
+    if (model.label) chips.unshift({ text: model.label, color: tone });
+    chipRow(ctx, chips, 8, 101, 128, 11, "left");
     bedroomLine(ctx, model, 8, 133, 13, false);
     return canvas.toDataURL("image/png");
 }
@@ -549,21 +547,9 @@ export function renderControlKey(model) {
     strongFitted(ctx, model.name || "—", 72, 78, "bold", 28, 13, 130, "#ffffff");
     ctx.textAlign = "left";
     {
-        const pill = active && model.label ? model.label : "";
-        const chip = model.daypart === "day" ? "DAY" : model.daypart === "night" ? "NIGHT" : "";
-        const widthOf = (text, size) => {
-            ctx.font = `bold ${size}px ${FONT}`;
-            return Math.ceil(ctx.measureText(text).width) + Math.round(size * 1.2);
-        };
-        const pw = pill ? widthOf(pill, 14) : 0;
-        const cw = chip ? widthOf(chip, 11) : 0;
-        const total = pw + cw + (pw && cw ? 5 : 0);
-        let left = 72 - total / 2;
-        if (pill) {
-            statusPill(ctx, pill, left, 96, 14, tone, false);
-            left += pw + 5;
-        }
-        if (chip) dayChip(ctx, model, left, 99, 11, false);
+        const chips = homeChips(model);
+        if (active && model.label) chips.unshift({ text: model.label, color: tone });
+        chipRow(ctx, chips, 72, 108, 132, 13, "center");
     }
     ctx.textAlign = "center";
     strongText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, "#ffffff");
@@ -615,6 +601,8 @@ export function renderControlDial(model) {
         fittedText(ctx, "Power cut · energy saver", 24, 72, "600", 12, 10, 168, ORANGE);
     }
     legibleText(ctx, model.hint || "", 8, 92, `12px ${FONT}`, GREY);
-    dayChip(ctx, model, 194, 80, 10, true);
+    ctx.font = `12px ${FONT}`;
+    const hw = model.hint ? ctx.measureText(model.hint).width + 8 : 0;
+    chipRow(ctx, homeChips(model), 194, 87, 186 - hw, 10, "right");
     return canvas.toDataURL("image/png");
 }

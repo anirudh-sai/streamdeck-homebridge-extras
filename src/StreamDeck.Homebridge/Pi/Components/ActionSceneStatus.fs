@@ -295,7 +295,7 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     switchSelect all "Night" cfg.NightId (fun id -> change { cfg with NightId = id })
 
     hint
-        "Auto On: a lock (or switch) that is locked while the home turns lights and plugs back on by itself and its sensor automations run: a green lock shows; unlocked (Auto On disabled): a red open lock. Day / Night: a DAY or NIGHT chip shows."
+        "Auto On: a lock (or switch) that is locked while the home turns lights and plugs back on by itself and its sensor automations run. An AUTO ON chip shows: green while on, red while off. Day / Night: a DAY or NIGHT chip."
 ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) =

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.38.1.0] - 2026-12-04
+
+- Scene: Auto On is an AUTO ON chip (green while on, red while off) instead of a lock; all chips (status, Auto On, Day / Night) share one row in the same style; the Work from Home briefcase is yellow
+
 ## [1.38.0.0] - 2026-12-04
 
 - Scene setup: Auto On (a lock or switch), Day, Night and Work from Home. Next to the scene: a green lock while Auto On is on, a red open lock while it is off, a briefcase for Work from Home, and a DAY or NIGHT chip
