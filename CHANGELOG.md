@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.1.0] - 2026-12-03
+
+- TV Status: a TV app (webOS) shows its icon at the top right of the Status page, from the TV through the helper (helper 1.25.1)
+
 ## [1.28.0.0] - 2026-12-03
 
 - New Scene Controller action (dial or key), from the shared Scene Status setup. Each button can be set to one thing: set one scene (its switch on), Movie Mode on / off, bedroom lights on / off, or reset (the lock and scene-set switch off). Dynamic: shows the scene status; a dial turns to pick a scene and a press sets it (after a failure, a press with nothing picked resets), a tap switches the bedroom lights; a key steps through the scenes, setting the one shown 2 s after the last press

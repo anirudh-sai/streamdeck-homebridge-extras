@@ -514,7 +514,19 @@ let model
 
                 let icon =
                     match atvApp, tv.AtvAppId with
-                    | Some _, Some appId when helperUrl <> "" -> "app:" + helperUrl.TrimEnd('/') + "/appicon?v=" + appId
+                    | Some _, Some appId when helperUrl <> "" ->
+                        "app:"
+                        + helperUrl.TrimEnd('/')
+                        + "/appicon?v="
+                        + System.Uri.EscapeDataString appId
+                    // A TV app (webOS): its icon from the TV, through the helper.
+                    | _ when tv.IsApp && tv.Input.IsSome && helperUrl <> "" ->
+                        "app:"
+                        + helperUrl.TrimEnd('/')
+                        + "/tv/appicon?tv="
+                        + System.Uri.EscapeDataString tv.Id
+                        + "&app="
+                        + System.Uri.EscapeDataString tv.Input.Value
                     | _ when
                         not tv.IsApp
                         && tv.Input |> Option.exists(fun i -> i.ToUpper().StartsWith "HDMI")

@@ -92,7 +92,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.25.0"
+HELPER_VERSION = "1.25.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1369,6 +1369,8 @@ class LgTv:
         self.picture = {}
         self.inputs = []  # [{id, label, appId, connected}]
         self.apps = {}  # appId -> title
+        self.app_icon_urls = {}  # appId -> the icon's URL on the TV (from its launch points)
+        self.app_icon_cache = {}  # appId -> (bytes, content type)
         self.volume = None  # 0-100, also when the sound goes to eARC
         self.sound = {}  # eArcSupport, soundOutput
         self.muted = None
@@ -1423,6 +1425,9 @@ class LgTv:
             for point in payload.get("launchPoints", []) or []:
                 if point.get("id") and point.get("title"):
                     self.apps[point["id"]] = point["title"]
+                icon = point.get("largeIcon") or point.get("icon")
+                if point.get("id") and isinstance(icon, str) and icon.startswith("http"):
+                    self.app_icon_urls[point["id"]] = icon
         else:
             return
         self.updated_at = time.time()
@@ -1700,6 +1705,29 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         ]
         return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
+    async def tv_appicon(request):
+        """A TV app's icon (webOS launch point), fetched from the TV once and kept."""
+        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+        app_id = request.query.get("app", "")
+        if tv is None or not app_id:
+            return web.Response(status=404)
+        cached = tv.app_icon_cache.get(app_id)
+        if cached is None:
+            url = tv.app_icon_urls.get(app_id)
+            if not url:
+                return web.Response(status=404)
+            try:
+                async with session_holder["session"].get(url, timeout=ClientTimeout(total=8)) as response:
+                    if response.status != 200:
+                        return web.Response(status=404)
+                    cached = (await response.read(), response.headers.get("Content-Type", "image/png"))
+            except Exception as exc:
+                LOG.debug("TV %s: app icon %s: %s", tv.name, app_id, exc)
+                return web.Response(status=502)
+            tv.app_icon_cache[app_id] = cached
+        data, content_type = cached
+        return web.Response(body=data, content_type=content_type.split(";")[0])
+
     async def tv_input(request):
         tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
         if tv is None:
@@ -1816,6 +1844,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/power/devices", power_devices)
     app.router.add_get("/sensors", sensors)
     app.router.add_get("/tv", tv_status)
+    app.router.add_get("/tv/appicon", tv_appicon)
     app.router.add_post("/tv/input", tv_input)
     app.router.add_post("/tv/volume", tv_volume)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
