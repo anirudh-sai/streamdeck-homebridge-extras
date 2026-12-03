@@ -19,6 +19,10 @@ type Sensor = {
     Unit: string
     Humidity: float option
     Open: bool option
+    /// Motion sensors: detecting now.
+    Motion: bool option
+    /// Motion sensors: when the helper last saw motion (epoch seconds), if it has.
+    LastMotion: float option
     Online: bool
     LowBattery: bool
     /// Where the helper reads it: the Tapo hub's name, or "Tuya cloud".
@@ -60,6 +64,11 @@ let fetch (helperUrl: string) (fresh: bool) : Async<Result<Sensor[], string>> =
                         match s?``open``: obj with
                         | :? bool as b -> Some b
                         | _ -> None
+                    Motion =
+                        match s?motion: obj with
+                        | :? bool as b -> Some b
+                        | _ -> None
+                    LastMotion = number s?lastMotion
                     Online =
                         match s?online: obj with
                         | :? bool as b -> b
@@ -101,10 +110,21 @@ let comfort (fahrenheit: bool) (temp: float) (humidity: float option) =
         | Some h when h < 40.0 -> "Dry", "#ffb300"
         | _ -> "Comfortable", "#66bb6a"
 
+/// "2m ago" from an epoch time.
+let private ago (now: DateTime) (epoch: float) =
+    let seconds = (now.ToUniversalTime() - DateTime(1970, 1, 1)).TotalSeconds - epoch
+
+    if seconds < 60.0 then "just now"
+    elif seconds < 3600.0 then $"{int(seconds / 60.0)}m ago"
+    elif seconds < 86400.0 then $"{int(seconds / 3600.0)}h ago"
+    else $"{int(seconds / 86400.0)}d ago"
+
 /// What to draw (the model for SensorsCanvas.js). picked: the sensors chosen in the settings,
 /// in order. A picked door that is open takes the whole display; otherwise the climate
-/// sensors are listed, perPage at a time, paging by the clock.
+/// sensors are listed, perPage at a time, paging by the clock. panel "motion" (a tap): the
+/// motion sensors instead.
 let model
+    (panel: string)
     (title: string)
     (picked: Domain.PlugRef[])
     (names: Domain.PlugRef[])
@@ -154,6 +174,7 @@ let model
                 let climates = chosen |> Array.filter(fun s -> s.Kind = "climate")
                 let doors = chosen |> Array.filter(fun s -> s.Kind = "contact")
                 let shut = doors.Length - openDoors.Length
+                let motions = chosen |> Array.filter(fun s -> s.Kind = "motion")
 
                 if openDoors.Length > 0 then
                     let pages, page, shown = page openDoors
@@ -167,6 +188,40 @@ let model
                             |> Array.map(fun s -> box {| name = s.Name; low = s.LowBattery |})
                         openCount = openDoors.Length
                         shut = shut
+                        page = page
+                        pages = pages
+                    |}
+                elif
+                    motions.Length > 0
+                    && (panel = "motion" || climates.Length = 0 && doors.Length = 0)
+                then
+                    let pages, page, shown = page motions
+
+                    box {|
+                        mode = "motion"
+                        title = title
+                        message = ""
+                        rows =
+                            shown
+                            |> Array.map(fun s ->
+                                box {|
+                                    name = s.Name
+                                    active = s.Online && s.Motion = Some true
+                                    stale = not s.Online
+                                    ago =
+                                        if not s.Online then
+                                            "Offline"
+                                        else
+                                            match s.LastMotion with
+                                            | Some t -> ago now t
+                                            | None -> ""
+                                    low = s.LowBattery
+                                |})
+                        activeCount =
+                            motions
+                            |> Array.filter(fun s -> s.Online && s.Motion = Some true)
+                            |> Array.length
+                        total = motions.Length
                         page = page
                         pages = pages
                     |}

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.23.0.0] - 2026-12-03
+
+- Sensors: Tapo hub motion sensors (T100). A press or tap switches between the climate / doors panel and a Motion panel: Detected or Clear, and when motion was last seen (as long as the helper has been polling). An open door still takes over either panel. Needs helper 1.23.0
+
 ## [1.22.10.0] - 2026-12-03
 
 - Now Playing dial: a TV setting (first TV by default). With its sound on the TV speakers (eARC off) the dial sets and shows the TV's own volume; with eARC on, the picked fan (or the Apple TV's volume buttons) as before. The home screen is unchanged

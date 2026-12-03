@@ -20,7 +20,10 @@ let private hint(text: string) =
     ]
 
 let private kindName(sensor: Sensors.Sensor) =
-    if sensor.Kind = "contact" then "door" else "temperature"
+    match sensor.Kind with
+    | "contact" -> "door"
+    | "motion" -> "motion"
+    | _ -> "temperature"
 
 /// One checkbox per sensor the helper reads; ticked ones are shown, in the order they were ticked.
 let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
@@ -43,6 +46,8 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
             Sensors.Sensor.Unit = "celsius"
             Sensors.Sensor.Humidity = None
             Sensors.Sensor.Open = None
+            Sensors.Sensor.Motion = None
+            Sensors.Sensor.LastMotion = None
             Sensors.Sensor.Online = true
             Sensors.Sensor.LowBattery = false
             Sensors.Sensor.Hub = ""
@@ -62,7 +67,8 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
                         let kind =
                             match sensor.Kind with
                             | "climate"
-                            | "contact" -> kindName sensor
+                            | "contact"
+                            | "motion" -> kindName sensor
                             | other -> other
 
                         let detail =

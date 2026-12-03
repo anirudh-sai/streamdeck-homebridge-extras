@@ -91,7 +91,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.22.1"
+HELPER_VERSION = "1.23.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -840,6 +840,7 @@ class PowerDevices:
         self.sensor_lock = asyncio.Lock()
         self.hub_children = {}  # hub id -> its last good child list
         self.tuya_cloud_cache = (float("-inf"), [])  # (time read, sensors)
+        self.motion_seen = {}  # sensor id -> when motion was last seen (epoch seconds)
 
     def _config(self) -> dict:
         try:
@@ -1053,8 +1054,10 @@ class PowerDevices:
         return sensors
 
     async def sensors(self, session, fresh: bool = False) -> dict:
-        """The temperature / humidity and door (contact) sensors paired with the Tapo hubs
-        (H100, H110...). One call per hub, kept for a few seconds for every action polling."""
+        """The temperature / humidity, door (contact) and motion sensors paired with the Tapo hubs
+        (H100, H110...). One call per hub, kept for a few seconds for every action polling.
+        A motion sensor's last motion is the last time a read saw it detecting (the hub keeps
+        no time), so it is only known while something polls."""
         async with self.sensor_lock:
             read_at, answer = self.sensor_cache
             if answer is not None and not fresh and time.monotonic() - read_at < SENSOR_CACHE_SECONDS:
@@ -1075,15 +1078,20 @@ class PowerDevices:
                         kind = "climate"
                     elif "contact" in category:
                         kind = "contact"
+                    elif "motion" in category:
+                        kind = "motion"
                     else:
-                        continue  # buttons, motion sensors...
+                        continue  # buttons, IR remotes...
                     try:
                         name = base64.b64decode(child.get("nickname", "")).decode()
                     except ValueError:
                         name = child.get("nickname") or ""
+                    sensor_id = f"tapo:{child.get('device_id')}"
+                    if kind == "motion" and child.get("detected") and not stale:
+                        self.motion_seen[sensor_id] = time.time()
                     sensors.append(
                         {
-                            "id": f"tapo:{child.get('device_id')}",
+                            "id": sensor_id,
                             "name": name or child.get("model") or "Sensor",
                             "kind": kind,
                             "model": child.get("model"),
@@ -1094,6 +1102,8 @@ class PowerDevices:
                             "unit": child.get("temp_unit") or "celsius",
                             "humidity": child.get("current_humidity") if kind == "climate" else None,
                             "open": bool(child.get("open")) if kind == "contact" else None,
+                            "motion": bool(child.get("detected")) if kind == "motion" else None,
+                            "lastMotion": self.motion_seen.get(sensor_id) if kind == "motion" else None,
                         }
                     )
             sensors += await self._tuya_sensors(session, fresh)

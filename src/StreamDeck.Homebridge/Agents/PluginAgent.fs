@@ -1912,6 +1912,9 @@ let private energyResults =
 let private energyInFlight = System.Collections.Generic.HashSet<string>()
 
 // Sensors (Tapo hub): the helper's /sensors answer per helper URL, fetched the same way.
+/// Sensors actions showing the motion panel (a tap switches).
+let private sensorMotionPanel = System.Collections.Generic.HashSet<string>()
+
 let private sensorResults =
     System.Collections.Generic.Dictionary<string, Result<Sensors.Sensor[], string> * DateTime>()
 
@@ -2279,6 +2282,10 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
                         return
                             Sensors.model
+                                (if sensorMotionPanel.Contains context then
+                                     "motion"
+                                 else
+                                     "main")
                                 title
                                 picked
                                 (setting.SensorNames |> Option.defaultValue [||])
@@ -3409,6 +3416,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             }
                             |> updateActions
 
+                        return! loop state
+                    | PluginEvent.KeyUp(event, _)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Sensors ->
+                        // Sensors: a press or tap switches between the climate / doors and the motion panel.
+                        if not(sensorMotionPanel.Remove event.context) then
+                            sensorMotionPanel.Add event.context |> ignore
+
+                        let! state = refreshEnergy state event.context
                         return! loop state
                     | PluginEvent.KeyUp(event, _)
                     | PluginEvent.DialUp(event, _)

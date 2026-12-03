@@ -14,6 +14,7 @@ const HUMID = "#4fc3f7";
 const ACCENT = "#80deea";
 const GOOD = "#66bb6a";
 const OFFLINE = "#757575";
+const MOTION = "#ffb300";
 
 /**
  * The sensors the helper reads: { sensors: [{ id, name, kind, temp, unit, humidity, open,
@@ -241,8 +242,47 @@ function doorsClosed(ctx, model) {
     if (model.low) chip(ctx, "LOW BATT", 194, 80, true, ALERT);
 }
 
+/** Motion sensors: one large, or a row each (dot, name, Motion / when last seen). */
+function motionPanel(ctx, model) {
+    const rows = model.rows;
+    const active = model.activeCount > 0;
+    const state = active ? (model.activeCount > 1 ? `${model.activeCount} motion` : "Motion") : "Clear";
+    const allStale = rows.every((r) => r.stale);
+    topRow(ctx, model.title, allStale ? OFFLINE : active ? MOTION : GOOD, state, active ? MOTION : GOOD);
+    if (rows.length === 1) {
+        const r = rows[0];
+        legibleText(ctx, "Motion", 8, 38, `600 11px ${FONT}`, GREY);
+        const big = r.stale ? "Offline" : r.active ? "Detected" : "Clear";
+        fittedText(ctx, big, 8, 72, "bold", 34, 20, 120, r.stale ? OFFLINE : r.active ? MOTION : GOOD);
+        if (r.ago && !r.stale) {
+            ctx.textAlign = "right";
+            legibleText(ctx, "Last", 194, 38, `600 11px ${FONT}`, GREY);
+            fittedText(ctx, r.active ? "now" : r.ago, 194, 70, "bold", 20, 12, 70, "#ffffff");
+            ctx.textAlign = "left";
+        }
+        fittedText(ctx, r.name, 8, 94, "500", 11, 9, r.low ? 120 : 184, GREY);
+        if (r.low) chip(ctx, "LOW BATT", 194, 82, true, ALERT);
+    } else {
+        const ys = rows.length === 2 ? [54, 84] : [46, 68, 90];
+        const size = rows.length === 2 ? 18 : 14;
+        rows.forEach((r, i) => {
+            const y = ys[i];
+            const color = r.stale ? OFFLINE : r.active ? MOTION : GOOD;
+            dot(ctx, 12, y - size * 0.35, 3.5, color);
+            const right = r.stale ? "Offline" : r.active ? "Motion" : r.ago || "Clear";
+            ctx.textAlign = "right";
+            ctx.font = `bold ${size}px ${FONT}`;
+            const rw = ctx.measureText(right).width;
+            legibleText(ctx, right, 194, y, `bold ${size}px ${FONT}`, r.active ? MOTION : r.stale ? OFFLINE : GREY);
+            ctx.textAlign = "left";
+            fittedText(ctx, r.name, 22, y, "500", size, 9, Math.max(36, 164 - rw), r.low ? ALERT : "#ffffff");
+        });
+    }
+    pageDots(ctx, model.page, model.pages);
+}
+
 /**
- * model: { mode: "climate" | "open" | "closed" | "message", title, message, rows, total, page,
+ * model: { mode: "climate" | "open" | "closed" | "motion" | "message", title, message, rows, total, page,
  *          pages, openCount, shut, low }
  * climate rows: { name, temp, tempUnit, humidity, humidityPct, stale, comfort, comfortColor, low };
  * open rows: { name, low }.
@@ -255,6 +295,7 @@ export function renderDial(model) {
         fittedText(ctx, model.message, 8, 60, "bold", 20, 13, 184, GREY);
     } else if (model.mode === "open") doorsOpen(ctx, model);
     else if (model.mode === "closed") doorsClosed(ctx, model);
+    else if (model.mode === "motion") motionPanel(ctx, model);
     else if (model.rows.length === 1) climateOne(ctx, model, model.rows[0]);
     else climateMany(ctx, model);
     return canvas.toDataURL("image/png");
@@ -296,6 +337,27 @@ function doorIcon(ctx, x, y, s, color, open) {
     ctx.restore();
 }
 
+/** Motion: a dot with waves either side, lit when detecting. */
+function motionIcon(ctx, cx, cy, s, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(1.5, s / 12);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(cx, cy, s * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    for (const r of [0.3, 0.48]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * r, -Math.PI / 4, Math.PI / 4);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * r, (3 * Math.PI) / 4, (5 * Math.PI) / 4);
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
 function keyDots(ctx, model) {
     if (!(model.pages > 1)) return;
     const x0 = 72 - (model.pages - 1) * 4;
@@ -328,6 +390,24 @@ export function renderKey(model) {
         } else {
             const ys = rows.length === 2 ? [88, 114] : [82, 99, 116];
             rows.forEach((r, i) => fittedText(ctx, r.name, 72, ys[i], "bold", rows.length === 2 ? 20 : 15, 10, 124, "#ffffff"));
+        }
+        keyDots(ctx, model);
+        return canvas.toDataURL("image/png");
+    }
+
+    if (model.mode === "motion") {
+        const active = model.activeCount > 0;
+        keyTile(ctx, active, MOTION);
+        motionIcon(ctx, 72, 34, 44, active ? MOTION : GOOD);
+        const rows = model.rows;
+        if (rows.length === 1) {
+            const r = rows[0];
+            fittedText(ctx, r.stale ? "Offline" : r.active ? "Motion" : "Clear", 72, 90, "bold", 30, 14, 124, r.stale ? OFFLINE : r.active ? MOTION : GOOD);
+            fittedText(ctx, r.active || !r.ago ? r.name : `${r.name} · ${r.ago}`, 72, 118, "600", 15, 9, 124, r.low ? ALERT : "#cfcfcf");
+        } else {
+            fittedText(ctx, active ? `${model.activeCount} motion` : "Clear", 72, 90, "bold", 28, 14, 124, active ? MOTION : GOOD);
+            const names = rows.filter((r) => r.active).map((r) => r.name).join(", ");
+            fittedText(ctx, active ? names : `${model.total} sensors`, 72, 118, "600", 15, 9, 124, "#cfcfcf");
         }
         keyDots(ctx, model);
         return canvas.toDataURL("image/png");

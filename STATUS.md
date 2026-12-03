@@ -20,6 +20,8 @@ and helper 1.21.0 (`/sensors`). Update the helper on the Mac for Sensors.
   region, which Aqara's docs do not list; the Shortcuts command line refuses Home "Get state"
   ("Operation is not supported"). A Home automation pushing door events to the helper through a
   Shortcut was not tried. The Sensors widget would also need a presence view for the FP2.
+- **Onvis motion sensor (Thread)**: HomeKit over Thread only, so the helper cannot read it.
+  Also for the Home Assistant migration, with the Aqara sensors.
 
 Not possible without extra hardware or a rooted TV: the signal format and frame rate
 (4K 120, chroma, VRR, ALLM, QMS). The TV's network API refuses every call for them
