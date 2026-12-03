@@ -3623,6 +3623,10 @@ let private smartSourcesText(globals: obj) : string = jsNative
 [<Emit("(typeof ($0 || {}).state === 'string' ? $0.state : '')")>]
 let private npStateOf(info: obj) : string = jsNative
 
+/// The playing app, as "appId|name" (lower case).
+[<Emit("(String(($0 || {}).appId || '') + '|' + String(($0 || {}).app || '')).toLowerCase()")>]
+let private npAppOf(info: obj) : string = jsNative
+
 /// One Smart Panel on screen, and what it shows ("" for nothing yet).
 type SmartPanelInfo(context: string, device: string, isEncoder: bool, coordinates: Dto.Coordinates option) =
     member _.Context = context
@@ -3655,6 +3659,14 @@ let private smartTouchSeconds = 10.0
 let private smartPausedMinutes = 10.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
+
+/// The layout the TV and Now Playing call for ("auto" or "album"), and the one last applied:
+/// the layout changes only when this changes, so a layout picked with the layout key stays
+/// until the next change. The TV's input counts once it has held for 5 s.
+let mutable private smartWantLayout = ""
+let mutable private smartAppliedWant = ""
+let mutable private smartTvInput = ""
+let mutable private smartTvInputSince = DateTime.MinValue
 
 /// The first AC in Homebridge (accessory id), for a Smart Panel with no AC action seen.
 let mutable private smartFirstAc = ""
@@ -4068,10 +4080,72 @@ let private smartLive(state: PluginInnerState) =
             }
             |> Async.StartImmediate
 
-    let tvOn =
+    let tv =
         match tvStatusResults.TryGetValue tvUrl with
-        | true, (Ok tvs, _) -> TvStatus.pick tvs tvSetting.StatusTv |> Option.exists(fun tv -> tv.On)
-        | _ -> false
+        | true, (Ok tvs, _) -> TvStatus.pick tvs tvSetting.StatusTv
+        | _ -> None
+
+    let tvOn = tv |> Option.exists(fun tv -> tv.On)
+
+    // The layout for what is on: on the Apple TV's input, Apple Music playing → Album art,
+    // anything else playing (video) → Auto; another input or the TV off → Auto.
+    match tv with
+    | Some tv ->
+        let input = if tv.On then tv.Input |> Option.defaultValue "" else "off"
+
+        if input <> smartTvInput then
+            smartTvInput <- input
+            smartTvInputSince <- now
+
+        if (now - smartTvInputSince).TotalSeconds >= 5.0 then
+            let atvInput =
+                match tvSetting.StatusAtvInput with
+                | Some "none" -> None
+                | Some id -> Some id
+                | None ->
+                    let named =
+                        tvSetting.StatusInputNames
+                        |> Option.defaultValue [||]
+                        |> Array.tryFind(fun n -> n.Name.ToLower().Contains "apple tv")
+                        |> Option.map(fun n -> n.Id)
+
+                    named
+                    |> Option.orElse(
+                        tv.Inputs
+                        |> Array.tryFind(fun i -> i.Label.ToLower().Contains "apple tv")
+                        |> Option.map(fun i -> i.Id)
+                    )
+
+            if atvInput.IsNone || Some input <> atvInput then
+                smartWantLayout <- "auto"
+            else
+                // The Apple TV's app, from the TV Status answer (Now Playing's as a fallback).
+                let info =
+                    match npInfos.TryGetValue npUrl with
+                    | true, info -> info
+                    | _ -> null
+
+                let app =
+                    match tv.AtvAppId, tv.AtvApp with
+                    | None, None -> npAppOf info
+                    | id, name ->
+                        ((id |> Option.defaultValue "")
+                         + "|"
+                         + (name |> Option.defaultValue ""))
+                            .ToLower()
+
+                let music =
+                    app.Contains "tvmusic"
+                    || app.EndsWith "|music"
+                    || app.Contains "apple music"
+
+                let state = npStateOf info
+
+                if music then
+                    smartWantLayout <- "album"
+                elif app <> "|" && (state = "playing" || state = "") then
+                    smartWantLayout <- "auto"
+    | None -> ()
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
     let sceneLive =
@@ -4587,6 +4661,17 @@ let private smartAssign(state: PluginInnerState) =
 
     let live = smartLive state
     smartLastLive <- live
+
+    // The layout the TV and Now Playing call for, when that changes.
+    if smartWantLayout <> "" && smartWantLayout <> smartAppliedWant then
+        smartAppliedWant <- smartWantLayout
+
+        match
+            smartLayouts
+            |> Array.tryFindIndex(fun (id, _) -> id = smartWantLayout)
+        with
+        | Some i -> smartLayout <- i
+        | None -> ()
 
     // One or two Smart Panels: only the power cut, Now Playing and TV Status.
     let live =
