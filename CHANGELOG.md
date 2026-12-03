@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.5.0] - 2026-12-03
+
+- Sensors: a motion sensor's last motion time was off by the time zone's offset from UTC (e.g. "5h ago" for motion a minute ago in UTC+5:30)
+
 ## [1.26.4.0] - 2026-12-03
 
 - TV Status: shows Muted (a crossed-out speaker) while the TV is muted, on the status and volume screens

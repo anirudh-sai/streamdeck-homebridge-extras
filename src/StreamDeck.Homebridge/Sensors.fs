@@ -110,9 +110,13 @@ let comfort (fahrenheit: bool) (temp: float) (humidity: float option) =
         | Some h when h < 40.0 -> "Dry", "#ffb300"
         | _ -> "Comfortable", "#66bb6a"
 
+/// Epoch seconds of a time (a JS Date underneath: its instant, whatever the time zone).
+[<Emit("($0).getTime() / 1000")>]
+let private epochOf(time: DateTime) : float = jsNative
+
 /// "2m ago" from an epoch time.
 let private ago (now: DateTime) (epoch: float) =
-    let seconds = (now.ToUniversalTime() - DateTime(1970, 1, 1)).TotalSeconds - epoch
+    let seconds = epochOf now - epoch
 
     if seconds < 60.0 then "just now"
     elif seconds < 3600.0 then $"{int(seconds / 60.0)}m ago"
