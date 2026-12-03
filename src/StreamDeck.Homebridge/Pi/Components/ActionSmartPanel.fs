@@ -22,6 +22,7 @@ let private hint(text: string) =
 /// What a Smart Panel can fall back to when nothing needs it.
 let private idleChoices = [
     "auto", "Automatic"
+    "switch", "Layout key (switches the layout)"
     "scene", "Scene Status"
     "purifier", "Air Purifier"
     "sensors", "Sensors"
@@ -58,7 +59,10 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Otherwise each shows its When idle choice, or (Automatic) the next free reading, then the scene controls: bedroom, Movie Mode and one button per scene. No two show the same thing."
+        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Dials get the controls (Now Playing, TV, AC, purifier, scene picker); keys get readings (scene, sensors, energy totals, Sensor Readouts, purifier). No two show the same thing."
+
+    hint
+        "Layout key: pick it under When idle on one key. Each press moves to the next layout: Auto (Now Playing on a dial strip), Album art (the cover over a 2 x 2 block of keys), Now Playing (the cover plus skip and track keys, over all the keys) and Controls (bedroom, Movie Mode and the scenes on the keys)."
 
     hint
         "A Smart Panel works like the action it shows (a tap, press or turn does the same), and stays put for 10 s after you touch it. It uses the setups of your other actions: set up Now Playing, TV Status, Air Purifier, AC, Sensors and the Energy Totals (labelled Inverter Circuit and Power Circuit) once, on any page."

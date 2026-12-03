@@ -3665,6 +3665,13 @@ let private smartKindOf (action: string) (settings: obj) =
         Some "airquality"
     elif action = Domain.ActionName.Sensors then
         Some "sensors"
+    elif action = Domain.ActionName.Readout then
+        match Domain.tryParse<Domain.ActionSetting> settings with
+        | Some {
+                   AccessoryId = Some id
+                   CharacteristicType = Some t
+               } -> Some $"readout:{id}|{t}"
+        | _ -> None
     elif action = Domain.ActionName.EnergyTotal then
         let label =
             Domain.tryParse<Domain.ActionSetting> settings
@@ -3785,6 +3792,35 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
     // Scene Controller buttons from the shared scene setup: bedroom, Movie Mode, one scene.
     elif kind = "bedroom" || kind = "movie" || kind.StartsWith "scene:" then
         Some(Domain.ActionName.SceneController, box {| Control = kind |})
+    // Now Playing over the keys: a quarter of the cover, or a skip / track key.
+    elif kind.StartsWith "np:" then
+        let part = kind.Substring 3
+
+        let base' =
+            match smartSources.TryGetValue "nowplaying:Keypad" with
+            | true, (_, settings) -> settings
+            | _ ->
+                match smartSources.TryGetValue "nowplaying:Encoder" with
+                | true, (_, settings) -> settings
+                | _ -> emptyObj()
+
+        let overrides =
+            match part with
+            | "tl"
+            | "tr"
+            | "bl"
+            | "br" ->
+                box {|
+                    KeyDisplay = part
+                    KeyCommand = "play_pause"
+                |}
+            | command ->
+                box {|
+                    KeyDisplay = "button"
+                    KeyCommand = command
+                |}
+
+        Some(Domain.ActionName.NowPlaying, assignObj base' overrides)
     // The Sensors motion panel.
     elif kind = "motion" then
         let found =
@@ -4030,42 +4066,160 @@ let private smartLive(state: PluginInnerState) =
             "sensors"
     ]
 
-/// What an idle Smart Panel falls back to ("Automatic"), in order. Now Playing and TV Status
-/// only when picked: they give up their slot when nothing plays or the TV is off.
-let private smartFallback(state: PluginInnerState) = [
-    "scene"
-    "purifier"
-    "sensors"
-    "power"
-    "ac"
-    "airquality"
-    "inverter"
-    "motion"
-    "bedroom"
-    "movie"
-    match sharedScene state with
-    | Some cfg ->
-        for entry in cfg.Scenes do
-            "scene:" + entry.Id
-    | None -> ()
-]
+/// The layouts the layout key steps through: Now Playing on a dial strip (Auto), as cover art
+/// over 2 x 2 keys (Album art) or over all the keys with skip and track keys (Now Playing),
+/// or the scene controls on the keys (Controls).
+let private smartLayouts = [|
+    "auto", "Auto"
+    "album", "Album art"
+    "full", "Now Playing"
+    "controls", "Controls"
+|]
 
-/// What each Smart Panel should show ("" for nothing). The most important things go to the
-/// lowest slots; a panel already showing one of them keeps it (no shuffling); a panel touched
-/// in the last 10 s keeps what it shows; no two show the same thing.
+let mutable private smartLayout = 0
+
+/// What was live at the last assignment (for the log).
+let mutable private smartLastLive: string list = []
+
+/// Kinds a dial shows (controls first), and kinds a key shows (readings).
+let private smartDialKinds =
+    set [
+        "nowplaying"
+        "tvstatus"
+        "scene"
+        "purifier"
+        "ac"
+        "airquality"
+        "sensors"
+        "power"
+        "inverter"
+    ]
+
+let private smartKeySuits(kind: string) =
+    match kind with
+    | "ac"
+    | "airquality"
+    | "nowplaying" -> false
+    | _ -> true
+
+let private smartSuits (p: SmartPanelInfo) (kind: string) =
+    if p.IsEncoder then
+        smartDialKinds.Contains kind
+    else
+        smartKeySuits kind
+
+/// Where a live thing goes first: controls on a dial, readings on a key.
+let private smartPrefersDial(kind: string) =
+    kind = "nowplaying" || kind = "tvstatus" || kind = "purifier"
+
+/// The Sensor Readouts known, as kinds.
+let private smartReadouts() =
+    smartSources.Keys
+    |> Seq.filter(fun k -> k.StartsWith "readout:")
+    |> Seq.map(fun k -> k.Substring(0, k.LastIndexOf ':'))
+    |> Seq.distinct
+    |> Seq.sort
+    |> List.ofSeq
+
+/// What idle panels fall back to, in order. Now Playing and TV Status only when picked: they
+/// give up their slot when nothing plays or the TV is off.
+let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
+    let controls = [
+        "bedroom"
+        "movie"
+        match sharedScene state with
+        | Some cfg ->
+            for entry in cfg.Scenes do
+                "scene:" + entry.Id
+        | None -> ()
+    ]
+
+    if isEncoder then
+        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power"; "inverter" ]
+    else
+        let readings = [
+            "scene"
+            "sensors"
+            "power"
+            "purifier"
+            "motion"
+            yield! smartReadouts()
+            "inverter"
+        ]
+
+        if fst smartLayouts[smartLayout] = "controls" then
+            controls @ readings
+        else
+            readings @ controls
+
+/// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
+/// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
+let private smartNowPlayingKeys(panels: SmartPanelInfo list) =
+    let layout = fst smartLayouts[smartLayout]
+
+    if layout <> "album" && layout <> "full" then
+        []
+    else
+        let at =
+            panels
+            |> List.filter(fun p -> not p.IsEncoder)
+            |> List.choose(fun p -> p.Coordinates |> Option.map(fun c -> (c.column, c.row), p))
+            |> Map.ofList
+
+        let block =
+            [ 0; 1; 2 ]
+            |> List.tryFind(fun c ->
+                [ c, 0; c + 1, 0; c, 1; c + 1, 1 ]
+                |> List.forall(fun pos -> at.ContainsKey pos))
+
+        match block with
+        | None -> []
+        | Some c ->
+            let cover = [
+                at[(c, 0)], "np:tl"
+                at[(c + 1, 0)], "np:tr"
+                at[(c, 1)], "np:bl"
+                at[(c + 1, 1)], "np:br"
+            ]
+
+            let coverKeys = cover |> List.map(fun (p, _) -> p.Context) |> set
+
+            let buttons =
+                if layout = "full" then
+                    let others =
+                        at
+                        |> Map.toList
+                        |> List.sortBy(fun ((col, row), _) -> row, col)
+                        |> List.map snd
+                        |> List.filter(fun p -> not(coverKeys.Contains p.Context))
+
+                    List.zip
+                        (others |> List.truncate 4)
+                        ([ "np:skip_backward"; "np:skip_forward"; "np:previous"; "np:next" ]
+                         |> List.truncate(min 4 others.Length))
+                else
+                    []
+
+            cover @ buttons
+
+/// What each Smart Panel should show ("" for nothing; "switch" for the layout key). The most
+/// important things go to the lowest slots, controls to dials and readings to keys; a panel
+/// already showing one of them keeps it (no shuffling); a panel touched in the last 10 s keeps
+/// what it shows; no two show the same thing.
 let private smartAssign(state: PluginInnerState) =
     let now = DateTime.Now
 
-    let panels =
+    let all =
         smartPanels.Values
         |> Seq.sortBy(fun p -> p.Slot, p.Context)
         |> List.ofSeq
 
+    let switches, panels = all |> List.partition(fun p -> p.Idle = "switch")
     let cfg = sharedScene state
-    let fallback = smartFallback state
 
     let available (p: SmartPanelInfo) (kind: string) =
-        (smartSourceFor p.IsEncoder kind).IsSome
+        smartSuits p kind
+        && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
             | "scene" -> cfg.IsSome
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
@@ -4074,6 +4228,7 @@ let private smartAssign(state: PluginInnerState) =
             | _ -> true)
 
     let live = smartLive state
+    smartLastLive <- live
 
     // One or two Smart Panels: only the power cut, Now Playing and TV Status.
     let live =
@@ -4090,9 +4245,25 @@ let private smartAssign(state: PluginInnerState) =
         result[p.Context] <- kind
         used.Add kind |> ignore
 
+    for p in switches do
+        result[p.Context] <- "switch"
+
+    // Now Playing over the keys, while something plays.
+    if List.contains "nowplaying" live then
+        let keys = smartNowPlayingKeys panels
+
+        if not keys.IsEmpty then
+            for p, kind in keys do
+                give p kind
+
+            used.Add "nowplaying" |> ignore
+
     for p in panels do
         if
-            p.Current <> ""
+            not(result.ContainsKey p.Context)
+            && p.Current <> ""
+            && not(p.Current.StartsWith "np:")
+            && not(used.Contains p.Current)
             && (now - p.TouchedAt).TotalSeconds < smartTouchSeconds
         then
             give p p.Current
@@ -4115,46 +4286,57 @@ let private smartAssign(state: PluginInnerState) =
 
     for kind in wanted do
         if not(used.Contains kind) then
-            match free() |> List.tryFind(fun p -> available p kind) with
+            let suited = free() |> List.filter(fun p -> available p kind)
+
+            let preferred =
+                suited
+                |> List.tryFind(fun p -> p.IsEncoder = smartPrefersDial kind)
+                |> Option.orElse(List.tryHead suited)
+
+            match preferred with
             | Some p -> give p kind
             | None -> ()
 
-    // Idle: a panel's own choice first; then the most useful readings and controls, with
-    // panels already showing one of those keeping it (no shuffling).
+    // Idle: a panel's own choice first; then the most useful things for a key or a dial, with
+    // panels already showing one of those keeping it.
     for p in free() do
         if p.Idle <> "auto" && not(used.Contains p.Idle) && available p p.Idle then
             give p p.Idle
 
-    let desired =
-        let open' = free()
+    for isEncoder in [ true; false ] do
+        let open' = free() |> List.filter(fun p -> p.IsEncoder = isEncoder)
 
-        fallback
-        |> List.filter(fun k -> not(used.Contains k) && open' |> List.exists(fun p -> available p k))
-        |> List.truncate open'.Length
+        let desired =
+            smartFallback state isEncoder
+            |> List.filter(fun k -> not(used.Contains k) && open' |> List.exists(fun p -> available p k))
+            |> List.truncate open'.Length
 
-    for p in free() do
-        if
-            List.contains p.Current desired
-            && not(used.Contains p.Current)
-            && available p p.Current
-        then
-            give p p.Current
+        for p in open' do
+            if
+                List.contains p.Current desired
+                && not(used.Contains p.Current)
+                && available p p.Current
+            then
+                give p p.Current
 
-    for kind in desired do
-        if not(used.Contains kind) then
-            match free() |> List.tryFind(fun p -> available p kind) with
-            | Some p -> give p kind
-            | None -> ()
+        for kind in desired do
+            if not(used.Contains kind) then
+                match
+                    free()
+                    |> List.tryFind(fun p -> p.IsEncoder = isEncoder && available p kind)
+                with
+                | Some p -> give p kind
+                | None -> ()
 
     for p in free() do
         match
-            fallback
+            smartFallback state p.IsEncoder
             |> List.tryFind(fun k -> not(used.Contains k) && available p k)
         with
         | Some kind -> give p kind
         | None -> result[p.Context] <- ""
 
-    panels |> List.map(fun p -> p, result[p.Context])
+    all |> List.map(fun p -> p, result[p.Context])
 
 let private smartEvent (p: SmartPanelInfo) (action: string) (name: string) : Dto.Event = {
     action = action
@@ -4197,6 +4379,31 @@ let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
                 }
             )
 
+[<Import("renderSwitch", "../SmartPanelCanvas.js")>]
+let private smartSwitchImage(name: string, isEncoder: bool) : string = jsNative
+
+/// The layout key: the layout in use; a press moves to the next.
+let private smartDrawSwitch (state: PluginInnerState) (p: SmartPanelInfo) =
+    let name = snd smartLayouts[smartLayout]
+
+    if p.Placeholder <> name then
+        p.Placeholder <- name
+        let image = smartSwitchImage(name, p.IsEncoder)
+
+        if p.IsEncoder then
+            state.replyAgent.Post
+            <| PluginCommand.SetFeedback(p.Context, box {| canvas = image |})
+        else
+            state.replyAgent.Post
+            <| PluginCommand.SetImage(
+                p.Context,
+                {
+                    image = image
+                    target = None
+                    state = None
+                }
+            )
+
 /// Moves each Smart Panel to what it should show: the old action goes away and the new one
 /// appears on the panel (through post, as Stream Deck events).
 let mutable private smartLogged = ""
@@ -4212,14 +4419,22 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
                 $"""{p.Slot}{(if p.IsEncoder then "d" else "k")}={(if kind = "" then "-" else kind)}""")
             |> String.concat " "
 
-        $"""Smart Panels: {panels} | live: {String.concat "," (smartLive state)} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome}"""
+        $"""Smart Panels ({snd smartLayouts[smartLayout]}): {panels} | live: {String.concat "," smartLastLive} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome}"""
 
     if summary <> smartLogged then
         smartLogged <- summary
         state.replyAgent.Post <| PluginCommand.LogMessage summary
 
     for p, kind in assigned do
-        if kind <> p.Current then
+        if kind = "switch" then
+            if p.Current <> "switch" && p.Current <> "" && p.Action <> "" then
+                post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))
+
+            p.Current <- "switch"
+            p.Action <- ""
+            p.Settings <- null
+            smartDrawSwitch state p
+        elif kind <> p.Current then
             if p.Current <> "" && p.Action <> "" then
                 post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))
 
@@ -4350,6 +4565,20 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
         let skip = PluginEvent.Timer("", "smartnoop")
 
+        // The layout key: a press moves to the next layout.
+        let switchPressed(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p when p.Idle = "switch" ->
+                smartLayout <- (smartLayout + 1) % smartLayouts.Length
+                agent.Value.Post(PluginEvent.Timer("", "smart"))
+                true
+            | _ -> false
+
+        let isSwitch(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p -> p.Idle = "switch"
+            | _ -> false
+
         let touched(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with
             | true, p when p.Action <> "" ->
@@ -4366,6 +4595,16 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             p.Idle <- setting.Control |> Option.defaultValue "auto"
 
         match msg with
+        | PluginEvent.KeyUp(e, _)
+        | PluginEvent.DialUp(e, _) when isSmart e && isSwitch e ->
+            switchPressed e |> ignore
+            skip
+        | PluginEvent.TouchTap(e, _) when isSmart e && isSwitch e ->
+            switchPressed e |> ignore
+            skip
+        | PluginEvent.KeyDown(e, _)
+        | PluginEvent.DialDown(e, _) when isSmart e && isSwitch e -> skip
+        | PluginEvent.DialRotate(e, _) when isSmart e && isSwitch e -> skip
         | PluginEvent.WillAppear(e, payload) when isSmart e ->
             let p =
                 SmartPanelInfo(e.context, e.device, payload.controller = "Encoder", payload.coordinates)

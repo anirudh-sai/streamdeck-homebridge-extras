@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.30.0.0] - 2026-12-03
+
+- Smart Panel: a layout key (When idle: Layout key) steps through the layouts: Auto (Now Playing on a dial strip), Album art (the cover over a 2 x 2 block of keys), Now Playing (the cover plus skip back, skip forward, previous and next keys, over all the keys) and Controls (bedroom, Movie Mode and the scenes on the keys). Now Playing never takes a single key
+- Smart Panel: dials get the controls (Now Playing, TV Status, AC, purifier, the scene picker), keys the readings (scene, sensors, energy totals, Sensor Readouts, purifier readings); Sensor Readouts are now borrowed too
+
 ## [1.29.4.0] - 2026-12-03
 
 - Smart Panel: with more panels than readings, the rest show the scene controls (bedroom on / off, Movie Mode, one button per scene) and the Sensors motion panel instead of nothing; "When idle" offers these too
