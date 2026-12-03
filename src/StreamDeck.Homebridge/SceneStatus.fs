@@ -100,6 +100,10 @@ type View = {
     subTone: string
     saver: bool
     bedroom: string
+    /// Sleep mode is on (a moon in the top corner).
+    sleep: bool
+    /// The wake-up: "set" (an alarm clock in the top corner), "unset" or "" (not configured).
+    wake: string
 }
 
 /// Updates the tracking from the switches and works out what to show.
@@ -234,6 +238,14 @@ let evaluate
             | Some t when t > DateTime.MinValue -> ago t now
             | _ -> ""
 
+    let sleep = on cfg.SleepId = Some true
+
+    let wake =
+        match on cfg.WakeId with
+        | Some true -> "set"
+        | Some false -> "unset"
+        | None -> ""
+
     let view status label sub tone = {
         status = status
         label = label
@@ -243,6 +255,8 @@ let evaluate
         subTone = tone
         saver = powerCut
         bedroom = bedroom
+        sleep = sleep
+        wake = wake
     }
 
     let lockAge =
@@ -278,6 +292,17 @@ let evaluate
         | _ -> view "busy" "SETTING" "Setting scene…" "blue"
     elif pending then
         view "busy" "SETTING" "Setting scene…" "blue"
+    // No scene: sleep mode, or no wake-up set, is the state shown.
+    elif scenesOn.Length = 0 && sleep then
+        {
+            view "sleep" "SLEEP" "" "grey" with
+                name = "Sleep Mode"
+        }
+    elif scenesOn.Length = 0 && wake = "unset" then
+        {
+            view "warn" "NO ALARM" "" "grey" with
+                name = "Wake-up not set"
+        }
     elif scenesOn.Length = 0 then
         view "warn" "NO SCENE" "No scene switch is on" "grey"
     else
@@ -304,6 +329,8 @@ type ControlModel = {
     index: int
     count: int
     hint: string
+    sleep: bool
+    wake: string
 }
 
 let private emptyControl = {
@@ -320,6 +347,8 @@ let private emptyControl = {
     index = 0
     count = 0
     hint = ""
+    sleep = false
+    wake = ""
 }
 
 let private titleOr (label: string option) (fallback: string) =
@@ -382,6 +411,8 @@ let controlModel
                     else
                         ""
                 saver = powerCut
+                sleep = view.sleep
+                wake = view.wake
                 hint =
                     if kind = "movie" then
                         (if active then "Tap to turn off" else "Double tap or hold")

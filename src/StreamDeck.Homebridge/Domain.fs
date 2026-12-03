@@ -135,6 +135,10 @@ and SceneConfig = {
     SupplyId: string option
     /// On while the bedroom lights are off.
     BedroomOffId: string option
+    /// On while sleep mode is on (e.g. IsSleepOn).
+    SleepId: string option
+    /// On while a wake-up (alarm) is set (e.g. IsWakeUpSet).
+    WakeId: string option
 }
 
 let emptyActionSetting = {
@@ -183,6 +187,8 @@ let emptySceneConfig = {
     TriggerId = None
     SupplyId = None
     BedroomOffId = None
+    SleepId = None
+    WakeId = None
 }
 
 module ActionName =

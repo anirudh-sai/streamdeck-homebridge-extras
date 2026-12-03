@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.37.0.0] - 2026-12-04
+
+- Scene setup: Sleep and Wake-up set switches. Scene Status, Scene Controller, the Smart Panel and the Sensors scene panel show a moon while sleep mode is on and an alarm clock while a wake-up is set, in the top corner next to the scene; with no scene on, "Sleep Mode" or "Wake-up not set" is the state shown
+
 ## [1.36.5.0] - 2026-12-04
 
 - Faster response: the Homebridge and Now Playing reads run in the background, so presses and dial turns no longer wait behind the once-a-second refresh

@@ -266,6 +266,14 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     switchSelect all "Bedroom off" cfg.BedroomOffId (fun id -> change { cfg with BedroomOffId = id })
 
     hint "Power: on with mains power, off during a power cut. Bedroom off: on while the bedroom lights are off."
+
+    heading "Sleep and wake-up"
+
+    switchSelect all "Sleep" cfg.SleepId (fun id -> change { cfg with SleepId = id })
+    switchSelect all "Wake-up set" cfg.WakeId (fun id -> change { cfg with WakeId = id })
+
+    hint
+        "Sleep: on in sleep mode (a moon shows next to the scene). Wake-up set: on while a wake-up is set (an alarm clock shows). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
 ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) =

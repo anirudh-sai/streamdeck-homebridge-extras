@@ -1,12 +1,14 @@
 // Scene Status: draws the dial strip (200 x 100) and key (144 x 144). Transparent background
 // and haloed text, like the TV Status strip. The plugin builds the model (SceneStatus.fs):
-//   status   "set" | "busy" | "fail" | "warn" | "off" | "setup"
+//   status   "set" | "busy" | "fail" | "warn" | "off" | "setup" | "sleep"
 //   label    text of the status pill (SET, SETTING, FAILED...)
 //   title    top line ("Scene" or the action's label)
 //   name     scene name ("" for none)
 //   sub      line under the name ("" for none), subTone "grey" | "blue" | "red"
 //   saver    power cut: the orange energy saver line
 //   bedroom  "on" | "off" | "" (not configured)
+//   sleep    sleep mode on: a moon in the top corner
+//   wake     "set": an alarm clock in the top corner; "unset" | "" nothing
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
@@ -20,8 +22,88 @@ const TONE = {
     warn: "#ffcc00",
     off: "#757575",
     setup: "#757575",
+    sleep: "#7d7aff",
 };
 const SUB = { grey: GREY, blue: "#409cff", red: "#ff6961" };
+
+const SLEEP = "#7d7aff"; // system indigo, as the Sleep focus
+const ALARM = "#ff9f0a"; // system orange, as the Clock app's alarms
+
+/** Crescent moon (like SF Symbols moon.fill), filled; s is its height. */
+function moon(ctx, cx, cy, s, color) {
+    const r = s / 2;
+    const c = document.createElement("canvas");
+    c.width = c.height = Math.ceil(s) + 2;
+    const g = c.getContext("2d");
+    g.fillStyle = color;
+    g.beginPath();
+    g.arc(r + 1, r + 1, r, 0, Math.PI * 2);
+    g.fill();
+    g.globalCompositeOperation = "destination-out";
+    g.beginPath();
+    g.arc(r + 1 + r * 0.62, r + 1 - r * 0.42, r * 0.86, 0, Math.PI * 2);
+    g.fill();
+    ctx.drawImage(c, cx - r - 1, cy - r - 1);
+}
+
+/** Alarm clock (like SF Symbols alarm.fill): filled face, two bells, feet, dark hands. */
+function alarmClock(ctx, cx, cy, s, color) {
+    const r = s * 0.36;
+    const fy = cy + s * 0.06;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineCap = "round";
+    // Bells.
+    for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(cx + side * r * 0.86, fy - r * 0.92, r * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    // Feet.
+    ctx.lineWidth = Math.max(1.4, s * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.62, fy + r * 0.78);
+    ctx.lineTo(cx - r * 0.95, fy + r * 1.12);
+    ctx.moveTo(cx + r * 0.62, fy + r * 0.78);
+    ctx.lineTo(cx + r * 0.95, fy + r * 1.12);
+    ctx.stroke();
+    // Face.
+    ctx.beginPath();
+    ctx.arc(cx, fy, r * 1.04, 0, Math.PI * 2);
+    ctx.fill();
+    // Hands.
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+    ctx.lineWidth = Math.max(1.2, s * 0.075);
+    ctx.beginPath();
+    ctx.moveTo(cx, fy - r * 0.62);
+    ctx.lineTo(cx, fy);
+    ctx.lineTo(cx + r * 0.42, fy + r * 0.3);
+    ctx.stroke();
+    ctx.restore();
+}
+
+/**
+ * The sleep and wake-up icons, right-aligned to x in the top corner (moon, then alarm).
+ * Returns the width they take (0 for none).
+ */
+function cornerIcons(ctx, model, right, cy, s) {
+    const icons = [];
+    if (model.sleep) icons.push((x) => moon(ctx, x, cy, s * 0.86, SLEEP));
+    if (model.wake === "set") icons.push((x) => alarmClock(ctx, x, cy, s, ALARM));
+    if (icons.length === 0) return 0;
+    const gap = s * 0.3;
+    let x = right - s / 2;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.85)";
+    ctx.shadowBlur = 3;
+    for (const draw of icons.reverse()) {
+        draw(x);
+        x -= s + gap;
+    }
+    ctx.restore();
+    return icons.length * s + (icons.length - 1) * gap + 4;
+}
 
 /** Changes whenever the drawing would change. */
 export function signature(model) {
@@ -162,7 +244,8 @@ export function renderDial(model) {
     const tone = TONE[model.status] || TONE.off;
     dot(ctx, 12, 15, tone, 4);
     const pillW = model.label ? statusPill(ctx, model.label, 194, 6, 11, tone, true) : 0;
-    fittedText(ctx, model.title, 22, 19, "500", 12, 10, 166 - pillW, "#d0d0d0");
+    const iconsW = cornerIcons(ctx, model, 194 - pillW - (pillW ? 4 : 0), 14, 14);
+    fittedText(ctx, model.title, 22, 19, "500", 12, 10, 166 - pillW - iconsW, "#d0d0d0");
 
     if (model.status === "setup") {
         fittedText(ctx, model.sub, 8, 58, "bold", 15, 10, 184, GREY);
@@ -180,7 +263,8 @@ export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     const tone = TONE[model.status] || TONE.off;
     dot(ctx, 14, 20, tone, 5);
-    fittedText(ctx, model.title, 26, 25, "600", 15, 10, 110, "#d0d0d0");
+    const iconsW = cornerIcons(ctx, model, 136, 20, 18);
+    fittedText(ctx, model.title, 26, 25, "600", 15, 10, 110 - iconsW, "#d0d0d0");
 
     if (model.status === "setup") {
         ctx.textAlign = "center";
@@ -324,8 +408,10 @@ export function renderControlKey(model) {
         ctx.restore();
     }
     dot(ctx, 16, 20, tone, 5);
-    strongFitted(ctx, model.title || "", 28, 25, "600", 15, 10, 98, "#ffffff");
-    if (model.saver && (model.kind === "scene" || model.kind === "movie")) battery(ctx, 120, 20, 14);
+    const withBattery = model.saver && (model.kind === "scene" || model.kind === "movie");
+    if (withBattery) battery(ctx, 120, 20, 14);
+    const iconsW = cornerIcons(ctx, model, withBattery ? 114 : 136, 20, 18);
+    strongFitted(ctx, model.title || "", 28, 25, "600", 15, 10, iconsW ? (withBattery ? 114 : 136) - iconsW - 30 : 98, "#ffffff");
 
     if (model.kind === "setup") {
         ctx.textAlign = "center";
@@ -390,7 +476,8 @@ export function renderControlDial(model) {
     }
 
     const pillW = active && model.label ? statusPill(ctx, model.label, 194, 6, 11, tone, true) : 0;
-    fittedText(ctx, model.title || "", 22, 19, "500", 12, 10, 166 - pillW, "#d0d0d0");
+    const iconsW = cornerIcons(ctx, model, 194 - pillW - (pillW ? 4 : 0), 14, 14);
+    fittedText(ctx, model.title || "", 22, 19, "500", 12, 10, 166 - pillW - iconsW, "#d0d0d0");
 
     if (model.kind === "setup") {
         fittedText(ctx, model.hint || "Set up scenes", 8, 58, "bold", 15, 10, 184, GREY);

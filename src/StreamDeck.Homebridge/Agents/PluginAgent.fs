@@ -2939,7 +2939,15 @@ let private sensorWatch
             yield! cfg.Scenes |> Array.map(fun s -> s.Id)
             yield! cfg.Movie |> Option.map(fun m -> m.Id) |> Option.toList
             yield!
-                [ cfg.SetId; cfg.ExecutingId; cfg.TriggerId; cfg.SupplyId; cfg.BedroomOffId ]
+                [
+                    cfg.SetId
+                    cfg.ExecutingId
+                    cfg.TriggerId
+                    cfg.SupplyId
+                    cfg.BedroomOffId
+                    cfg.SleepId
+                    cfg.WakeId
+                ]
                 |> List.choose id
         ]
 
