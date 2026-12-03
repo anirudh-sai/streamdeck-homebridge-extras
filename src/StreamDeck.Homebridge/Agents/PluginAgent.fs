@@ -4766,7 +4766,7 @@ let private smartAssign(state: PluginInnerState) =
             not p.IsEncoder
             && p.Coordinates.IsSome
             && (match result.TryGetValue p.Context with
-                | true, k -> not(k.StartsWith "np:")
+                | true, k -> not(k.StartsWith "np:") && k <> "switch"
                 | _ -> false)
             && (now - p.TouchedAt).TotalSeconds >= smartTouchSeconds)
         |> List.sortBy(fun p -> p.Coordinates.Value.row, p.Coordinates.Value.column)
@@ -4776,8 +4776,59 @@ let private smartAssign(state: PluginInnerState) =
         |> List.map(fun p -> result[p.Context])
         |> List.sortBy(fun k -> groupOf k, k)
 
-    for p, k in List.zip movable kinds do
-        result[p.Context] <- k
+    // The air keys (purifier, its readings) together: in one row (side by side), else in a
+    // 2 x 2 corner; the last such place, as they come after power and sensors.
+    let isAir(k: string) =
+        k = "purifier" || k.StartsWith "aqi:"
+
+    let air = kinds |> List.filter isAir
+    let rest = kinds |> List.filter(isAir >> not)
+
+    let at(p: SmartPanelInfo) =
+        p.Coordinates.Value.row, p.Coordinates.Value.column
+
+    let block =
+        if air.Length < 2 then
+            None
+        else
+            let spots = movable |> List.map(fun p -> at p, p) |> Map.ofList
+
+            let rowRuns = [
+                for (r, c), _ in Map.toList spots do
+                    let run = [ for i in 0 .. air.Length - 1 -> r, c + i ]
+
+                    if run |> List.forall spots.ContainsKey then
+                        run
+            ]
+
+            let squares =
+                if air.Length > 4 then
+                    []
+                else
+                    [
+                        for (r, c), _ in Map.toList spots do
+                            let sq = [ r, c; r, c + 1; r + 1, c; r + 1, c + 1 ]
+
+                            if sq |> List.forall spots.ContainsKey then
+                                sq |> List.truncate air.Length
+                    ]
+
+            List.tryLast rowRuns
+            |> Option.orElse(List.tryLast squares)
+            |> Option.map(List.map(fun pos -> spots[pos]))
+
+    match block with
+    | Some airPanels ->
+        for p, k in List.zip airPanels air do
+            result[p.Context] <- k
+
+        let others = movable |> List.filter(fun p -> not(List.contains p airPanels))
+
+        for p, k in List.zip others rest do
+            result[p.Context] <- k
+    | None ->
+        for p, k in List.zip movable kinds do
+            result[p.Context] <- k
 
     all |> List.map(fun p -> p, result[p.Context])
 

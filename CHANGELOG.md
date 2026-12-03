@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.33.5.0] - 2026-12-03
+
+- Smart Panel keys: the air keys (purifier, PM2.5, PM10, filter) together, side by side in one row, else in a 2 x 2 corner; the layout key never moves
+
 ## [1.33.4.0] - 2026-12-03
 
 - Smart Panel keys: nothing a dial's home screen already shows: with the purifier (or Air Quality) on a dial, no air rating or PM2.5 key (PM10 and the filter still show)
