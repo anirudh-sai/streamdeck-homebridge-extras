@@ -1,8 +1,8 @@
 # Changelog
 
-## [1.36.3.0] - 2026-12-04
+## [1.36.4.0] - 2026-12-04
 
-- TV Status: "Screen Saver" as the Apple TV's app while its screensaver runs (a Homebridge accessory named Screen Saver, as Apple TV Enhanced adds, or the Apple TV's own screensaver app)
+- TV Status: "Screen Saver" as the Apple TV's app if it reports a screensaver app
 
 ## [1.36.2.0] - 2026-12-04
 

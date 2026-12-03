@@ -3337,56 +3337,17 @@ let private tvsPageName (action: TrackedAction) (context: string) =
     | _ -> "status"
 
 
-/// The Apple TV is on its screensaver: a Homebridge accessory named "Screen Saver" or
-/// "Screensaver" (as Apple TV Enhanced adds) is on or detecting, or the Apple TV reports a
-/// screensaver app.
-let mutable private screenSaverLogged = false
+/// The Apple TV is on its screensaver, when it reports a screensaver app. (Apple TV
+/// Enhanced's "Screensaver" switch is a remote key that starts it, not its state.)
+let private screenSaverOn (_: PluginInnerState) (tv: TvStatus.Tv) =
+    match tv.AtvAppId with
+    | Some id ->
+        let id = id.ToLower()
 
-let private screenSaverOn (state: PluginInnerState) (tv: TvStatus.Tv) =
-    if not screenSaverLogged && not state.serviceNames.IsEmpty then
-        screenSaverLogged <- true
-
-        let found =
-            state.serviceNames
-            |> Map.toList
-            |> List.filter(fun (_, n) -> n.ToLower().Replace(" ", "").Contains "screensaver")
-            |> List.map(fun (id, n) ->
-                let values =
-                    [ "On"; "MotionDetected"; "OccupancyDetected"; "ContactSensorState"; "Active" ]
-                    |> List.choose(fun c ->
-                        Climate.number state.characteristics id c
-                        |> Option.map(fun v -> $"{c}={v}"))
-                    |> String.concat ","
-
-                $"{n} ({values})")
-
-        state.replyAgent.Post
-        <| PluginCommand.LogMessage
-            $"""Screen saver accessories: {(if found.IsEmpty then "none" else String.concat "; " found)}"""
-
-    let fromHomebridge =
-        state.serviceNames
-        |> Map.exists(fun id name ->
-            let n = name.ToLower().Replace(" ", "")
-
-            n.Contains "screensaver"
-            && [ "On"; "MotionDetected"; "OccupancyDetected"; "ContactSensorState"; "Active" ]
-               |> List.exists(fun c ->
-                   match Climate.number state.characteristics id c with
-                   | Some v -> v > 0.0
-                   | None -> false))
-
-    let fromApp =
-        match tv.AtvAppId with
-        | Some id ->
-            let id = id.ToLower()
-
-            id.Contains "screensaver"
-            || id.Contains "idlescreen"
-            || id.Contains "aerial"
-        | None -> false
-
-    fromHomebridge || fromApp
+        id.Contains "screensaver"
+        || id.Contains "idlescreen"
+        || id.Contains "aerial"
+    | None -> false
 
 /// The TV with "Screen Saver" as the Apple TV's app while its screensaver runs.
 let private withScreenSaver (state: PluginInnerState) (tv: TvStatus.Tv) =
