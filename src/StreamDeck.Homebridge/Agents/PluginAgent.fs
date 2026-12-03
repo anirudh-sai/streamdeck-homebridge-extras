@@ -3665,6 +3665,10 @@ let private smartKindOf (action: string) (settings: obj) =
         Some "airquality"
     elif action = Domain.ActionName.Sensors then
         Some "sensors"
+    elif action = Domain.ActionName.Energy then
+        match Domain.tryParse<Domain.ActionSetting> settings with
+        | Some { PowerDevice = Some id } -> Some $"meter:{id}"
+        | _ -> None
     elif action = Domain.ActionName.Readout then
         match Domain.tryParse<Domain.ActionSetting> settings with
         | Some {
@@ -4131,10 +4135,10 @@ let private smartPrefersDial(kind: string) =
     || kind = "purifier"
     || kind = "scene"
 
-/// The Sensor Readouts known, as kinds.
+/// The Sensor Readouts and Energy meters known, as kinds.
 let private smartReadouts() =
     smartSources.Keys
-    |> Seq.filter(fun k -> k.StartsWith "readout:")
+    |> Seq.filter(fun k -> k.StartsWith "readout:" || k.StartsWith "meter:")
     |> Seq.map(fun k -> k.Substring(0, k.LastIndexOf ':'))
     |> Seq.distinct
     |> Seq.sort
@@ -4156,12 +4160,14 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     if isEncoder then
         [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power"; "inverter" ]
     else
-        let readings = [ "sensors"; "power"; "purifier"; "motion"; yield! smartReadouts(); "inverter" ]
+        // Keys: readings; the scene controls only in the Controls layout (the dial's scene
+        // switcher has the scenes and the bedroom lights).
+        let readings = [ "sensors"; "power"; "purifier"; "motion"; "inverter"; yield! smartReadouts() ]
 
         if fst smartLayouts[smartLayout] = "controls" then
             controls @ readings
         else
-            readings @ controls
+            readings @ [ "movie" ]
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.30.2.0] - 2026-12-03
+
+- Smart Panel keys: readings instead of scene buttons (the dial's scene switcher has the scenes and the bedroom lights): sensors, motion, the energy totals, the purifier and now each Energy meter (borrowed like the other setups); Movie Mode last. The bedroom and scene keys are in the Controls layout only
+
 ## [1.30.1.0] - 2026-12-03
 
 - Smart Panel: the scene is the scene switcher on a dial (press and turn) and the Sensors scene panel on a key, instead of Scene Status; keys show scene changes through the Sensors panel
