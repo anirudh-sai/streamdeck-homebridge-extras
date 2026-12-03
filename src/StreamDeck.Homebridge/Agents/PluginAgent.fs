@@ -4461,7 +4461,6 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             smartTotalKind
             yield! smartReadouts()
             "sensors"
-            "scenepanel"
             "motion"
             "purifier"
             "aqi:0"
@@ -4543,14 +4542,31 @@ let private smartAssign(state: PluginInnerState) =
     let result = System.Collections.Generic.Dictionary<string, string>()
     let used = System.Collections.Generic.HashSet<string>()
 
+    // What a panel shows on screen: two panels never show the same thing, whatever the kinds.
+    let shows = System.Collections.Generic.HashSet<string>()
+
+    let showsOf (isEncoder: bool) (kind: string) =
+        match kind with
+        // The scene status: the Sensors scene panel, the scene key; the scene dial at rest
+        // shows the sensor status.
+        | "scenepanel"
+        | "scenekey" -> [ "scenestatus" ]
+        | "scene" when isEncoder -> [ "scene"; "sensors" ]
+        | "scene" -> [ "scenestatus" ]
+        // The purifier's air rating: its main key, its first info page.
+        | "purifier" when not isEncoder -> [ "airrating" ]
+        | "aqi:0" -> [ "airrating" ]
+        // One total.
+        | "inverter"
+        | "power" -> [ "total" ]
+        | k -> [ k ]
+
     let available (p: SmartPanelInfo) (kind: string) =
-        smartSuits p kind
+        not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
+        && smartSuits p kind
         && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
             | "scene" -> cfg.IsSome
-            // One total at a time.
-            | "power" -> not(used.Contains "inverter")
-            | "inverter" -> not(used.Contains "power")
             // The scene dial shows the sensor status: no second sensors dial.
             | "sensors" when p.IsEncoder -> cfg.IsNone
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
@@ -4577,16 +4593,19 @@ let private smartAssign(state: PluginInnerState) =
 
 
     let give (p: SmartPanelInfo) kind =
-        result[p.Context] <- kind
-        used.Add kind |> ignore
+        let what = showsOf p.IsEncoder kind
 
-        // The scene dial shows the sensor status while it is not touched: no sensors key too.
-        // The purifier's main key shows its air rating: no rating key too.
-        if kind = "scene" && p.IsEncoder then
-            used.Add "sensors" |> ignore
+        if
+            kind.StartsWith "np:"
+            || kind = "switch"
+            || not(what |> List.exists shows.Contains)
+        then
+            result[p.Context] <- kind
+            used.Add kind |> ignore
 
-        if kind = "purifier" && not p.IsEncoder then
-            used.Add "aqi:0" |> ignore
+            if not(kind.StartsWith "np:") && kind <> "switch" then
+                for w in what do
+                    shows.Add w |> ignore
 
     for p in switches do
         result[p.Context] <- "switch"
@@ -4698,7 +4717,10 @@ let private smartAssign(state: PluginInnerState) =
             |> List.tryFind(fun k -> not(used.Contains k) && available p k)
         with
         | Some kind -> give p kind
-        | None -> result[p.Context] <- ""
+        | None -> ()
+
+        if not(result.ContainsKey p.Context) then
+            result[p.Context] <- ""
 
     // Keys in groups, in reading order: power, then sensors and air, then the scene controls.
     let groupOf(kind: string) =

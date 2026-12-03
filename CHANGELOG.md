@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.33.2.0] - 2026-12-03
+
+- Smart Panel: two panels never show the same thing: the scene status (scene key, scene panel), the sensor status (scene dial at rest, sensors), the air rating (purifier key, rating key) and the totals each count once, checked on every assignment
+- Smart Panel keys: the scene key, not the scene panel
+
 ## [1.33.1.0] - 2026-12-03
 
 - Smart Panel: a room the Sensors panel rates Warm or Hot, with the AC off, brings the AC controls to a dial; works without an AC action set up (the first AC in Homebridge). The AC is no longer an idle filler (off, it shows its main-power warning)
