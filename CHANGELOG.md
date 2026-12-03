@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.32.5.0] - 2026-12-03
+
+- Smart Panel: one total, the Inverter Circuit unless the Power Circuit draws more
+- Smart Panel keys: the purifier's filter life only when it is below 15 %
+
 ## [1.32.4.0] - 2026-12-03
 
 - Smart Panel: the Inverter Circuit only during a power cut (the power switch off for 10 s; a brief blip no longer counts), not as an everyday reading

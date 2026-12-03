@@ -3679,6 +3679,9 @@ let private smartTotalsPlugs() =
     |> Seq.distinct
     |> Array.ofSeq
 
+/// The total shown on keys: the Inverter Circuit, unless the Power Circuit draws more.
+let mutable private smartTotalKind = "inverter"
+
 /// Meters (kinds) of those plugs drawing over 200 W (kept 30 s): only they show.
 let mutable private smartActiveMeters: Set<string> = Set.empty
 
@@ -4234,6 +4237,26 @@ let private smartLive(state: PluginInnerState) =
 
         smartActiveMeters <- active
 
+        // The two totals from their plugs' latest readings.
+        let totalOf(prefix: string) =
+            smartSources
+            |> Seq.tryFind(fun (KeyValue(key, _)) -> key.StartsWith prefix)
+            |> Option.bind(fun (KeyValue(_, (_, settings))) -> Domain.tryParse<Domain.ActionSetting> settings)
+            |> Option.bind(fun st -> st.PowerDeviceList)
+            |> Option.map(fun plugs ->
+                plugs
+                |> Array.sumBy(fun plug ->
+                    match energyResults.TryGetValue $"{meterUrl}|device={Uri.EscapeDataString plug.Id}" with
+                    | true, (Energy.Readings power, _) -> power.Watts |> Option.defaultValue 0.0
+                    | _ -> 0.0))
+
+        smartTotalKind <-
+            match totalOf "inverter:", totalOf "power:" with
+            | Some inv, Some pow when pow > inv -> "power"
+            | Some _, _ -> "inverter"
+            | None, Some _ -> "power"
+            | None, None -> "inverter"
+
     // Energy meters with a Smart Panel mark: the busiest one above it (one key). It stays
     // while above 80 % of the mark for 30 s after it was last above it.
     let meterLive =
@@ -4388,13 +4411,13 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     let controls = [ "scenekey"; "movie" ]
 
     if isEncoder then
-        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power" ]
+        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; smartTotalKind ]
     else
         // Keys: readings (plugs only while they draw power), then the scene controls; in the
         // Controls layout the scene controls first.
         // The Inverter Circuit only during a power cut (live).
         let readings = [
-            "power"
+            smartTotalKind
             yield! smartReadouts()
             "sensors"
             "scenepanel"
@@ -4487,6 +4510,11 @@ let private smartAssign(state: PluginInnerState) =
             | "sensors" when p.IsEncoder -> cfg.IsNone
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
             | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
+            // Filter life only when it is low (it barely changes).
+            | "aqi:3" ->
+                purifierLayoutFor state (smartSetting "purifier")
+                |> Option.bind(fun layout -> (Purifier.view state.characteristics layout).FilterLife)
+                |> Option.exists(fun life -> life < 15.0)
             // Not while a dial shows the scene switcher.
             | "scenekey" -> cfg.IsSome && not(used.Contains "scene")
             | k when k.StartsWith "scene:" -> cfg.IsSome
