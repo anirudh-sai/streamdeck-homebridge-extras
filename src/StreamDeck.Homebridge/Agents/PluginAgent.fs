@@ -3646,6 +3646,10 @@ let mutable private smartSensorsSeen = ""
 let mutable private smartSensorsUntil = DateTime.MinValue
 let mutable private smartLastPlaying = DateTime.MinValue
 
+/// Energy meters above their Smart Panel mark: until when they stay shown.
+let private smartMeterUntil =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
 let private smartCheckedAt =
     System.Collections.Generic.Dictionary<string, DateTime>()
 
@@ -4068,6 +4072,61 @@ let private smartLive(state: PluginInnerState) =
             now < smartSensorsUntil
         | _ -> false
 
+    // Energy meters with a Smart Panel mark: the busiest one above it (one key). It stays
+    // while above 80 % of the mark for 30 s after it was last above it.
+    let meterLive =
+        smartSources
+        |> Seq.choose(fun (KeyValue(key, (_, settings))) ->
+            if key.StartsWith "meter:" then
+                Some(key.Substring(0, key.LastIndexOf ':'), settings)
+            else
+                None)
+        |> Seq.distinctBy fst
+        |> Seq.choose(fun (kind, settings) ->
+            match Domain.tryParse<Domain.ActionSetting> settings with
+            | Some({
+                       SmartAbove = Some mark
+                       PowerDevice = Some device
+                   } as setting) ->
+                let url = Domain.helperBase state.globals setting
+                let key = $"{url}|device={Uri.EscapeDataString device}"
+
+                let stale =
+                    match energyResults.TryGetValue key with
+                    | true, (_, at) -> (now - at).TotalSeconds >= maxAge
+                    | _ -> true
+
+                if url <> "" && stale && not(energyInFlight.Contains key) then
+                    energyInFlight.Add key |> ignore
+
+                    async {
+                        let! result = Energy.fetchPower url $"device={Uri.EscapeDataString device}"
+                        energyResults[key] <- (result, DateTime.Now)
+                        energyInFlight.Remove key |> ignore
+                    }
+                    |> Async.StartImmediate
+
+                let watts =
+                    match energyResults.TryGetValue key with
+                    | true, (Energy.Readings power, _) -> power.Watts |> Option.defaultValue 0.0
+                    | _ -> 0.0
+
+                if watts > mark then
+                    smartMeterUntil[kind] <- now.AddSeconds smartEventSeconds
+
+                let shown =
+                    watts > mark
+                    || (watts > mark * 0.8
+                        && (match smartMeterUntil.TryGetValue kind with
+                            | true, until -> until > now
+                            | _ -> false))
+
+                if shown then Some(kind, watts) else None
+            | _ -> None)
+        |> Seq.sortByDescending snd
+        |> Seq.tryHead
+        |> Option.map fst
+
     [
         if now < smartInverterUntil then
             "inverter"
@@ -4081,6 +4140,9 @@ let private smartLive(state: PluginInnerState) =
             "purifier"
         if sensorsLive then
             "sensors"
+        match meterLive with
+        | Some kind -> kind
+        | None -> ()
     ]
 
 /// The layouts the layout key steps through: Now Playing on a dial strip (Auto), as cover art

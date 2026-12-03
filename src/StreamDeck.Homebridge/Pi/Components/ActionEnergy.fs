@@ -222,6 +222,27 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
         readingChecklist model dispatch
 
+        Pi.input "Smart Panel" [
+            prop.type' "number"
+            prop.placeholder "never"
+            prop.title "Shown on a Smart Panel key while it draws more than this many watts"
+            prop.value(
+                model.ActionSetting.SmartAbove
+                |> Option.map string
+                |> Option.defaultValue ""
+            )
+            prop.onChange(fun (value: string) ->
+                let watts =
+                    match System.Double.TryParse value with
+                    | true, w when w >= 0.0 -> Some w
+                    | _ -> None
+
+                dispatch <| PiMsg.ChangeSmartAbove watts)
+        ]
+
+        hint
+            "Smart Panel: the watts above which this plug shows on a Smart Panel key (e.g. 10 for \"while it is on\", 200 for heavy use). Blank: never. One key shows the busiest plug above its mark."
+
     hint
         "The helper on the Homebridge Mac (tools/nowplaying-helper) reads the plugs itself: Tapo (incl. Matter models), Tuya and WiZ sockets, and Homebridge accessories with Eve power readings. A reading a plug does not report is calculated from the other two (P = V × I) and marked ≈. Tapo kWh is today's."
 ]

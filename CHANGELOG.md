@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.31.0.0] - 2026-12-03
+
+- Energy meter: a Smart Panel setting, the watts above which the plug shows on a Smart Panel key (e.g. 10 for "while it is on", 200 for heavy use). One key shows the busiest plug above its mark, and keeps it while it is above 80 % of the mark for 30 s
+- Smart Panel keys: the Sensors scene panel is one of the readings again; an empty key says which setups it is waiting for
+
 ## [1.30.4.0] - 2026-12-03
 
 - Smart Panel keys: the Sensors scene panel (scene, power, bedroom) is one of the readings again; an empty key says which setups it is waiting for

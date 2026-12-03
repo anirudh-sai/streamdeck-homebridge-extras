@@ -386,6 +386,17 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ChangeSmartAbove watts ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        SmartAbove = watts
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeSlot slot ->
         let model' = {
             model with

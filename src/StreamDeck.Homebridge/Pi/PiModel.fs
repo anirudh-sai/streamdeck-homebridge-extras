@@ -57,6 +57,7 @@ type PiMsg =
     /// What one button shows and does (ActionSetting.Control). None: Dynamic.
     | ChangeControl of control: string option
     | ChangeSlot of slot: int option
+    | ChangeSmartAbove of watts: float option
     | ChangeHelperUrl of url: string option
     | ChangeHelperLogin of user: string option * password: string option
     | SelectAcKey of acKey: string option

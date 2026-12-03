@@ -54,6 +54,8 @@ and ActionSetting = {
     MainSwitchId: string option
     /// Energy only: the readings to show, from W, V, A and kWh, in that order. None: all.
     EnergyReadings: string[] option
+    /// Energy meter only: shown on a Smart Panel key while it draws more than this (W).
+    SmartAbove: float option
     /// Energy only: the helper's id of the plug (tapo:..., tuya:..., wiz:..., hap:...).
     /// None: the Homebridge accessory in AccessoryId (settings from before 1.15).
     PowerDevice: string option
@@ -148,6 +150,7 @@ let emptyActionSetting = {
     AcKey = None
     MainSwitchId = None
     EnergyReadings = None
+    SmartAbove = None
     PowerDevice = None
     PowerDeviceName = None
     InputOrder = None
