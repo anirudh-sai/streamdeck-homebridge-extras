@@ -291,3 +291,10 @@ let renderDial(model: obj) : string = jsNative
 /// 144 x 144 PNG data URL for a key.
 [<Import("renderKey", "./SensorsCanvas.js")>]
 let renderKey(model: obj) : string = jsNative
+
+/// The mains supply panel (dial strip / key).
+[<Import("renderSupplyDial", "./SensorsCanvas.js")>]
+let renderSupplyDial(model: obj) : string = jsNative
+
+[<Import("renderSupplyKey", "./SensorsCanvas.js")>]
+let renderSupplyKey(model: obj) : string = jsNative

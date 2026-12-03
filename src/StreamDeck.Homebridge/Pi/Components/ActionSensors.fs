@@ -168,6 +168,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
         "motion", "Motion panel"
         "scene", "Scene panel"
         "doors", "Doors panel"
+        "supply", "Power supply panel"
     ]
 
     Pi.input "Label" [

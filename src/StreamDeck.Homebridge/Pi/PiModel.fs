@@ -105,6 +105,7 @@ let init isDevMode =
                 Scene = None
                 SmartSources = None
                 SmartOrder = None
+                Supply = None
             }
             GlobalsLoaded = false
             Client = Error null

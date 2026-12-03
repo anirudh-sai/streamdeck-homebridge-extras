@@ -21,6 +21,8 @@ type GlobalSettings = {
     SmartSources: string option
     /// Smart Panel: where each thing first showed, per layout (JSON: "layout|d|kind" → slot).
     SmartOrder: string option
+    /// The mains supply: its state and since when, and the last outage (JSON).
+    Supply: string option
 }
 
 and ActionSetting = {

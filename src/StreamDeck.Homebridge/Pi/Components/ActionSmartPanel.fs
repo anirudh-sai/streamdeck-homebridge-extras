@@ -34,6 +34,7 @@ let private idleChoices = [
     "nowplaying", "Now Playing"
     "motion", "Sensors: motion"
     "doors", "Sensors: doors"
+    "supply", "Sensors: power supply"
     "scenepanel", "Sensors: scene"
     "aqi:1", "Purifier: PM2.5"
     "scenekey", "Scene key (one key for every scene)"

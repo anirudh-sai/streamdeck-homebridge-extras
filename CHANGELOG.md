@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.36.2.0] - 2026-12-04
+
+- Sensors: a Power supply panel (Show, and in the tap cycle after the scene): mains on and for how long (with the last outage), or a power cut and how long it has lasted; kept across restarts
+- Smart Panel: the power supply panel as a key or dial when there is nothing else; dials can also take a second purifier dial held on its air page, and the sensors' motion and door panels, so the strip is never empty
+
+## [1.35.5.0] - 2026-12-04
+
+- Smart Panel dials are never empty: they are filled first, from everything a dial can show (scene, purifier, air quality, the totals, TV Status, Now Playing, sensors, then the AC)
+- Smart Panel keys: TV Status (on, off, input) instead of an empty key
+
+## [1.35.3.0] - 2026-12-04
+
+- Smart Panel: with the TV off or its screen off, anything playing switches to the Now Playing layout (the cover with skip and track keys), whatever the input
+
 ## [1.35.2.0] - 2026-12-04
 
 - Air Purifier dial: Night mode and continuous monitoring on press and turn, as the TV input picker: turning while pressed picks one (each shows ON or OFF), the release toggles it. No more double tap for continuous monitoring, and no Night mode by a stray turn

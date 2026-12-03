@@ -457,3 +457,65 @@ export function renderKey(model) {
     keyDots(ctx, model);
     return canvas.toDataURL("image/png");
 }
+
+// Power supply ---------------------------------------------------------------
+
+/** Lightning bolt, centred on (cx, cy), height s. */
+function boltIcon(ctx, cx, cy, s, color) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx + s * 0.08, cy - s * 0.5);
+    ctx.lineTo(cx - s * 0.3, cy + s * 0.06);
+    ctx.lineTo(cx - s * 0.02, cy + s * 0.06);
+    ctx.lineTo(cx - s * 0.1, cy + s * 0.5);
+    ctx.lineTo(cx + s * 0.3, cy - s * 0.08);
+    ctx.lineTo(cx + s * 0.02, cy - s * 0.08);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
+/**
+ * The mains supply. model: { title, on (true / false / null: unknown), since (how long in this
+ * state, "" if not known), lastOutage ("" if none seen) }.
+ */
+export function renderSupplyDial(model) {
+    const [canvas, ctx] = newCanvas(200, 100);
+    ctx.textAlign = "left";
+    if (model.on == null) {
+        topRow(ctx, model.title, OFFLINE, "", GREY);
+        fittedText(ctx, "Supply not known", 8, 60, "bold", 20, 13, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    const color = model.on ? GOOD : ALERT;
+    topRow(ctx, model.title, color, model.on ? "Mains on" : "POWER CUT", color);
+    legibleText(ctx, model.on ? "On for" : "Outage", 8, 38, `600 11px ${FONT}`, GREY);
+    fittedText(ctx, model.since || "—", 8, 74, "bold", 34, 18, model.on ? 118 : 184, model.on ? "#ffffff" : ALERT);
+    if (model.on && model.lastOutage) {
+        ctx.textAlign = "right";
+        legibleText(ctx, "Last cut", 194, 38, `600 11px ${FONT}`, GREY);
+        fittedText(ctx, model.lastOutage, 194, 70, "bold", 20, 12, 70, "#ffffff");
+        ctx.textAlign = "left";
+    }
+    if (!model.on) legibleText(ctx, "On the inverter", 8, 94, `500 11px ${FONT}`, GREY);
+    return canvas.toDataURL("image/png");
+}
+
+export function renderSupplyKey(model) {
+    const [canvas, ctx] = newCanvas(144, 144);
+    ctx.textAlign = "center";
+    if (model.on == null) {
+        keyTile(ctx, false, ACCENT);
+        fittedText(ctx, model.title, 72, 52, "600", 18, 11, 124, "#d0d0d0");
+        fittedText(ctx, "Not known", 72, 88, "bold", 18, 11, 124, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    const color = model.on ? GOOD : ALERT;
+    keyTile(ctx, !model.on, ALERT);
+    boltIcon(ctx, 72, 32, 40, color);
+    fittedText(ctx, model.on ? "Mains on" : "Power cut", 72, 88, "bold", 26, 12, 124, color);
+    const line = model.since ? (model.on ? `for ${model.since}` : `${model.since} outage`) : "";
+    fittedText(ctx, line, 72, 118, "600", 16, 10, 124, "#cfcfcf");
+    return canvas.toDataURL("image/png");
+}

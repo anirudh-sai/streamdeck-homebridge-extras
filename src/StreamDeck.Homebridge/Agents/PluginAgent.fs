@@ -2267,6 +2267,9 @@ let private sharedScene(state: PluginInnerState) =
 /// Sensors panels: contexts showing the scene panel (the motion panel is sensorMotionPanel).
 let private sensorScenePanel = System.Collections.Generic.HashSet<string>()
 
+/// Sensors panels: contexts showing the power supply panel.
+let private sensorSupplyPanel = System.Collections.Generic.HashSet<string>()
+
 /// The setup and tracking a Scene Status action, or a Sensors scene panel, uses: the shared
 /// setup (one tracking for all), else the action's own (settings from 1.26.0.0).
 let private sceneSource (state: PluginInnerState) (context: string) =
@@ -2287,6 +2290,76 @@ let private sceneSource (state: PluginInnerState) (context: string) =
 
 /// What a Scene Status action or Sensors scene panel shows now. Greyed out (offline) like
 /// the readouts when Homebridge has not answered for 3 poll intervals.
+/// The mains supply (the shared scene setup's Power switch): on or off, since when, and how
+/// long the last outage lasted. Kept in the global settings, so a restart keeps "since".
+let mutable private supplyOn: bool option = None
+let mutable private supplySince = DateTime.MinValue
+let mutable private supplyLastOutage = 0.0
+let mutable private supplyDirty = false
+let mutable private supplyStored: (bool * DateTime * float) option = None
+
+/// Short "how long": 45s, 12m, 3h 12m, 2d 4h.
+let private shortDuration(seconds: float) =
+    let s = int(max 0.0 seconds)
+
+    if s < 60 then
+        $"{s}s"
+    elif s < 3600 then
+        $"{s / 60}m"
+    elif s < 86400 then
+        let m = (s % 3600) / 60
+        if m = 0 then $"{s / 3600}h" else $"{s / 3600}h {m}m"
+    else
+        let h = (s % 86400) / 3600
+        if h = 0 then $"{s / 86400}d" else $"{s / 86400}d {h}h"
+
+/// Notes the supply now: a change starts a new "since" (an outage that ends is remembered).
+let private noteSupply(state: PluginInnerState) =
+    match
+        sharedScene state
+        |> Option.bind(fun cfg -> SceneStatus.isOn state.characteristics cfg.SupplyId)
+    with
+    | Some on when supplyOn <> Some on ->
+        let now = DateTime.Now
+
+        match supplyOn, supplyStored with
+        | None, Some(storedOn, since, last) ->
+            // First reading after a start: the stored state goes on if it is the same.
+            supplySince <- if storedOn = on then since else now
+            supplyLastOutage <- last
+        | None, None -> supplySince <- now
+        | Some false, _ ->
+            supplyLastOutage <- (now - supplySince).TotalSeconds
+            supplySince <- now
+        | Some _, _ -> supplySince <- now
+
+        supplyOn <- Some on
+        supplyDirty <- true
+    | _ -> ()
+
+/// What the supply panel draws.
+let private supplyModel(state: PluginInnerState) : obj =
+    noteSupply state
+    let now = DateTime.Now
+
+    box {|
+        title = "Power"
+        on =
+            match supplyOn with
+            | Some on -> box on
+            | None -> null
+        since =
+            if supplySince = DateTime.MinValue then
+                ""
+            else
+                shortDuration (now - supplySince).TotalSeconds
+        lastOutage =
+            if supplyLastOutage > 0.0 then
+                shortDuration supplyLastOutage
+            else
+                ""
+    |}
+
 let private sceneView (state: PluginInnerState) (context: string) =
     sceneSource state context
     |> Option.map(fun (setting, key) ->
@@ -2703,13 +2776,14 @@ let private sensorFixed = System.Collections.Generic.Dictionary<string, string>(
 
 let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
     match setting.Control with
-    | Some("main" | "motion" | "scene" | "doors" as panel) -> sensorFixed[context] <- panel
+    | Some("main" | "motion" | "scene" | "doors" | "supply" as panel) -> sensorFixed[context] <- panel
     | _ -> sensorFixed.Remove context |> ignore
 
 /// The panel a Sensors action picked with taps: "main", "motion" or "scene" (or its Show).
 let private sensorChosenPanel(context: string) =
     match sensorFixed.TryGetValue context with
     | true, panel -> panel
+    | _ when sensorSupplyPanel.Contains context -> "supply"
     | _ when sensorScenePanel.Contains context -> "scene"
     | _ when sensorMotionPanel.Contains context -> "motion"
     | _ -> "main"
@@ -3086,6 +3160,13 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
             let isSensors = setting.SensorList.IsSome
 
+            // Sensors: the supply panel draws the mains supply.
+            let supply =
+                if isSensors && sensorPanel context = "supply" then
+                    Some(supplyModel state)
+                else
+                    None
+
             // Sensors: the scene panel draws the shared scene setup instead.
             let scene =
                 if isSensors && sensorPanel context = "scene" then
@@ -3094,28 +3175,31 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                     None
 
             let signature =
-                match scene with
-                | Some view -> "scene" + SceneStatus.signature view
-                | None when isSensors -> Sensors.signature model
-                | None -> Energy.signature model
+                match supply, scene with
+                | Some m, _ -> "supply" + Sensors.signature m
+                | _, Some view -> "scene" + SceneStatus.signature view
+                | _ when isSensors -> Sensors.signature model
+                | _ -> Energy.signature model
 
             if signature <> action.LastRendered then
                 if action.IsEncoder then
                     let canvas =
-                        match scene with
-                        | Some view -> SceneStatus.renderDial view
-                        | None when isSensors -> Sensors.renderDial model
-                        | None -> Energy.renderDial model
+                        match supply, scene with
+                        | Some m, _ -> Sensors.renderSupplyDial m
+                        | _, Some view -> SceneStatus.renderDial view
+                        | _ when isSensors -> Sensors.renderDial model
+                        | _ -> Energy.renderDial model
 
                     state.replyAgent.Post
                     <| PluginCommand.SetFeedback(context, box {| canvas = canvas |})
                 else
                     let image: Dto.SetImagePayload = {
                         image =
-                            (match scene with
-                             | Some view -> SceneStatus.renderKey view
-                             | None when isSensors -> Sensors.renderKey model
-                             | None -> Energy.renderKey model)
+                            (match supply, scene with
+                             | Some m, _ -> Sensors.renderSupplyKey m
+                             | _, Some view -> SceneStatus.renderKey view
+                             | _ when isSensors -> Sensors.renderKey model
+                             | _ -> Energy.renderKey model)
                         target = None
                         state = None
                     }
@@ -3660,6 +3744,9 @@ let private setProp (o: obj) (key: string) (value: obj) : unit = jsNative
 [<Emit("({})")>]
 let private emptyObj() : obj = jsNative
 
+[<Emit("(typeof ($0 || {}).Supply === 'string' ? $0.Supply : '')")>]
+let private supplyText(globals: obj) : string = jsNative
+
 [<Emit("(typeof ($0 || {}).SmartOrder === 'string' ? $0.SmartOrder : '')")>]
 let private smartOrderText(globals: obj) : string = jsNative
 
@@ -3846,12 +3933,27 @@ let private smartSave(state: PluginInnerState) =
         for KeyValue(key, slot) in smartOrder do
             setProp order key (box slot)
 
+        supplyDirty <- false
+
+        let supply =
+            match supplyOn with
+            | Some on ->
+                toJson(
+                    box {|
+                        on = on
+                        since = supplySince.ToString("o")
+                        lastOutage = supplyLastOutage
+                    |}
+                )
+            | None -> null
+
         let raw =
             assignObj
                 smartGlobalsRaw
                 (box {|
                     SmartSources = toJson all
                     SmartOrder = toJson order
+                    Supply = supply
                 |})
 
         smartGlobalsRaw <- raw
@@ -3926,6 +4028,22 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
             resave <- true
 
     let order = parseJsonObj(smartOrderText raw)
+
+    // The supply as saved, used once the first reading after a start agrees with it.
+    if supplyOn.IsNone && supplyStored.IsNone then
+        let saved = parseJsonObj(supplyText raw)
+
+        match getProp saved "on", getProp saved "since" with
+        | :? bool as on, (:? string as since) ->
+            let last =
+                match getProp saved "lastOutage" with
+                | :? float as f -> f
+                | _ -> 0.0
+
+            match DateTime.TryParse since with
+            | true, at -> supplyStored <- Some(on, at, last)
+            | _ -> ()
+        | _ -> ()
 
     for key in keysOf order do
         if key.StartsWith "v2|" && not(smartOrder.ContainsKey key) then
@@ -4017,7 +4135,19 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
 
         Some(Domain.ActionName.NowPlaying, assignObj base' overrides)
     // The Sensors motion panel.
-    elif kind = "motion" || kind = "doors" then
+    // A second purifier dial, held on its air page (PM2.5, PM10).
+    elif kind = "purifierair" then
+        let found =
+            match smartSources.TryGetValue "purifier:Encoder" with
+            | true, v -> Some v
+            | _ ->
+                match smartSources.TryGetValue "purifier:Keypad" with
+                | true, v -> Some v
+                | _ -> None
+
+        found
+        |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "page:1"; AcKey = null |}))
+    elif kind = "motion" || kind = "doors" || kind = "supply" then
         let found =
             match smartSources.TryGetValue("sensors:" + (if isEncoder then "Encoder" else "Keypad")) with
             | true, v -> Some v
@@ -4168,9 +4298,23 @@ let private smartLive(state: PluginInnerState) =
 
     let tvOn = tv |> Option.exists(fun tv -> tv.On)
 
-    // The layout for what is on: on the Apple TV's input, Apple Music playing → Album art,
-    // anything else playing (video) → Auto; another input or the TV off → Auto.
+    // The layout for what is on: the TV off or its screen off with something playing → Now
+    // Playing (whatever the input); on the Apple TV's input, Apple Music playing → Album art,
+    // anything else playing (video) → Now Playing; another input or the TV off → Auto.
+    let darkInfo =
+        match npInfos.TryGetValue npUrl with
+        | true, info -> info
+        | _ -> null
+
+    let darkPlaying() =
+        smartNotPlayingSince <- DateTime.MinValue
+        smartWantApp <- "screen off " + npAppOf darkInfo
+        smartWantLayout <- "full"
+        smartWantKey <- "full|dark|" + npAppOf darkInfo
+
     match tv with
+    | None when npStateOf darkInfo = "playing" -> darkPlaying()
+    | None -> ()
     | Some tv ->
         let input = if tv.On then tv.Input |> Option.defaultValue "" else "off"
 
@@ -4178,7 +4322,9 @@ let private smartLive(state: PluginInnerState) =
             smartTvInput <- input
             smartTvInputSince <- now
 
-        if (now - smartTvInputSince).TotalSeconds >= 5.0 then
+        if (not tv.On || tv.ScreenOff) && npStateOf darkInfo = "playing" then
+            darkPlaying()
+        elif (now - smartTvInputSince).TotalSeconds >= 5.0 then
             let atvInput =
                 match tvSetting.StatusAtvInput with
                 | Some "none" -> None
@@ -4198,7 +4344,7 @@ let private smartLive(state: PluginInnerState) =
                     )
 
             if atvInput.IsNone || Some input <> atvInput then
-                smartWantApp <- "input " + input
+                smartWantApp <- $"input {input} ({npStateOf darkInfo})"
                 smartWantLayout <- "auto"
                 smartWantKey <- "auto|" + input
             else
@@ -4247,7 +4393,6 @@ let private smartLive(state: PluginInnerState) =
                     if (now - smartNotPlayingSince).TotalSeconds >= 10.0 then
                         smartWantLayout <- ""
                         smartWantKey <- ""
-    | None -> ()
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
     let sceneLive =
@@ -4569,6 +4714,10 @@ let mutable private smartLastLive: string list = []
 /// Kinds a dial shows (controls first), and kinds a key shows (readings).
 let private smartDialKinds =
     set [
+        "supply"
+        "purifierair"
+        "motion"
+        "doors"
         "nowplaying"
         "tvstatus"
         "scene"
@@ -4582,6 +4731,7 @@ let private smartDialKinds =
 
 let private smartKeySuits(kind: string) =
     match kind with
+    | "purifierair"
     | "scene"
     | "airquality"
     | "nowplaying" -> false
@@ -4629,8 +4779,27 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     let controls = [ "scenekey"; "movie" ]
 
     if isEncoder then
-        // The AC only when suggested (live): off, it shows its main-power warning.
-        [ "scene"; "purifier"; "airquality"; smartTotalKind ]
+        // A dial strip is never empty: everything a dial can show, the AC last (off, it shows
+        // its main-power warning).
+        let otherTotal = if smartTotalKind = "inverter" then "power" else "inverter"
+
+        // Then copies of what is there, held on another page or panel: the purifier's air
+        // page, the sensors' motion, power supply and door panels.
+        [
+            "scene"
+            "purifier"
+            "airquality"
+            smartTotalKind
+            "tvstatus"
+            "nowplaying"
+            "sensors"
+            "supply"
+            "purifierair"
+            "motion"
+            otherTotal
+            "doors"
+            "ac"
+        ]
     else
         // Keys: readings (one total; plugs only over 200 W or their own mark), then the scene
         // controls; in the Controls layout the scene controls first.
@@ -4648,9 +4817,9 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
 
         // The door status (all closed, or which are open) when there is nothing else.
         if fst smartLayouts[smartLayout] = "controls" then
-            controls @ readings @ [ "doors" ]
+            controls @ readings @ [ "doors"; "supply"; "tvstatus" ]
         else
-            readings @ controls @ [ "doors" ]
+            readings @ controls @ [ "doors"; "supply"; "tvstatus" ]
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -4748,8 +4917,6 @@ let private smartAssign(state: PluginInnerState) =
         && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
             | "scene" -> cfg.IsSome
-            // The scene dial shows the sensor status: no second sensors dial.
-            | "sensors" when p.IsEncoder -> cfg.IsNone
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
             | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
             // Filter life only when it is low (it barely changes).
@@ -4889,6 +5056,10 @@ let private smartAssign(state: PluginInnerState) =
         let idle =
             if p.Idle = "power" || p.Idle = "inverter" then
                 smartTotalKind
+            // A sensors dial is the scene dial (the sensor status at rest, the switcher on a
+            // turn), when there is a scene setup.
+            elif p.Idle = "sensors" && p.IsEncoder && cfg.IsSome then
+                "scene"
             else
                 p.Idle
 
@@ -4953,6 +5124,8 @@ let private smartAssign(state: PluginInnerState) =
             1
         elif kind.StartsWith "meter:" then
             2
+        elif kind = "supply" then
+            3
         elif kind = "sensors" then
             10
         elif kind = "scenepanel" then
@@ -5536,6 +5709,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Connected(startArgs, replyAgent) ->
                         smartPluginUuid <- startArgs.UUID
                         replyAgent.Post <| PluginCommand.GetGlobalSettings
+
+                        replyAgent.Post
+                        <| PluginCommand.LogMessage $"Plugin started: {startArgs.ApplicationInfo.plugin.version}"
 
                         let state = {
                             replyAgent = replyAgent
@@ -6182,13 +6358,21 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         sensorAutoPanel.Remove context |> ignore
 
+                        // Climate / doors, motion, scene, then the power supply.
+                        let hasSupply = sharedScene state |> Option.exists(fun cfg -> cfg.SupplyId.IsSome)
+
                         if auto || fixedPanel then
                             ()
-                        elif sensorScenePanel.Remove context then
+                        elif sensorSupplyPanel.Remove context then
                             ()
+                        elif sensorScenePanel.Remove context then
+                            if hasSupply then
+                                sensorSupplyPanel.Add context |> ignore
                         elif sensorMotionPanel.Remove context then
                             if (sharedScene state).IsSome then
                                 sensorScenePanel.Add context |> ignore
+                            elif hasSupply then
+                                sensorSupplyPanel.Add context |> ignore
                         else
                             sensorMotionPanel.Add context |> ignore
 
@@ -6435,7 +6619,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // Fake action triggered by timer to update buttons state
                         let! state = updateActions(checkTickDelay state)
 
-                        if smartDirty then
+                        noteSupply state
+
+                        if smartDirty || supplyDirty then
                             smartSave state
 
                         if smartPanels.Count > 0 then
