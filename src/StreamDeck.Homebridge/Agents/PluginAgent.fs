@@ -3646,6 +3646,10 @@ let mutable private smartSensorsSeen = ""
 let mutable private smartSensorsUntil = DateTime.MinValue
 let mutable private smartLastPlaying = DateTime.MinValue
 
+/// The plugs the helper reads (id, name): every one can show on a Smart Panel key as an Energy
+/// meter, without an Energy meter action set up for it. Read every few minutes.
+let mutable private smartPlugs: (string * string)[] = [||]
+
 /// Energy meters above their Smart Panel mark: until when they stay shown.
 let private smartMeterUntil =
     System.Collections.Generic.Dictionary<string, DateTime>()
@@ -3797,8 +3801,15 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
 let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) option =
     // The scene: the scene switcher on a dial (Scene Controller, Dynamic); on a key the Sensors
     // scene panel.
+    // The scene on a dial: the sensor status until the dial is touched, then the scene switcher
+    // (see smartSceneDial).
     if kind = "scene" && isEncoder then
-        Some(Domain.ActionName.SceneController, emptyObj())
+        match smartSources.TryGetValue "sensors:Encoder" with
+        | true, (action, settings) -> Some(action, assignObj settings (box {| Control = null |}))
+        | _ ->
+            match smartSources.TryGetValue "sensors:Keypad" with
+            | true, (action, settings) -> Some(action, assignObj settings (box {| Control = null |}))
+            | _ -> Some(Domain.ActionName.SceneController, emptyObj())
     elif kind = "scene" then
         let found =
             match smartSources.TryGetValue "sensors:Keypad" with
@@ -3810,7 +3821,12 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
 
         found
         |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "scene" |}))
-    // Scene Controller buttons from the shared scene setup: bedroom, Movie Mode, one scene.
+    // One Scene Controller key for every scene and the bedroom (Dynamic: each press shows the
+    // next, set 2 s after the last press).
+    elif kind = "scenekey" then
+        Some(Domain.ActionName.SceneController, emptyObj())
+    // Scene Controller buttons from the shared scene setup: Movie Mode (and, picked on a
+    // panel, the bedroom).
     elif kind = "bedroom" || kind = "movie" || kind.StartsWith "scene:" then
         Some(Domain.ActionName.SceneController, box {| Control = kind |})
     // Now Playing over the keys: a quarter of the cover, or a skip / track key.
@@ -3868,6 +3884,20 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
                 | _ when kind = "nowplaying" -> Some(Domain.ActionName.NowPlaying, emptyObj())
                 | _ when kind = "tvstatus" -> Some(Domain.ActionName.TvStatus, emptyObj())
                 | _ -> None
+
+        // A plug the helper reads, with no Energy meter action seen for it.
+        let found =
+            match found with
+            | None when kind.StartsWith "meter:" ->
+                smartPlugs
+                |> Array.tryFind(fun (id, _) -> "meter:" + id = kind)
+                |> Option.map(fun (id, name) ->
+                    Domain.ActionName.Energy,
+                    box {|
+                        PowerDevice = id
+                        PowerDeviceName = name
+                    |})
+            | other -> other
 
         found
         |> Option.map(fun (action, settings) ->
@@ -4072,6 +4102,17 @@ let private smartLive(state: PluginInnerState) =
             now < smartSensorsUntil
         | _ -> false
 
+    // The plugs the helper reads, every 5 minutes.
+    let plugsUrl = Domain.helperBase state.globals Domain.emptyActionSetting
+
+    if plugsUrl <> "" then
+        smartCheck ("plugs|" + plugsUrl) 300.0 (fun () ->
+            async {
+                match! Energy.fetchPowerDevices plugsUrl false with
+                | Ok devices -> smartPlugs <- devices |> Array.map(fun d -> d.Id, d.Name)
+                | Error _ -> ()
+            })
+
     // Energy meters with a Smart Panel mark: the busiest one above it (one key). It stays
     // while above 80 % of the mark for 30 s after it was last above it.
     let meterLive =
@@ -4197,27 +4238,30 @@ let private smartPrefersDial(kind: string) =
     || kind = "purifier"
     || kind = "scene"
 
-/// The Sensor Readouts and Energy meters known, as kinds.
+/// The Sensor Readouts and Energy meters known, as kinds: the actions seen, then every plug
+/// the helper reads.
 let private smartReadouts() =
-    smartSources.Keys
-    |> Seq.filter(fun k -> k.StartsWith "readout:" || k.StartsWith "meter:")
-    |> Seq.map(fun k -> k.Substring(0, k.LastIndexOf ':'))
-    |> Seq.distinct
-    |> Seq.sort
-    |> List.ofSeq
+    let seen =
+        smartSources.Keys
+        |> Seq.filter(fun k -> k.StartsWith "readout:" || k.StartsWith "meter:")
+        |> Seq.map(fun k -> k.Substring(0, k.LastIndexOf ':'))
+        |> Seq.distinct
+        |> Seq.sort
+        |> List.ofSeq
+
+    let plugs =
+        smartPlugs
+        |> Array.map(fun (id, _) -> "meter:" + id)
+        |> Array.filter(fun k -> not(List.contains k seen))
+        |> List.ofArray
+
+    seen @ plugs
 
 /// What idle panels fall back to, in order. Now Playing and TV Status only when picked: they
 /// give up their slot when nothing plays or the TV is off.
 let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
-    let controls = [
-        "bedroom"
-        "movie"
-        match sharedScene state with
-        | Some cfg ->
-            for entry in cfg.Scenes do
-                "scene:" + entry.Id
-        | None -> ()
-    ]
+    // One scene key (not a key per scene) and Movie Mode.
+    let controls = [ "scenekey"; "movie" ]
 
     if isEncoder then
         [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power"; "inverter" ]
@@ -4237,7 +4281,7 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         if fst smartLayouts[smartLayout] = "controls" then
             controls @ readings
         else
-            readings @ [ "movie" ]
+            readings @ controls
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -4304,6 +4348,9 @@ let private smartAssign(state: PluginInnerState) =
     let switches, panels = all |> List.partition(fun p -> p.Idle = "switch")
     let cfg = sharedScene state
 
+    let result = System.Collections.Generic.Dictionary<string, string>()
+    let used = System.Collections.Generic.HashSet<string>()
+
     let available (p: SmartPanelInfo) (kind: string) =
         smartSuits p kind
         && (smartSourceFor p.IsEncoder kind).IsSome
@@ -4311,6 +4358,8 @@ let private smartAssign(state: PluginInnerState) =
             | "scene" -> cfg.IsSome
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
             | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
+            // Not while a dial shows the scene switcher.
+            | "scenekey" -> cfg.IsSome && not(used.Contains "scene")
             | k when k.StartsWith "scene:" -> cfg.IsSome
             | _ -> true)
 
@@ -4325,12 +4374,14 @@ let private smartAssign(state: PluginInnerState) =
         else
             live
 
-    let result = System.Collections.Generic.Dictionary<string, string>()
-    let used = System.Collections.Generic.HashSet<string>()
 
     let give (p: SmartPanelInfo) kind =
         result[p.Context] <- kind
         used.Add kind |> ignore
+
+        // The scene dial shows the sensor status while it is not touched.
+        if kind = "scene" && p.IsEncoder then
+            used.Add "sensors" |> ignore
 
     for p in switches do
         result[p.Context] <- "switch"
@@ -4505,6 +4556,22 @@ let private smartDrawSwitch (state: PluginInnerState) (p: SmartPanelInfo) =
                 }
             )
 
+/// Shows another action on a panel: the one there goes away, the new one appears.
+let private smartSwap (p: SmartPanelInfo) (action: string) (settings: obj) (post: PluginEvent -> unit) =
+    if p.Action <> "" then
+        post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))
+
+    p.Action <- action
+    p.Settings <- settings
+    p.Placeholder <- ""
+    post(PluginEvent.WillAppear(smartEvent p action "willAppear", smartPayload p settings))
+
+/// A scene dial showing the sensor status (not touched yet).
+let private smartSceneResting(p: SmartPanelInfo) =
+    p.IsEncoder
+    && p.Current = "scene"
+    && p.Action <> Domain.ActionName.SceneController
+
 /// Moves each Smart Panel to what it should show: the old action goes away and the new one
 /// appears on the panel (through post, as Stream Deck events).
 let mutable private smartLogged = ""
@@ -4527,6 +4594,20 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
         state.replyAgent.Post <| PluginCommand.LogMessage summary
 
     for p, kind in assigned do
+        // The scene dial, left alone for 10 s (and not picking): the sensor status again.
+        if
+            kind = "scene"
+            && p.Current = "scene"
+            && p.IsEncoder
+            && p.Action = Domain.ActionName.SceneController
+            && (DateTime.Now - p.TouchedAt).TotalSeconds >= smartTouchSeconds
+            && (scenePick p.Context).IsNone
+        then
+            match smartSourceFor true "scene" with
+            | Some(action, settings) when action <> Domain.ActionName.SceneController ->
+                smartSwap p action settings post
+            | _ -> ()
+
         if kind = "switch" then
             if p.Current <> "switch" && p.Current <> "" && p.Action <> "" then
                 post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))
@@ -4688,6 +4769,18 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             | true, p -> p.Idle = "switch"
             | _ -> false
 
+        let sceneResting(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p -> smartSceneResting p
+            | _ -> false
+
+        let toController(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p ->
+                p.TouchedAt <- DateTime.Now
+                smartSwap p Domain.ActionName.SceneController (emptyObj()) agent.Value.Post
+            | _ -> ()
+
         let touched(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with
             | true, p when p.Action <> "" ->
@@ -4746,6 +4839,32 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             match touched e with
             | Some p -> PluginEvent.KeyUp({ e with action = p.Action }, { payload with settings = p.Settings })
             | None -> skip
+        // The scene dial: the first touch brings up the scene switcher (a turn starts picking).
+        | PluginEvent.DialDown(e, _)
+        | PluginEvent.DialUp(e, _) when isSmart e && sceneResting e ->
+            toController e
+            skip
+        | PluginEvent.TouchTap(e, _) when isSmart e && sceneResting e ->
+            toController e
+            skip
+        | PluginEvent.DialRotate(e, payload) when isSmart e && sceneResting e ->
+            toController e
+
+            agent.Value.Post(
+                PluginEvent.DialRotate(
+                    {
+                        e with
+                            action = Domain.ActionName.SceneController
+                    },
+                    {
+                        payload with
+                            settings = emptyObj()
+                            pressed = true
+                    }
+                )
+            )
+
+            skip
         | PluginEvent.DialDown(e, payload) when isSmart e ->
             match touched e with
             | Some p -> PluginEvent.DialDown({ e with action = p.Action }, { payload with settings = p.Settings })

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.32.0.0] - 2026-12-03
+
+- Smart Panel scene dial: shows the sensor status (which brings up scene changes by itself) until the dial is touched, then the scene switcher; a turn starts picking at once. Left alone for 10 s (and not picking), the sensor status again
+
+## [1.31.2.0] - 2026-12-03
+
+- Smart Panel keys: every plug the helper reads can show as an Energy meter, without an Energy meter action set up for it (no more empty keys while setups are unknown)
+
+- Smart Panel: no key per scene; one scene key (Scene Controller, Dynamic: each press shows the next scene or the bedroom, set 2 s after the last press), only when no dial shows the scene switcher; Movie Mode. The Controls layout puts these first on the keys
+
 ## [1.31.0.0] - 2026-12-03
 
 - Energy meter: a Smart Panel setting, the watts above which the plug shows on a Smart Panel key (e.g. 10 for "while it is on", 200 for heavy use). One key shows the busiest plug above its mark, and keeps it while it is above 80 % of the mark for 30 s
