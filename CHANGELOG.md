@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.24.5.0] - 2026-12-03
+
+- Now Playing format badge as Apple Music's player shows it: Lossless with its compact mark on a soft translucent tile, Dolby Atmos as the logo and name alone
+
 ## [1.24.4.0] - 2026-12-03
 
 - Now Playing format badge closer to Apple Music's: a capsule with a fine, soft outline on a faint shade
