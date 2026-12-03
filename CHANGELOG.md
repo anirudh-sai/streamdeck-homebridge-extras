@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.34.3.0] - 2026-12-04
+
+- Smart Panel: video playing on the Apple TV's input switches to the Now Playing layout (Apple Music: Album art; another input or the TV off: Auto)
+
 ## [1.34.2.0] - 2026-12-03
 
 - Smart Panel: the layout follows the app actually playing (Now Playing's app while it plays, else the Apple TV's open app), so video apps (TV, YouTube, ...) switch to Auto too; a change counts once it has held for 2.5 s

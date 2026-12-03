@@ -4155,7 +4155,8 @@ let private smartLive(state: PluginInnerState) =
                     || app.Contains "apple music"
 
                 if state = "playing" then
-                    smartWantLayout <- if music then "album" else "auto"
+                    // Video: the Now Playing layout (cover, skip and track keys over the keys).
+                    smartWantLayout <- if music then "album" else "full"
     | None -> ()
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
