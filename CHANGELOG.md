@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.22.8.0] - 2026-12-03
+
+- Fix: the 2 s Volume screen on a turn on the TV Status Status page was missing from 1.22.6.0 and 1.22.7.0 (it did not make it into those builds). It is in this one
+
 ## [1.22.7.0] - 2026-12-03
 
 - TV Status Volume screen: the sound output (eARC: ON / OFF chip and where the sound goes, as on the Input page) at the right above the bar, where the picture mode shows on the Brightness screen
