@@ -91,7 +91,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.22.0"
+HELPER_VERSION = "1.22.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1184,6 +1184,40 @@ def dynamic_range(picture_mode):
     return "SDR"
 
 
+# webOS system apps that are not in the launch points, so have no name from the TV.
+WEBOS_APP_NAMES = {
+    "com.webos.app.home": "Home",
+    "com.webos.app.homeconnect": "Home Dashboard",
+    "com.webos.app.livetv": "Live TV",
+    "com.webos.app.browser": "Web Browser",
+    "com.webos.app.photovideo": "Photo & Video",
+    "com.webos.app.music": "Music",
+    "com.webos.app.discovery": "LG Content Store",
+    "com.webos.app.miracast": "Screen Share",
+    "com.webos.app.screensaver": "Screen Saver",
+    "com.webos.app.connectionwizard": "Setup",
+    "com.webos.app.softwareupdate": "Software Update",
+    "com.webos.app.inputcommon": "Inputs",
+    "com.palm.app.settings": "Settings",
+    "com.webos.app.settings": "Settings",
+    "com.webos.app.tvuserguide": "User Guide",
+    "airplay": "AirPlay",
+}
+
+
+def app_label(app_id, apps: dict) -> str:
+    """The name of the foreground app: the TV's, a known system app's, else a tidied id
+    (com.webos.app.sportsportal: "Sportsportal")."""
+    if not app_id:
+        return ""
+    if apps.get(app_id):
+        return apps[app_id]
+    if app_id in WEBOS_APP_NAMES:
+        return WEBOS_APP_NAMES[app_id]
+    last = app_id.rsplit(".", 1)[-1]
+    return last[:1].upper() + last[1:] if last else app_id
+
+
 class LgTv:
     """One LG webOS TV: keeps a connection and the latest status."""
 
@@ -1383,7 +1417,7 @@ class LgTv:
             "appId": self.app_id,
             # An HDMI (or AV) input: its id and the TV's name for it. Otherwise the app.
             "input": current["id"] if current else self.app_id,
-            "inputLabel": current["label"] if current else self.apps.get(self.app_id or "", self.app_id),
+            "inputLabel": current["label"] if current else app_label(self.app_id, self.apps),
             "inputKind": "input" if current else "app",
             "inputs": self.inputs,
             "pictureMode": picture_mode,
