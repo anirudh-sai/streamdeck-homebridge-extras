@@ -134,17 +134,32 @@ const FORMAT_NAMES = {
     lossless: ["Lossless", "Lossless"],
 };
 
-/** Apple Music's lossless glyph: a short waveform, h tall, left edge x, centred on cy. */
+/**
+ * Apple Music's Lossless mark: a ribbon of three looping wave strands, tall on the left and
+ * trailing off to the right. h tall, left edge x, centred on cy. Returns its width.
+ */
 function waveGlyph(ctx, x, cy, h) {
-    const bars = [0.35, 0.7, 1, 0.7, 0.35];
-    const w = Math.max(1.5, h * 0.12);
-    const gap = Math.max(1, h * 0.09);
-    bars.forEach((b, i) => {
-        const bh = h * b;
-        roundedPath(ctx, x + i * (w + gap), cy - bh / 2, w, bh, w / 2);
-        ctx.fill();
-    });
-    return bars.length * (w + gap) - gap;
+    const w = h * 1.45;
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = Math.max(0.8, h * 0.055);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        const steps = 40;
+        for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const amp = h * 0.36 * (1 - 0.45 * t);
+            const y = cy - amp * Math.sin(Math.PI * 2 * 1.5 * t + Math.PI / 2 + 0.45 * k) + (k - 1) * h * 0.15;
+            const px = x + w * t + k * h * 0.1;
+            if (i === 0) ctx.moveTo(px, y);
+            else ctx.lineTo(px, y);
+        }
+        ctx.stroke();
+    }
+    ctx.restore();
+    return w + 2 * h * 0.1;
 }
 
 /** Dolby's double-D: two D shapes back to back, h tall, left edge x, centred on cy. */
@@ -175,10 +190,10 @@ function dolbyGlyph(ctx, x, cy, h) {
 function formatBadgeSize(ctx, format, h, short, maxWidth) {
     const names = FORMAT_NAMES[format];
     if (!names) return null;
-    const font = `600 ${Math.max(9, Math.round(h * 0.5))}px ${FONT}`;
+    const font = `bold ${Math.max(9, Math.round(h * 0.5))}px ${FONT}`;
     ctx.font = font;
-    const glyphH = h * 0.5;
-    const glyphW = format === "atmos" ? glyphH * 1.2 + glyphH * 0.32 : 5 * glyphH * 0.21 - glyphH * 0.09;
+    const glyphH = h * 0.56;
+    const glyphW = format === "atmos" ? glyphH * 1.2 + glyphH * 0.32 : glyphH * 1.65;
     const pad = h * 0.28;
     const width = (text) => (text ? pad + glyphW + h * 0.22 + ctx.measureText(text).width + pad : pad + glyphW + pad);
     let text = names[short ? 1 : 0];
@@ -206,10 +221,11 @@ function drawFormatBadge(ctx, format, y, h, { left, right, short, maxWidth }) {
     const x = left !== undefined ? left : right - w;
     ctx.save();
     roundedPath(ctx, x, y, w, h, h * 0.28);
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    // As Apple Music draws it: a white outline (on a light shade, to stay legible on artwork).
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,255,0.35)";
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
+    ctx.lineWidth = Math.max(1, h * 0.07);
     ctx.stroke();
     ctx.fillStyle = !text && format === "hires" ? "#ffd54f" : "#ffffff";
     const cy = y + h / 2;
