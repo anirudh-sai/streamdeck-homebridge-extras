@@ -10,8 +10,16 @@ and Tuya door / temperature / humidity sensors, renamable, comfort ratings), TV 
 Volume from fan, shown under the brightness, its own page, a turn on the Status page changes it),
 and helper 1.21.0 (`/sensors`). Update the helper on the Mac for Sensors.
 
-Aqara (FP2, G2H Pro hub): paired to Apple Home over HomeKit, so the helper cannot read them.
-Would need an Aqara developer account (cloud API) or the Home Assistant migration.
+## Future scope
+
+- **Aqara sensors** (FP2 presence sensor, G2H Pro hub and its Zigbee sensors): left for the Home
+  Assistant migration, then read through HA's API (sensors only), like the other HomeKit-native
+  and Matter sensors below. Tried and dropped: they are paired to Apple Home over HomeKit, so the
+  helper cannot be a second controller; Aqara's open cloud API (developer.aqara.com) accepted the
+  login only on the Europe server and found no devices, since the app account is on the India
+  region, which Aqara's docs do not list; the Shortcuts command line refuses Home "Get state"
+  ("Operation is not supported"). A Home automation pushing door events to the helper through a
+  Shortcut was not tried. The Sensors widget would also need a presence view for the FP2.
 
 Not possible without extra hardware or a rooted TV: the signal format and frame rate
 (4K 120, chroma, VRR, ALLM, QMS). The TV's network API refuses every call for them

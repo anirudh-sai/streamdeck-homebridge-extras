@@ -39,7 +39,8 @@ async def main() -> None:
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
         cloud = None
         # The account lives on one regional server: try each until one knows it.
-        for region in helper.AQARA_DOMAINS:
+        regions = sorted(helper.AQARA_DOMAINS, key=lambda r: r != "ger")  # Europe first, as the project's server
+        for region in regions:
             candidate = helper.AqaraCloud.__new__(helper.AqaraCloud)
             candidate.path = FILE
             candidate.conf = {"appId": app_id, "keyId": key_id, "appKey": app_key, "region": region}
