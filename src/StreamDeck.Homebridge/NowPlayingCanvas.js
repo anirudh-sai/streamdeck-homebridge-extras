@@ -122,10 +122,105 @@ export function signature(info, width) {
         p == null ? "" : Math.floor(p * width),
         formatTime(info.position),
         volumeText(info),
+        info.audioFormat || "",
     ].join("|");
 }
 
 // Drawing helpers ---------------------------------------------------------
+
+const FORMAT_NAMES = {
+    atmos: ["Dolby Atmos", "Atmos"],
+    hires: ["Hi-Res Lossless", "Hi-Res"],
+    lossless: ["Lossless", "Lossless"],
+};
+
+/** Apple Music's lossless glyph: a short waveform, h tall, left edge x, centred on cy. */
+function waveGlyph(ctx, x, cy, h) {
+    const bars = [0.35, 0.7, 1, 0.7, 0.35];
+    const w = Math.max(1.5, h * 0.12);
+    const gap = Math.max(1, h * 0.09);
+    bars.forEach((b, i) => {
+        const bh = h * b;
+        roundedPath(ctx, x + i * (w + gap), cy - bh / 2, w, bh, w / 2);
+        ctx.fill();
+    });
+    return bars.length * (w + gap) - gap;
+}
+
+/** Dolby's double-D: two D shapes back to back, h tall, left edge x, centred on cy. */
+function dolbyGlyph(ctx, x, cy, h) {
+    const r = h / 2;
+    const top = cy - r;
+    const stem = h * 0.12;
+    // Left: flat side left, curve facing the middle. Right: mirrored.
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x + stem, top);
+    ctx.arc(x + stem, cy, r, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(x, top + h);
+    ctx.closePath();
+    ctx.fill();
+    const right = x + 2 * (stem + r) + h * 0.08;
+    ctx.beginPath();
+    ctx.moveTo(right, top);
+    ctx.lineTo(right - stem, top);
+    ctx.arc(right - stem, cy, r, -Math.PI / 2, Math.PI / 2, true);
+    ctx.lineTo(right, top + h);
+    ctx.closePath();
+    ctx.fill();
+    return right - x;
+}
+
+/** The badge's text and width: the full name, or the short one when it does not fit maxWidth. */
+function formatBadgeSize(ctx, format, h, short, maxWidth) {
+    const names = FORMAT_NAMES[format];
+    if (!names) return null;
+    const font = `600 ${Math.round(h * 0.62)}px ${FONT}`;
+    ctx.font = font;
+    const glyphH = h * 0.56;
+    const glyphW = format === "atmos" ? glyphH * 1.2 + glyphH * 0.32 : 5 * glyphH * 0.21 - glyphH * 0.09;
+    const pad = h * 0.3;
+    const width = (text) => (text ? pad + glyphW + h * 0.22 + ctx.measureText(text).width + pad : pad + glyphW + pad);
+    let text = names[short ? 1 : 0];
+    if (maxWidth !== undefined && width(text) > maxWidth) text = names[1];
+    // Still too wide: the glyph alone (Hi-Res in gold, to tell it from Lossless).
+    if (maxWidth !== undefined && width(text) > maxWidth) text = "";
+    return { text, font, glyphH, pad, w: width(text) };
+}
+
+/** Width the badge takes (0: no format). */
+function formatBadgeWidth(ctx, format, h, short, maxWidth) {
+    const size = formatBadgeSize(ctx, format, h, short, maxWidth);
+    return size ? size.w : 0;
+}
+
+/**
+ * The playing format as a badge (glyph and name on a dark pill), h tall at y, ending at
+ * `right` (or starting at `left`). short: the short names; maxWidth: short ones when the full
+ * name does not fit. Returns its width (0: none).
+ */
+function drawFormatBadge(ctx, format, y, h, { left, right, short, maxWidth }) {
+    const size = formatBadgeSize(ctx, format, h, short, maxWidth);
+    if (!size) return 0;
+    const { text, font, glyphH, pad, w } = size;
+    const x = left !== undefined ? left : right - w;
+    ctx.save();
+    roundedPath(ctx, x, y, w, h, h * 0.28);
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = !text && format === "hires" ? "#ffd54f" : "#ffffff";
+    const cy = y + h / 2;
+    const gw = format === "atmos" ? dolbyGlyph(ctx, x + pad, cy, glyphH) : waveGlyph(ctx, x + pad, cy, glyphH);
+    ctx.font = font;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    if (text) ctx.fillText(text, x + pad + gw + h * 0.22, cy + 0.5);
+    ctx.restore();
+    return w;
+}
 
 function roundedPath(ctx, x, y, w, h, r) {
     ctx.beginPath();
@@ -325,7 +420,18 @@ function drawDial(info, art, icon, titleOffset) {
         drawText(ctx, volume, 194, appY, TITLE_W - 30, volumeFont, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
         ctx.textAlign = "left";
     }
-    drawText(ctx, info.app || "", TITLE_X, appY, TITLE_W - volumeWidth, `12px ${FONT}`, "#c8c8c8");
+    // The playing format (Lossless, Dolby Atmos) right after the app name.
+    // The app name keeps its full width; the badge takes what is left, down to its glyph.
+    ctx.font = `12px ${FONT}`;
+    const appFull = ctx.measureText(info.app || "").width;
+    const badgeRoom = TITLE_W - volumeWidth - appFull - 5;
+    const badgeWidth = formatBadgeWidth(ctx, info.audioFormat, 14, true, Math.max(badgeRoom, 0));
+    const appRoom = TITLE_W - volumeWidth - (badgeWidth ? badgeWidth + 5 : 0);
+    ctx.font = `12px ${FONT}`;
+    const appWidth = Math.min(ctx.measureText(info.app || "").width, appRoom);
+    drawText(ctx, info.app || "", TITLE_X, appY, appRoom, `12px ${FONT}`, "#c8c8c8");
+    if (badgeWidth)
+        drawFormatBadge(ctx, info.audioFormat, appY - 11, 14, { left: TITLE_X + appWidth + (info.app ? 5 : 0), short: true, maxWidth: Math.max(badgeRoom, 0) });
 
     const p = progress(info);
     if (p != null) {
@@ -460,6 +566,7 @@ export async function renderKey(info, baseUrl) {
     ctx.fillRect(0, 64, 144, 80);
 
     if (art) drawAppIcon(ctx, icon, 6, 6, 28, info.app);
+    drawFormatBadge(ctx, info.audioFormat, 8, 20, { right: 138, maxWidth: 96 });
     if (info.state !== "playing") drawPauseGlyph(ctx, 72, 60, 30);
 
     drawText(ctx, info.title, 7, 114, 130, `bold 17px ${FONT}`, "#ffffff");
@@ -524,9 +631,12 @@ async function renderTile(info, baseUrl, [sx, sy]) {
 
         // App badge on the top-left key, pause sign on the top-right key.
         if (art) drawAppIcon(ctx, icon, 10, 10, 40, info.app);
-        if (info.state !== "playing") {
+        const paused = info.state !== "playing";
+        if (paused) {
             withShadow(ctx, () => drawPauseGlyph(ctx, 258, 30, 24));
         }
+        // The playing format (Lossless, Dolby Atmos) on the top-right key, left of a pause sign.
+        drawFormatBadge(ctx, info.audioFormat, 14, 30, { right: paused ? 236 : 278, maxWidth: paused ? 84 : 126 });
 
         // Title and details run across both bottom keys.
         drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");

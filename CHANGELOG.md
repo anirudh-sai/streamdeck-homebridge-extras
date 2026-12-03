@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.24.0.0] - 2026-12-03
+
+- Now Playing: a Lossless, Hi-Res Lossless or Dolby Atmos badge when Apple Music plays in that format (the format actually playing, not the best the track offers). Dial: right of the app name (only the glyph when the line is full). Key: top right; split artwork: on the top-right key. Needs helper 1.24.0
+
 ## [1.23.1.0] - 2026-12-03
 
 - TV Status Status page: larger badges, and the brightness and volume larger and bolder at the right (same layout)

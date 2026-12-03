@@ -4,7 +4,8 @@
 Keeps a push connection to one Apple TV with pyatv and serves what it is
 playing over HTTP, for the plugin's Now Playing action:
 
-  GET  /nowplaying          JSON: app, title, artist, series, position, ...; volume and
+  GET  /nowplaying          JSON: app, title, artist, series, position, audioFormat
+                            (atmos / hires / lossless / "", as playing), ...; volume and
                             muted of the LG TV, when one is on (its volume is what the
                             Apple TV's volume buttons change, over HDMI-CEC); helperVersion
   GET  /artwork?v=<id>      current artwork, 404 if none
@@ -91,7 +92,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.23.0"
+HELPER_VERSION = "1.24.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -241,6 +242,30 @@ class NowPlaying(PushListener, DeviceListener):
             LOG.info("No icon for %s (%s)", bundle_id, "lookup failed" if failed else "not in the App Store")
         return icon
 
+    def audio_format(self) -> str:
+        """The format actually playing (Apple Music): "atmos", "hires", "lossless" or "".
+        From the MRP content item's activeFormat, which pyatv keeps but does not expose, so
+        this reaches into it and gives "" if that ever changes."""
+        try:
+            for instance in self.atv.metadata.instances:
+                psm = getattr(instance, "psm", None)
+                metadata = psm.playing.metadata if psm else None
+                if metadata is None or not metadata.HasField("activeFormat"):
+                    continue
+                active = metadata.activeFormat
+                tier = active.tier if active.HasField("tier") else 0
+                # The tier can say HighQualityStereo while the codec is ALAC (checked live), so
+                # the codec (a four-character code) decides too.
+                codec = active.codec.to_bytes(4, "big").decode("latin-1") if active.codec else ""
+                if tier == 5 or active.spatialized or active.multiChannel or codec in ("ec-3", "ec+3", "ac-4"):
+                    return "atmos"  # Spatial: Dolby Atmos
+                if tier in (3, 4) or codec == "alac":
+                    return "hires" if tier == 4 or active.sampleRate > 48000 else "lossless"
+                return ""
+        except Exception as exc:
+            LOG.debug("No audio format: %s", exc)
+        return ""
+
     def to_json(self) -> dict:
         if self.atv is None:
             return {"connected": False}
@@ -269,6 +294,7 @@ class NowPlaying(PushListener, DeviceListener):
             "position": position,
             "total": playing.total_time,
             "artworkId": self.artwork_id,
+            "audioFormat": self.audio_format(),
         }
 
 
