@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.22.10.0] - 2026-12-03
+
+- Now Playing dial: a TV setting (first TV by default). With its sound on the TV speakers (eARC off) the dial sets and shows the TV's own volume; with eARC on, the picked fan (or the Apple TV's volume buttons) as before. The home screen is unchanged
+- Volume flash (Now Playing) and Volume page: the eARC badge and the current output of that TV, as on TV Status
+
 ## [1.22.9.0] - 2026-12-03
 
 - TV Status: with eARC off (sound on the TV speakers) the volume is the TV's own, read and set through the helper (needs helper 1.22.0); with eARC on it is still the picked fan's

@@ -73,10 +73,12 @@ let loadSensorsOnce(model: PiModel) =
     else
         Cmd.none
 
-/// TV Status: asks the helper for its TVs the first time the settings page has what it needs.
+/// TV Status and Now Playing dials: ask the helper for its TVs the first time the settings page has what it needs.
 let loadTvStatusesOnce(model: PiModel) =
     if
-        model.ActionType = Some Domain.ActionName.TvStatus
+        (model.ActionType = Some Domain.ActionName.TvStatus
+         || model.ActionType = Some Domain.ActionName.NowPlaying
+            && model.IsEncoder)
         && model.TvStatuses.IsNone
         && model.GlobalsLoaded
         && Domain.helperBase (Some model.ServerInfo) model.ActionSetting <> ""

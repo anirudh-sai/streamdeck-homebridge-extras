@@ -119,6 +119,22 @@ let private dialSettings (model: PiModel) (dispatch: PiMsg -> unit) = [
             <| PiMsg.SelectAccessory(if value = "" then None else Some value))
     ]
 
+    // The TV whose eARC and output the volume follows (TV speakers: the TV's own volume).
+    match model.TvStatuses with
+    | Some(Ok tvs) when tvs.Length > 0 ->
+        Pi.select "TV" [
+            prop.value(setting.StatusTv |> Option.defaultValue "")
+            prop.children [
+                Html.option [ prop.value ""; prop.text "First TV" ]
+                for tv in tvs do
+                    Html.option [ prop.value tv.Id; prop.text tv.Name ]
+            ]
+            prop.onChange(fun (value: string) ->
+                dispatch
+                <| PiMsg.SelectStatusTv(if value = "" then None else Some value))
+        ]
+    | _ -> ()
+
     let step = setting.VolumeStep |> Option.defaultValue 1
     let skip = setting.PressTurnSkip = Some true
 

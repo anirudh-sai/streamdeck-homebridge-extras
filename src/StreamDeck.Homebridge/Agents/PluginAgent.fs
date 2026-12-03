@@ -552,6 +552,36 @@ let renderReadouts(state: PluginInnerState) =
 let private tvStatusResults =
     System.Collections.Generic.Dictionary<string, Result<TvStatus.Tv[], string> * DateTime>()
 
+let private tvStatusInFlight = System.Collections.Generic.HashSet<string>()
+
+/// The TV a Now Playing dial uses (its TV setting, else the first), from the last /tv answer for
+/// its helper; asks the helper again in the background when that answer is stale.
+let private npTv (updateInterval: int) (url: string) (setting: Domain.ActionSetting) =
+    let cached =
+        match tvStatusResults.TryGetValue url with
+        | true, value -> Some value
+        | _ -> None
+
+    let stale =
+        cached
+        |> Option.forall(fun (_, at) ->
+            (DateTime.Now - at).TotalSeconds
+            >= max 1.0 (float updateInterval - 0.5))
+
+    if url <> "" && stale && not(tvStatusInFlight.Contains url) then
+        tvStatusInFlight.Add url |> ignore
+
+        async {
+            let! result = TvStatus.fetch url
+            tvStatusResults[url] <- (result, DateTime.Now)
+            tvStatusInFlight.Remove url |> ignore
+        }
+        |> Async.StartImmediate
+
+    match cached with
+    | Some(Ok tvs, _) -> TvStatus.pick tvs setting.StatusTv |> Option.filter(fun tv -> tv.On)
+    | _ -> None
+
 // Now Playing dials: when a turn's Volume screen ends (shown for a moment, as on TV Status).
 let private npVolumeFlash =
     System.Collections.Generic.Dictionary<string, DateTime>()
@@ -600,16 +630,33 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         return info
                     }
 
+            // The TV (dials only): with the sound on its speakers (eARC off) the volume is its own.
+            let tv =
+                if action.IsEncoder then
+                    npTv state.updateInterval url action.Setting
+                else
+                    None
+
+            let tvSpeakers = tv |> Option.exists TvStatus.onTvSpeakers
+
             // The volume: a Homebridge fan's rotation speed when one is picked (e.g. the HomePod
-            // volume exposed as a fan); else the helper's, with a dial turn's estimate for a while.
+            // volume exposed as a fan) and the sound is not on the TV speakers; else the TV's
+            // (helper), with a dial turn's estimate for a while.
             let homebridgeVolume =
-                action.Setting.AccessoryId
-                |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+                if tvSpeakers then
+                    None
+                else
+                    action.Setting.AccessoryId
+                    |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
 
             let info =
-                match homebridgeVolume with
-                | Some volume -> withVolume info volume
-                | None ->
+                match homebridgeVolume, tv with
+                | Some volume, _ -> withVolume info volume
+                | None, Some tv when tvSpeakers && tv.Volume.IsSome ->
+                    match npVolumeShown.TryGetValue context with
+                    | true, (volume, until) when until > DateTime.Now -> withVolume info volume
+                    | _ -> withVolume info tv.Volume.Value
+                | None, _ ->
                     match npVolumeShown.TryGetValue context with
                     | true, (volume, until) when until > DateTime.Now && volumeOf info |> Option.isSome ->
                         withVolume info volume
@@ -632,18 +679,16 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
             let flash =
                 match npVolumeFlash.TryGetValue context with
                 | true, until when action.IsEncoder && until > DateTime.Now ->
-                    // Where the sound goes: the fan picked as the volume (a HomePod), else the
-                    // TV's eARC and output, from the TV Status answer for the same helper.
+                    // Where the sound goes, as on TV Status: the TV's eARC and output; with no
+                    // TV on, the fan picked as the volume (a HomePod).
                     let earc, sound =
-                        match action.Setting.AccessoryId with
-                        | Some id -> "", state.serviceNames |> Map.tryFind id |> Option.defaultValue ""
+                        match tv with
+                        | Some tv -> TvStatus.soundOf None tv
                         | None ->
-                            match tvStatusResults.TryGetValue url with
-                            | true, (Ok tvs, _) ->
-                                match TvStatus.pick tvs None with
-                                | Some tv -> TvStatus.soundOf None tv
-                                | None -> "", "TV"
-                            | _ -> "", "TV"
+                            "",
+                            action.Setting.AccessoryId
+                            |> Option.bind(fun id -> state.serviceNames |> Map.tryFind id)
+                            |> Option.defaultValue ""
 
                     let title =
                         match appOf info with
@@ -1876,7 +1921,6 @@ let mutable private energyRedrawPending = false
 let private postEnergyRedraw = ref(fun () -> ())
 
 // TV Status: a "tvstatus" Timer event redraws when a /tv answer arrives.
-let private tvStatusInFlight = System.Collections.Generic.HashSet<string>()
 let mutable private tvStatusRedrawPending = false
 let private postTvStatusRedraw = ref(fun () -> ())
 
@@ -3444,13 +3488,39 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             // does not blast the volume.
                             let step = setting.VolumeStep |> Option.defaultValue 1 |> max 1 |> min 5
 
+                            let tv = npTv state.updateInterval url setting
+                            let tvSpeakers = tv |> Option.exists TvStatus.onTvSpeakers
+
                             match
                                 setting.AccessoryId
+                                |> Option.filter(fun _ -> not tvSpeakers)
                                 |> Option.bind(fun id ->
                                     state.characteristics
                                     |> Map.tryFind(id, "RotationSpeed")
                                     |> Option.map(fun ch -> id, ch))
                             with
+                            | _ when tvSpeakers && (tv |> Option.exists(fun tv -> tv.Volume.IsSome)) ->
+                                // Sound on the TV speakers (eARC off): set the TV's own volume.
+                                let tv = tv.Value
+
+                                let current =
+                                    match npVolumeShown.TryGetValue event.context with
+                                    | true, (volume, until) when until > DateTime.Now -> volume
+                                    | _ -> tv.Volume.Value
+
+                                let target = current + float(payload.ticks * step) |> min 100.0 |> max 0.0
+                                npVolumeShown[event.context] <- (target, DateTime.Now.AddSeconds 4.0)
+
+                                async {
+                                    let! error = TvStatus.setVolume(url, tv.Id, int target) |> Async.AwaitPromise
+
+                                    if error <> "" then
+                                        console.error($"Now Playing TV volume error: {error}")
+                                }
+                                |> Async.StartImmediate
+
+                                let! state = renderNowPlayingWith true state
+                                return! loop state
                             | Some(id, ch) ->
                                 // Volume from a Homebridge fan: set its rotation speed directly, as
                                 // the Adjust dial does (step: the characteristic's step x the setting).
