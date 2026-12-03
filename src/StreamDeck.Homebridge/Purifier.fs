@@ -235,6 +235,20 @@ let view (characteristics: Characteristics) (layout: PurifierLayout) : PurifierV
 /// Info pages the strip cycles through on a tap, like the purifier's own info button.
 let pageCount = 3
 
+/// The air page (rating, PM2.5 and PM10), among the info pages.
+let airPage = 1
+
+/// The higher of PM2.5 and PM10 (µg/m³), from the air quality sensor or the purifier itself.
+let pmHigh (characteristics: Characteristics) (layout: PurifierLayout) =
+    [ "PM2_5Density"; "PM10Density" ]
+    |> List.choose(fun t ->
+        match layout.SensorId |> Option.bind(fun id -> number characteristics id t) with
+        | Some v -> Some v
+        | None -> number characteristics layout.UniqueId t)
+    |> function
+        | [] -> None
+        | values -> Some(List.max values)
+
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./PurifierCanvas.js")>]
 let signature(model: obj) : string = jsNative

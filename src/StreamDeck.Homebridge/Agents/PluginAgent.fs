@@ -1874,8 +1874,55 @@ let private purifierModel
             message = ""
         |}
 
+/// Purifier strips: PM above this shows the air page by itself...
+let private purifierPmHigh = 60.0
+/// ...and below this, the main page again.
+let private purifierPmClear = 30.0
+
+/// Purifier strips showing the air page because PM is high ("shown"), or whose page was
+/// changed by a tap while it was ("cancelled": left alone until PM is down again).
+let private purifierAirAuto =
+    System.Collections.Generic.Dictionary<string, string>()
+
+/// Purifier strips: high PM brings up the air page, and the main page comes back once it is
+/// down; a tap in between cancels that until PM is down again.
+let private purifierAirWatch(state: PluginInnerState) =
+    let pages =
+        state.purifierActions
+        |> Map.fold
+            (fun (pages: Map<string, int>) context action ->
+                match
+                    (if action.IsEncoder then
+                         purifierLayoutFor state action.Setting
+                     else
+                         None)
+                    |> Option.bind(Purifier.pmHigh state.characteristics)
+                with
+                | None -> pages
+                | Some pm ->
+                    let page = pages |> Map.tryFind context |> Option.defaultValue 0
+
+                    match purifierAirAuto.TryGetValue context with
+                    | true, mode when pm < purifierPmClear ->
+                        purifierAirAuto.Remove context |> ignore
+
+                        if mode = "shown" && page = Purifier.airPage then
+                            pages |> Map.add context 0
+                        else
+                            pages
+                    | true, _ -> pages
+                    | _ when pm > purifierPmHigh ->
+                        purifierAirAuto[context] <- "shown"
+                        pages |> Map.add context Purifier.airPage
+                    | _ -> pages)
+            state.purifierPages
+
+    { state with purifierPages = pages }
+
 /// Redraws each purifier dial and key whose image would change.
 let renderPurifierActions(state: PluginInnerState) =
+    let state = purifierAirWatch state
+
     let actions =
         state.purifierActions
         |> Map.map(fun context action ->
@@ -3667,6 +3714,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             match state.purifierTapPending.TryFind context with
                             | Some pending when pending = tap ->
                                 let page = (purifierPage state context + 1) % Purifier.pageCount
+
+                                // Moved off the air page high PM brought up: leave it be until PM is down.
+                                match purifierAirAuto.TryGetValue context with
+                                | true, "shown" -> purifierAirAuto[context] <- "cancelled"
+                                | _ -> ()
 
                                 {
                                     state with

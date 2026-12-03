@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.8.0] - 2026-12-03
+
+- Air Purifier strip: when PM2.5 or PM10 goes above 60 it shows the air page by itself, and the main page again once both are below 30. A tap to another page in between cancels that until PM is below 30 again
+
 ## [1.26.7.0] - 2026-12-03
 
 - Sensors: switches by itself, for 30 s, to the panel with news: motion panel when motion starts, sensors panel when a door opens, scene panel when the scene changes or fails. Then back to the panel picked with taps (a tap goes back at once)
