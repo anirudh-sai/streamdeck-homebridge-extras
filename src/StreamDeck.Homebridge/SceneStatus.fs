@@ -17,6 +17,9 @@ let mismatchGrace = TimeSpan.FromSeconds 10.0
 let retryWindow = TimeSpan.FromSeconds 20.0
 /// A failed retry is shown this long.
 let retryFailedShown = TimeSpan.FromSeconds 15.0
+/// After the scene switches change with no sign of the scene logic running (it may have run
+/// entirely between two polls), "scene is set" is trusted after this.
+let settleGrace = TimeSpan.FromSeconds 15.0
 
 /// What the plugin has seen of one action's switches over time (only it knows how long the
 /// lock has been on). Kept per action, outside the agent state.
@@ -28,6 +31,12 @@ type Tracking() =
     member val SetSince: DateTime option = None with get, set
     /// The scene switch that was on at the last poll: a new one restarts SetSince.
     member val LastScene = "" with get, set
+    /// The scene and Movie Mode switches that were on at the last poll.
+    member val LastSwitches = "" with get, set
+    /// The scene switches changed: shown as setting until the switches confirm it.
+    member val PendingSince: DateTime option = None with get, set
+    /// Since the change, the scene logic was seen running (lock or trigger on, or "scene is set" off).
+    member val PendingRan = false with get, set
     member val TriggerSeen = DateTime.MinValue with get, set
     /// A retry is clearing the lock and "scene is set" (before firing the trigger).
     member val Clearing = false with get, set
@@ -129,8 +138,39 @@ let evaluate
     let sameScene = sceneId = track.LastScene
     track.LastScene <- sceneId
 
+    let triggerOn = on cfg.TriggerId = Some true
+
+    // Any change of the scene switches (Movie Mode included) needs confirming: setting until the
+    // scene logic has run and "scene is set" is on with the lock off.
+    let switches =
+        String.Join(",", scenesOn |> Array.map(fun s -> s.Id))
+        + "|"
+        + (movie |> Option.map(fun m -> m.Id) |> Option.defaultValue "")
+
+    if track.Started && switches <> track.LastSwitches && scenesOn.Length > 0 then
+        track.PendingSince <- Some now
+        track.PendingRan <- false
+
+    track.LastSwitches <- switches
+
+    match track.PendingSince with
+    | Some since ->
+        if locked || triggerOn || not isSet then
+            track.PendingRan <- true
+
+        let confirmed = isSet && not locked && not triggerOn
+
+        if
+            scenesOn.Length = 0
+            || confirmed && (track.PendingRan || now - since > settleGrace)
+        then
+            track.PendingSince <- None
+    | None -> ()
+
+    let pending = track.PendingSince.IsSome
+
     track.SetSince <-
-        if scenesOn.Length > 0 && isSet && not locked then
+        if scenesOn.Length > 0 && isSet && not locked && not pending then
             match track.SetSince with
             | Some t when sameScene -> Some t
             | _ when not track.Started -> Some DateTime.MinValue
@@ -138,7 +178,7 @@ let evaluate
         else
             None
 
-    if on cfg.TriggerId = Some true then
+    if triggerOn then
         track.TriggerSeen <- now
 
     track.Started <- true
@@ -211,6 +251,8 @@ let evaluate
         match track.MismatchSince with
         | Some t when now - t > mismatchGrace -> view "fail" "FAILED" "Not confirmed · tap to retry" "red"
         | _ -> view "busy" "SETTING" "Setting scene…" "blue"
+    elif pending then
+        view "busy" "SETTING" "Setting scene…" "blue"
     elif scenesOn.Length = 0 then
         view "warn" "NO SCENE" "No scene switch is on" "grey"
     else

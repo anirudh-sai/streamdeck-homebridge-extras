@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.2.0] - 2026-12-03
+
+- Scene Status: any change of the scene switches (Movie Mode included) shows as setting, and turns green only once the scene logic confirms it (the scene-set switch on and the lock off), instead of briefly showing the previous confirmation as set
+
 ## [1.26.1.0] - 2026-12-03
 
 - Scene Status: the scene setup is shared by every Scene Status action (set it up once)
