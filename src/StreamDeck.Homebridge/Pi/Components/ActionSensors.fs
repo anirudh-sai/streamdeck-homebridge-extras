@@ -84,6 +84,36 @@ let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
         ]
     ]
 
+/// A name box for each ticked sensor, empty to keep the sensor's own name.
+let private renameFields (model: PiModel) (dispatch: PiMsg -> unit) =
+    let listed = model.ActionSetting.SensorList |> Option.defaultValue [||]
+    let names = model.ActionSetting.SensorNames |> Option.defaultValue [||]
+
+    [
+        for sensor in listed do
+            let current =
+                names
+                |> Array.tryFind(fun n -> n.Id = sensor.Id)
+                |> Option.map(fun n -> n.Name)
+                |> Option.defaultValue ""
+
+            let own =
+                match model.Sensors with
+                | Some(Ok all) ->
+                    all
+                    |> Array.tryFind(fun s -> s.Id = sensor.Id)
+                    |> Option.map(fun s -> s.Name)
+                    |> Option.defaultValue sensor.Name
+                | _ -> sensor.Name
+
+            Pi.input "Name" [
+                prop.key $"rename-{sensor.Id}"
+                prop.placeholder own
+                prop.value current
+                prop.onChange(fun (value: string) -> dispatch <| PiMsg.RenameSensor(sensor.Id, value))
+            ]
+    ]
+
 let private refreshButton (model: PiModel) (dispatch: PiMsg -> unit) = [
     Html.div [
         prop.className SdPi.Item
@@ -112,6 +142,8 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
     sensorChecklist model dispatch
 
+    yield! renameFields model dispatch
+
     yield! refreshButton model dispatch
 
     Pi.input "Label" [
@@ -123,5 +155,5 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Temperature and humidity of the ticked sensors; with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper from the Tapo hub (T310 / T315 temperature and humidity, T110 door sensors). A press or tap reads the hub again."
+        "Temperature and humidity of the ticked sensors (each can be renamed in its Name box); with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper from the Tapo hub (T310 / T315 temperature and humidity, T110 door sensors). A press or tap reads the hub again."
 ]

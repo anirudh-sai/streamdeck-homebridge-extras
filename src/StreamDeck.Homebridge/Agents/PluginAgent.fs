@@ -2171,7 +2171,14 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                             else
                                 cached |> Option.map fst
 
-                        return Sensors.model title picked (if action.IsEncoder then 3 else 2) DateTime.Now fetched
+                        return
+                            Sensors.model
+                                title
+                                picked
+                                (setting.SensorNames |> Option.defaultValue [||])
+                                (if action.IsEncoder then 3 else 2)
+                                DateTime.Now
+                                fetched
                     }
                 | None, Some plugs when plugs.Length > 0 ->
                     // Energy Total: the listed plugs added up.

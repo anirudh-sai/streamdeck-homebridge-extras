@@ -82,6 +82,7 @@ let pageSeconds = 5.0
 let model
     (title: string)
     (picked: Domain.PlugRef[])
+    (names: Domain.PlugRef[])
     (perPage: int)
     (now: DateTime)
     (fetched: Result<Sensor[], string> option)
@@ -105,7 +106,13 @@ let model
         | Some(Ok all) ->
             let chosen =
                 picked
-                |> Array.choose(fun p -> all |> Array.tryFind(fun s -> s.Id = p.Id))
+                |> Array.choose(fun p ->
+                    all
+                    |> Array.tryFind(fun s -> s.Id = p.Id)
+                    |> Option.map(fun s ->
+                        match names |> Array.tryFind(fun n -> n.Id = s.Id) with
+                        | Some n when n.Name.Trim() <> "" -> { s with Name = n.Name.Trim() }
+                        | _ -> s))
 
             if chosen.Length = 0 then
                 message "Sensors not found"

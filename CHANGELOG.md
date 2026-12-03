@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.20.1.0] - 2026-12-03
+
+- Sensors: rename each ticked sensor (a Name box under the list; empty keeps the sensor's own name)
+
 ## [1.20.0.0] - 2026-12-03
 
 - **Sensors** action (key or dial): temperature and humidity of Tapo hub sensors (T310 / T315), or the open doors instead when a door sensor (T110) is open

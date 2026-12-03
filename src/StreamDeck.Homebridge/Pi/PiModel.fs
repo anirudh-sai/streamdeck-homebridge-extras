@@ -72,6 +72,7 @@ type PiMsg =
     | LoadSensors
     | SetSensors of Result<Sensors.Sensor[], string>
     | ToggleSensorInList of Sensors.Sensor
+    | RenameSensor of sensorId: string * name: string
     | LoadTvStatuses
     | SetTvStatuses of Result<TvStatus.Tv[], string>
     | SelectStatusTv of tvId: string option

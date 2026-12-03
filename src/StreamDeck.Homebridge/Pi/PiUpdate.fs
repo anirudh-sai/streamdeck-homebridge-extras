@@ -524,6 +524,33 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.RenameSensor(sensorId, name) ->
+        let others =
+            model.ActionSetting.SensorNames
+            |> Option.defaultValue [||]
+            |> Array.filter(fun n -> n.Id <> sensorId)
+
+        let names =
+            if name.Trim() = "" then
+                others
+            else
+                Array.append others [|
+                    {
+                        Domain.PlugRef.Id = sensorId
+                        Domain.PlugRef.Name = name
+                    }
+                |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        SensorNames = if names.Length = 0 then None else Some names
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.LoadTvStatuses ->
         let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
 

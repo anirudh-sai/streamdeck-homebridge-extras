@@ -62,6 +62,8 @@ type ActionSetting = {
     /// Sensors only: the temperature / humidity and door sensors to show (helper ids, with
     /// their names when picked).
     SensorList: PlugRef[] option
+    /// Sensors only: names to show instead of the sensors' own (by helper id).
+    SensorNames: PlugRef[] option
     /// TV Status only: the helper's id of the TV (lgtv:<mac>). None: the helper's first TV.
     StatusTv: string option
     /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
@@ -105,6 +107,7 @@ let emptyActionSetting = {
     InputNames = None
     PowerDeviceList = None
     SensorList = None
+    SensorNames = None
     StatusTv = None
     StatusInputNames = None
     StatusInputOrder = None
