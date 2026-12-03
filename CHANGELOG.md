@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.3.0] - 2026-12-03
+
+- Sensors: a motion sensor's last motion comes from the sensor's trigger log on the Tapo hub, so motion that starts and ends between two reads is no longer missed (helper 1.24.3)
+
 ## [1.26.2.0] - 2026-12-03
 
 - Scene Status: any change of the scene switches (Movie Mode included) shows as setting, and turns green only once the scene logic confirms it (the scene-set switch on and the lock off), instead of briefly showing the previous confirmation as set

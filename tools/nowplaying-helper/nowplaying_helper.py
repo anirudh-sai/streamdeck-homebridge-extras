@@ -92,7 +92,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.24.2"
+HELPER_VERSION = "1.24.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -431,6 +431,7 @@ def power_of(data: dict, aid: int) -> dict:
 POWER_CACHE_SECONDS = 2  # one device read serves every action polling it at the same time
 TUYA_CLOUD_SECONDS = 90  # Tuya cloud sensors: each call counts against the project quota
 SENSOR_CACHE_SECONDS = 5  # hub sensors report every ~16 s, so a short cache loses nothing
+MOTION_LOG_SECONDS = 20  # how often a motion sensor's trigger log is read (at once when it changes)
 POWER_RESCAN_SECONDS = 600  # how often to look for plugs again
 ENERGY_TODAY_SECONDS = 60  # Tapo's daily kWh changes slowly
 NO_READINGS = {"watts": None, "volts": None, "amps": None, "kwh": None}
@@ -875,6 +876,8 @@ class PowerDevices:
         self.hub_children = {}  # hub id -> its last good child list
         self.tuya_cloud_cache = (float("-inf"), [])  # (time read, sensors)
         self.motion_seen = {}  # sensor id -> when motion was last seen (epoch seconds)
+        self.motion_log_read = {}  # sensor id -> (monotonic time its trigger log was read, detected then)
+        self.motion_log_broken = set()  # sensors whose hub does not answer get_trigger_logs
 
     def _config(self) -> dict:
         try:
@@ -1087,11 +1090,55 @@ class PowerDevices:
         self.tuya_cloud_cache = (time.monotonic(), sensors)
         return sensors
 
+    async def _motion_log(self, session, plug, sensor_id: str, child: dict) -> None:
+        """The last motion from the sensor's trigger log on the hub, so motion between two reads
+        (the sensor reports "detected" only for a few seconds) still counts. Read every
+        MOTION_LOG_SECONDS, and at once when "detected" changes."""
+        if sensor_id in self.motion_log_broken:
+            return
+        detected = bool(child.get("detected"))
+        read_at, was = self.motion_log_read.get(sensor_id, (float("-inf"), None))
+        if was == detected and time.monotonic() - read_at < MOTION_LOG_SECONDS:
+            return
+        self.motion_log_read[sensor_id] = (time.monotonic(), detected)
+        try:
+            result = await plug.call(
+                session,
+                "control_child",
+                {
+                    "device_id": child.get("device_id"),
+                    "requestData": {"method": "get_trigger_logs", "params": {"page_size": 5, "start_id": 0}},
+                },
+            )
+        except PlugError as exc:
+            if "error" in str(exc):  # the hub answered, but not this request
+                LOG.info("Motion sensor trigger log not readable (%s): last motion from reads only", exc)
+                self.motion_log_broken.add(sensor_id)
+            return
+        except Exception as exc:
+            LOG.debug("Motion trigger log: %s", exc)
+            return
+        data = (result.get("responseData") or {}).get("result") or {}
+        now = time.time()
+        times = []
+        for log in data.get("logs") or []:
+            stamp = log.get("timestamp")
+            if not isinstance(stamp, (int, float)) or isinstance(stamp, bool):
+                continue
+            if stamp > now + 120:  # local time rather than UTC
+                stamp -= time.localtime().tm_gmtoff
+            if stamp <= now + 120:
+                times.append(min(stamp, now))
+        if times:
+            latest = max(times)
+            if latest > self.motion_seen.get(sensor_id, 0):
+                self.motion_seen[sensor_id] = latest
+
     async def sensors(self, session, fresh: bool = False) -> dict:
         """The temperature / humidity, door (contact) and motion sensors paired with the Tapo hubs
         (H100, H110...). One call per hub, kept for a few seconds for every action polling.
-        A motion sensor's last motion is the last time a read saw it detecting (the hub keeps
-        no time), so it is only known while something polls."""
+        A motion sensor's last motion comes from its trigger log on the hub (with a read that
+        sees it detecting as a fallback)."""
         async with self.sensor_lock:
             read_at, answer = self.sensor_cache
             if answer is not None and not fresh and time.monotonic() - read_at < SENSOR_CACHE_SECONDS:
@@ -1123,6 +1170,8 @@ class PowerDevices:
                     sensor_id = f"tapo:{child.get('device_id')}"
                     if kind == "motion" and child.get("detected") and not stale:
                         self.motion_seen[sensor_id] = time.time()
+                    if kind == "motion" and not stale:
+                        await self._motion_log(session, hub["plug"], sensor_id, child)
                     sensors.append(
                         {
                             "id": sensor_id,
