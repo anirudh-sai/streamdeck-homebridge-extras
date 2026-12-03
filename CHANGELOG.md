@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.25.6.0] - 2026-12-03
+
+- Now Playing keys: the Dolby Atmos and Dolby Audio badges use the horizontal logo at nearly the key's full width, right aligned, instead of the stacked logo
+
 ## [1.25.5.0] - 2026-12-03
 
 - Now Playing: Dolby Audio badge for Dolby tracks that play without spatial rendering, which were shown as Dolby Atmos. Dolby Atmos only shows while the track actually plays in Atmos, as the Apple TV shows it (helper 1.24.2)

@@ -40,9 +40,17 @@ export function dolbyArt(ctx, format, h, maxWidth, tiled) {
     if (!marks) return null;
     const { horizontal, stacked, word } = marks;
     if (!ready(horizontal) || !ready(stacked) || !ready(GLYPH)) return null;
-    const pad = tiled ? h * 0.3 : 0;
+    const pad = tiled ? h * 0.25 : 0;
     const limit = (maxWidth === undefined ? Infinity : maxWidth) - 2 * pad;
     const art = (mark, mh, top) => ({ image: mark.image, x: pad, y: top, w: mh * mark.ratio, h: mh });
+    if (tiled) {
+        // Keys: the horizontal lockup as wide as the room allows, up to most of the tile's height.
+        const th = Math.min(h * 0.72, limit / horizontal.ratio);
+        if (th >= 9) {
+            const a = art(horizontal, th, (h - th * horizontal.cap) / 2);
+            return { art: a, w: a.w + 2 * pad };
+        }
+    }
     // Horizontal: the double-D and capitals take capShare of the badge, the "y" hangs below.
     const capShare = tiled ? 0.5 : 0.8;
     const hh = (h * capShare) / horizontal.cap;
