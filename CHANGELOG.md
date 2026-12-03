@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.3.0] - 2026-12-03
+
+- Scene Controller keys: a solid background (the Stream Deck wallpaper no longer shows through), a larger scene name, status pill and hint
+
 ## [1.28.2.0] - 2026-12-03
 
 - Scene Status (and Scene Controller, Sensors scene panel): two scene switches on together show as setting, and as an error only after 5 s (setting a scene turns the new switch on before the scene logic turns the old one off). Meanwhile the new scene is the one named

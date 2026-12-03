@@ -210,8 +210,9 @@ export function renderKey(model) {
 //   index, count  pick: position in the scene list
 //   hint     the line at the bottom ("Tap to set", "Sets in 2 s"...)
 
-const TILE_ON = "rgba(52,199,89,0.20)";
-const TILE_OFF = "rgba(255,255,255,0.07)";
+// Solid key backgrounds: the Stream Deck's wallpaper must not show through the text.
+const TILE_ON = "#0e2a16";
+const TILE_OFF = "#1c1c1e";
 
 function roundRect(ctx, x, y, w, h, r, fill, stroke) {
     ctx.beginPath();
@@ -278,9 +279,11 @@ export function renderControlKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     const tone = controlTone(model);
     const active = (model.kind === "scene" || model.kind === "movie") && model.active;
-    roundRect(ctx, 3, 3, 138, 138, 18, active ? TILE_ON : TILE_OFF, active ? tone + "aa" : null);
+    ctx.fillStyle = active ? TILE_ON : TILE_OFF;
+    ctx.fillRect(0, 0, 144, 144);
+    if (active) roundRect(ctx, 4, 4, 136, 136, 20, null, tone);
     dot(ctx, 16, 20, tone, 5);
-    fittedText(ctx, model.title || "", 28, 25, "600", 14, 10, 98, "#d0d0d0");
+    fittedText(ctx, model.title || "", 28, 25, "600", 15, 10, 98, "#e0e0e0");
     if (model.saver && (model.kind === "scene" || model.kind === "movie")) battery(ctx, 120, 20, 14);
 
     if (model.kind === "setup") {
@@ -294,7 +297,7 @@ export function renderControlKey(model) {
         bulb(ctx, 50, 66, 44, lit);
         ctx.textAlign = "center";
         legibleText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : GREY);
-        legibleText(ctx, model.hint || "", 72, 131, `12px ${FONT}`, GREY);
+        legibleText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#b8b8b8");
         return canvas.toDataURL("image/png");
     }
 
@@ -302,29 +305,29 @@ export function renderControlKey(model) {
         resetGlyph(ctx, 72, 64, 20, model.locked ? TONE.fail : "#d0d0d0");
         ctx.textAlign = "center";
         legibleText(ctx, model.locked ? "Locked" : model.isSet ? "Scene set" : "Clear", 72, 112, `bold 15px ${FONT}`, model.locked ? SUB.red : "#ffffff");
-        legibleText(ctx, model.hint || "", 72, 131, `12px ${FONT}`, GREY);
+        legibleText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#b8b8b8");
         return canvas.toDataURL("image/png");
     }
 
     if (model.kind === "pick") {
         ctx.textAlign = "center";
-        fittedText(ctx, model.name || "—", 72, 74, "bold", 24, 12, 128, "#ffffff");
-        dots(ctx, 72, 96, model.index || 0, model.count || 1);
-        legibleText(ctx, model.hint || "", 72, 126, `600 12px ${FONT}`, SUB.blue);
+        fittedText(ctx, model.name || "—", 72, 76, "bold", 28, 13, 130, "#ffffff");
+        dots(ctx, 72, 98, model.index || 0, model.count || 1);
+        legibleText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, SUB.blue);
         return canvas.toDataURL("image/png");
     }
 
     // Scene or Movie Mode.
     ctx.textAlign = "center";
-    fittedText(ctx, model.name || "—", 72, 76, "bold", 24, 12, 128, active ? "#ffffff" : "#cfcfcf");
+    fittedText(ctx, model.name || "—", 72, 78, "bold", 28, 13, 130, "#ffffff");
     ctx.textAlign = "left";
     if (active && model.label) {
-        ctx.font = `bold 12px ${FONT}`;
-        const w = Math.ceil(ctx.measureText(model.label).width) + 14;
-        statusPill(ctx, model.label, 72 - w / 2, 92, 12, tone, false);
+        ctx.font = `bold 14px ${FONT}`;
+        const w = Math.ceil(ctx.measureText(model.label).width) + 17;
+        statusPill(ctx, model.label, 72 - w / 2, 96, 14, tone, false);
     }
     ctx.textAlign = "center";
-    legibleText(ctx, model.hint || "", 72, 132, `12px ${FONT}`, GREY);
+    legibleText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, "#b8b8b8");
     return canvas.toDataURL("image/png");
 }
 
