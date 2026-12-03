@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.27.1.0] - 2026-12-03
+
+- TV Status dial: goes back to the Status page only when what it shows changes while the dial has been left alone for 10 s. A change while it is in use leaves the page as it is (it no longer goes back later)
+
 ## [1.27.0.0] - 2026-12-03
 
 - TV Status dial: goes back to the Status page by itself when what it shows changes (power, input, picture mode, badges), once the dial has been left alone for 10 s. A change while the dial is in use waits until then

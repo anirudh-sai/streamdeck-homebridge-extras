@@ -2860,18 +2860,14 @@ let private tvsTvVolume =
 let private tvsLastTouched =
     System.Collections.Generic.Dictionary<string, DateTime>()
 
-/// TV Status dials: what the Status page last showed (power, input, picture mode, badges),
-/// and whether it changed while another page was up and the dial was in use.
+/// TV Status dials: what the Status page last showed (power, input, picture mode, badges).
 let private tvsHomeSeen = System.Collections.Generic.Dictionary<string, string>()
 
-let private tvsHomePending = System.Collections.Generic.HashSet<string>()
-
-/// Untouched this long, a TV Status dial goes back to the Status page when it changes.
+/// A TV Status dial goes back to the Status page on a change only if untouched this long.
 let private tvsHomeIdle = TimeSpan.FromSeconds 10.0
 
 let private tvsTouched(context: string) =
     tvsLastTouched[context] <- DateTime.Now
-    tvsHomePending.Remove context |> ignore
 
 /// What the Status page shows of a TV, as a string that changes when it does.
 let private tvsHomeKey(tv: TvStatus.Tv) =
@@ -2888,30 +2884,25 @@ let private tvsHomeKey(tv: TvStatus.Tv) =
         |]
     )
 
-/// Back to the Status page when what it shows changes, once the dial has been left alone
-/// for tvsHomeIdle (a change while it is in use waits for that).
+/// Back to the Status page when what it shows changes and the dial has been left alone for
+/// tvsHomeIdle. A change while it is in use leaves the page as it is.
 let private tvsWatchHome (context: string) (tv: TvStatus.Tv option) =
     match tv with
     | Some tv ->
         let key = tvsHomeKey tv
 
+        let idle =
+            match tvsLastTouched.TryGetValue context with
+            | true, at -> DateTime.Now - at >= tvsHomeIdle
+            | _ -> true
+
         match tvsHomeSeen.TryGetValue context with
-        | true, before when before <> key -> tvsHomePending.Add context |> ignore
+        | true, before when before <> key && idle && not(tvsCursors.ContainsKey context) ->
+            tvsPages.Remove context |> ignore
         | _ -> ()
 
         tvsHomeSeen[context] <- key
     | None -> ()
-
-    let idle =
-        match tvsLastTouched.TryGetValue context with
-        | true, at -> DateTime.Now - at >= tvsHomeIdle
-        | _ -> true
-
-    if tvsHomePending.Contains context && idle then
-        tvsHomePending.Remove context |> ignore
-
-        if tvsPages.ContainsKey context && not(tvsCursors.ContainsKey context) then
-            tvsPages.Remove context |> ignore
 
 let private tvsPageName (action: TrackedAction) (context: string) =
     let pages =
