@@ -187,9 +187,13 @@ function dolbyGlyph(ctx, x, cy, h) {
 function formatBadgeSize(ctx, format, h, short, maxWidth) {
     const names = FORMAT_NAMES[format];
     if (!names) return null;
-    const font = `500 ${Math.max(9, Math.round(h * 0.52))}px ${FONT}`;
+    // Dolby Atmos in a rounded geometric face like Dolby's wordmark, slightly larger and lighter.
+    const font =
+        format === "atmos"
+            ? `500 ${Math.max(10, Math.round(h * 0.58))}px "Avenir Next", Avenir, "Century Gothic", ${FONT}`
+            : `500 ${Math.max(9, Math.round(h * 0.52))}px ${FONT}`;
     ctx.font = font;
-    const glyphH = Math.max(h * (format === "atmos" ? 0.5 : 0.46), format === "atmos" ? 7 : 8);
+    const glyphH = Math.max(h * (format === "atmos" ? 0.46 : 0.46), format === "atmos" ? 7 : 8);
     const glyphW = format === "atmos" ? glyphH * 1.2 + glyphH * 0.32 : glyphH * LOSSLESS_MARK_RATIO;
     const pad = format === "atmos" ? h * 0.1 : h * 0.38;
     const width = (text) => (text ? pad + glyphW + h * 0.22 + ctx.measureText(text).width + pad : pad + glyphW + pad);
@@ -233,7 +237,8 @@ function drawFormatBadge(ctx, format, y, h, { left, right, short, maxWidth }) {
     ctx.font = font;
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    if (text) ctx.fillText(text, x + pad + gw + h * 0.22, cy + 0.5);
+    if (format === "atmos") ctx.fillStyle = "rgba(235,235,235,1)";
+    if (text) ctx.fillText(text, x + pad + gw + h * (format === "atmos" ? 0.16 : 0.22), cy + 0.5);
     ctx.restore();
     return w;
 }
