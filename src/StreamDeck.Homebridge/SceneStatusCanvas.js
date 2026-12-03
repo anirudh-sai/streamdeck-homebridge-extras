@@ -90,7 +90,7 @@ function statusPill(ctx, text, x, y, size, color, alignRight) {
     ctx.arc(left + r, y + r, r, Math.PI / 2, (3 * Math.PI) / 2);
     ctx.arc(left + w - r, y + r, r, (3 * Math.PI) / 2, Math.PI / 2);
     ctx.closePath();
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
     ctx.fill();
     ctx.fillStyle = color + "38";
     ctx.fill();
@@ -210,9 +210,41 @@ export function renderKey(model) {
 //   index, count  pick: position in the scene list
 //   hint     the line at the bottom ("Tap to set", "Sets in 2 s"...)
 
-// Solid key backgrounds: the Stream Deck's wallpaper must not show through the text.
-const TILE_ON = "#0e2a16";
-const TILE_OFF = "#1c1c1e";
+/** Text that reads on any wallpaper (keys are transparent): a dark outline and a soft shadow. */
+function strongText(ctx, text, x, y, font, color) {
+    ctx.font = font;
+    ctx.lineJoin = "round";
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.strokeText(text, x, y);
+    ctx.restore();
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+}
+
+/** Draws with a dark shadow, so a glyph reads on any wallpaper. */
+function shadowed(ctx, draw) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 6;
+    draw();
+    ctx.restore();
+}
+
+/** strongText shrunk from max to min size to fit, then cut with an ellipsis. */
+function strongFitted(ctx, text, x, y, weight, max, min, maxWidth, color) {
+    let size = max;
+    for (; size > min; size--) {
+        ctx.font = `${weight} ${size}px ${FONT}`;
+        if (ctx.measureText(text).width <= maxWidth) break;
+    }
+    const font = `${weight} ${size}px ${FONT}`;
+    ctx.font = font;
+    strongText(ctx, ellipsis(ctx, text, maxWidth), x, y, font, color);
+}
 
 function roundRect(ctx, x, y, w, h, r, fill, stroke) {
     ctx.beginPath();
@@ -279,47 +311,56 @@ export function renderControlKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     const tone = controlTone(model);
     const active = (model.kind === "scene" || model.kind === "movie") && model.active;
-    ctx.fillStyle = active ? TILE_ON : TILE_OFF;
-    ctx.fillRect(0, 0, 144, 144);
-    if (active) roundRect(ctx, 4, 4, 136, 136, 20, null, tone);
+    // Transparent; the active scene gets a ring in its status colour.
+    if (active) {
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.8)";
+        ctx.shadowBlur = 4;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(4, 4, 136, 136, 22);
+        ctx.strokeStyle = tone;
+        ctx.stroke();
+        ctx.restore();
+    }
     dot(ctx, 16, 20, tone, 5);
-    fittedText(ctx, model.title || "", 28, 25, "600", 15, 10, 98, "#e0e0e0");
+    strongFitted(ctx, model.title || "", 28, 25, "600", 15, 10, 98, "#ffffff");
     if (model.saver && (model.kind === "scene" || model.kind === "movie")) battery(ctx, 120, 20, 14);
 
     if (model.kind === "setup") {
         ctx.textAlign = "center";
-        fittedText(ctx, model.hint || "Set up scenes", 72, 80, "bold", 14, 9, 128, GREY);
+        strongFitted(ctx, model.hint || "Set up scenes", 72, 80, "bold", 14, 9, 128, "#e0e0e0");
         return canvas.toDataURL("image/png");
     }
 
     if (model.kind === "bedroom") {
         const lit = model.bedroom === "on";
-        bulb(ctx, 50, 66, 44, lit);
+        shadowed(ctx, () => bulb(ctx, 50, 66, 44, lit));
         ctx.textAlign = "center";
-        legibleText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : GREY);
-        legibleText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#b8b8b8");
+        strongText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : "#e0e0e0");
+        strongText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#ffffff");
         return canvas.toDataURL("image/png");
     }
 
     if (model.kind === "reset") {
-        resetGlyph(ctx, 72, 64, 20, model.locked ? TONE.fail : "#d0d0d0");
+        shadowed(ctx, () => resetGlyph(ctx, 72, 64, 20, model.locked ? TONE.fail : "#ffffff"));
         ctx.textAlign = "center";
-        legibleText(ctx, model.locked ? "Locked" : model.isSet ? "Scene set" : "Clear", 72, 112, `bold 15px ${FONT}`, model.locked ? SUB.red : "#ffffff");
-        legibleText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#b8b8b8");
+        strongText(ctx, model.locked ? "Locked" : model.isSet ? "Scene set" : "Clear", 72, 112, `bold 15px ${FONT}`, model.locked ? SUB.red : "#ffffff");
+        strongText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#ffffff");
         return canvas.toDataURL("image/png");
     }
 
     if (model.kind === "pick") {
         ctx.textAlign = "center";
-        fittedText(ctx, model.name || "—", 72, 76, "bold", 28, 13, 130, "#ffffff");
+        strongFitted(ctx, model.name || "—", 72, 76, "bold", 28, 13, 130, "#ffffff");
         dots(ctx, 72, 98, model.index || 0, model.count || 1);
-        legibleText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, SUB.blue);
+        strongText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, SUB.blue);
         return canvas.toDataURL("image/png");
     }
 
     // Scene or Movie Mode.
     ctx.textAlign = "center";
-    fittedText(ctx, model.name || "—", 72, 78, "bold", 28, 13, 130, "#ffffff");
+    strongFitted(ctx, model.name || "—", 72, 78, "bold", 28, 13, 130, "#ffffff");
     ctx.textAlign = "left";
     if (active && model.label) {
         ctx.font = `bold 14px ${FONT}`;
@@ -327,7 +368,7 @@ export function renderControlKey(model) {
         statusPill(ctx, model.label, 72 - w / 2, 96, 14, tone, false);
     }
     ctx.textAlign = "center";
-    legibleText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, "#b8b8b8");
+    strongText(ctx, model.hint || "", 72, 128, `600 14px ${FONT}`, "#ffffff");
     return canvas.toDataURL("image/png");
 }
 

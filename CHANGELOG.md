@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.4.0] - 2026-12-03
+
+- Scene Controller keys: transparent again, with the text and icons outlined in black and shadowed so they read on any wallpaper; the active scene has a ring in its status colour. Status pills (here and on Scene Status) have a darker backing
+
 ## [1.28.3.0] - 2026-12-03
 
 - Scene Controller keys: a solid background (the Stream Deck wallpaper no longer shows through), a larger scene name, status pill and hint
