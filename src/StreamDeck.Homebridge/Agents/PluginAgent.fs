@@ -2856,6 +2856,63 @@ let private tvsVolumeFlash =
 let private tvsTvVolume =
     System.Collections.Generic.Dictionary<string, float * DateTime>()
 
+/// TV Status dials: when each was last touched (tap, press, turn).
+let private tvsLastTouched =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// TV Status dials: what the Status page last showed (power, input, picture mode, badges),
+/// and whether it changed while another page was up and the dial was in use.
+let private tvsHomeSeen = System.Collections.Generic.Dictionary<string, string>()
+
+let private tvsHomePending = System.Collections.Generic.HashSet<string>()
+
+/// Untouched this long, a TV Status dial goes back to the Status page when it changes.
+let private tvsHomeIdle = TimeSpan.FromSeconds 10.0
+
+let private tvsTouched(context: string) =
+    tvsLastTouched[context] <- DateTime.Now
+    tvsHomePending.Remove context |> ignore
+
+/// What the Status page shows of a TV, as a string that changes when it does.
+let private tvsHomeKey(tv: TvStatus.Tv) =
+    String.Join(
+        "|",
+        [|
+            string tv.On
+            string tv.ScreenOff
+            tv.Input |> Option.defaultValue ""
+            tv.PictureMode |> Option.defaultValue ""
+            tv.DynamicRange |> Option.defaultValue ""
+            string tv.GameOptimizer
+            tv.ToneMapping |> Option.defaultValue ""
+        |]
+    )
+
+/// Back to the Status page when what it shows changes, once the dial has been left alone
+/// for tvsHomeIdle (a change while it is in use waits for that).
+let private tvsWatchHome (context: string) (tv: TvStatus.Tv option) =
+    match tv with
+    | Some tv ->
+        let key = tvsHomeKey tv
+
+        match tvsHomeSeen.TryGetValue context with
+        | true, before when before <> key -> tvsHomePending.Add context |> ignore
+        | _ -> ()
+
+        tvsHomeSeen[context] <- key
+    | None -> ()
+
+    let idle =
+        match tvsLastTouched.TryGetValue context with
+        | true, at -> DateTime.Now - at >= tvsHomeIdle
+        | _ -> true
+
+    if tvsHomePending.Contains context && idle then
+        tvsHomePending.Remove context |> ignore
+
+        if tvsPages.ContainsKey context && not(tvsCursors.ContainsKey context) then
+            tvsPages.Remove context |> ignore
+
 let private tvsPageName (action: TrackedAction) (context: string) =
     let pages =
         TvStatus.pages action.Setting.AccessoryId.IsSome action.Setting.StatusVolumeId.IsSome
@@ -2919,6 +2976,9 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             match fetched with
             | Some(Ok tvs) -> TvStatus.pick tvs setting.StatusTv
             | _ -> None
+
+        if action.IsEncoder then
+            tvsWatchHome context tv
 
         // A switched-to input stays shown until the TV reports it, or 8 s pass.
         let pending =
@@ -3648,13 +3708,17 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         tvsPages[event.context] <- (page + 1) % count
                         tvsCursors.Remove event.context |> ignore
+                        tvsTouched event.context
                         return! loop(renderTvStatusWith true state)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.TvStatus ->
                         // A new press starts from the current input.
                         tvsCursors.Remove event.context |> ignore
+                        tvsTouched event.context
                         return! loop(renderTvStatus state)
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.TvStatus ->
                         // Press and turn picks an input; a plain turn does nothing.
+                        tvsTouched event.context
+
                         if payload.pressed then
                             pressedTurnCounter <- pressedTurnCounter + 1
                             let turn = pressedTurnCounter
@@ -3682,6 +3746,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | _ -> return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->
                         releaseSeen.Add event.context |> ignore
+                        tvsTouched event.context
 
                         // Released after turning: switch. A plain press: read the TV again now.
                         if tvsCursors.ContainsKey event.context then

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.27.0.0] - 2026-12-03
+
+- TV Status dial: goes back to the Status page by itself when what it shows changes (power, input, picture mode, badges), once the dial has been left alone for 10 s. A change while the dial is in use waits until then
+
 ## [1.26.9.0] - 2026-12-03
 
 - Sensors: the scene panel shows by itself (30 s) when any switch of the scene setup changes: a scene, Movie Mode, scene is set, executing, trigger, power or bedroom (and when the scene fails)
