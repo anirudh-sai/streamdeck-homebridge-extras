@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.34.4.0] - 2026-12-04
+
+- TV Status: webOS app icons show again (helper 1.25.3: the TV's icons are fetched past its self-signed certificate)
+
 ## [1.34.3.0] - 2026-12-04
 
 - Smart Panel: video playing on the Apple TV's input switches to the Now Playing layout (Apple Music: Album art; another input or the TV off: Auto)

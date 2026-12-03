@@ -92,7 +92,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.25.2"
+HELPER_VERSION = "1.25.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1724,12 +1724,14 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             if not url:
                 return web.Response(status=404)
             try:
-                async with session_holder["session"].get(url, timeout=ClientTimeout(total=8)) as response:
+                # The TV serves its icons itself, with its own self-signed certificate.
+                async with session_holder["session"].get(url, timeout=ClientTimeout(total=8), ssl=False) as response:
                     if response.status != 200:
+                        LOG.info("TV %s: app icon %s: HTTP %s", tv.name, app_id, response.status)
                         return web.Response(status=404)
                     cached = (await response.read(), response.headers.get("Content-Type", "image/png"))
             except Exception as exc:
-                LOG.debug("TV %s: app icon %s: %s", tv.name, app_id, exc)
+                LOG.info("TV %s: app icon %s: %s", tv.name, app_id, exc)
                 return web.Response(status=502)
             tv.app_icon_cache[app_id] = cached
         data, content_type = cached
