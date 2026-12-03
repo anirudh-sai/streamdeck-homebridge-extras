@@ -3,7 +3,7 @@
 // other strips. The plugin builds the models (TvStatus.fs); this file only draws.
 
 import { helperFetch } from "./HelperAuth.js";
-import { speakerGlyph, sunGlyph, wavesFor } from "./Glyphs.js";
+import { brandMark, speakerGlyph, sunGlyph, wavesFor } from "./Glyphs.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
@@ -157,10 +157,19 @@ function drawChips(ctx, chips, x, y, maxWidth, size, rowGap) {
     let cy = y;
     for (const chip of chips) {
         const [bg, fg] = CHIP[chip.kind] || CHIP.sdr;
-        let w = ctx.measureText(chip.text).width + size + 2;
+        const brand = brandMark(ctx, chip.kind, 0, 0, size, true);
+        ctx.font = font;
+        let w = brand || ctx.measureText(chip.text).width + size + 2;
         if (cx > x && cx + w > x + maxWidth) {
             cx = x;
             cy += h + rowGap;
+        }
+        if (brand) {
+            // Dolby Vision and HDR10 as their marks, not chips.
+            brandMark(ctx, chip.kind, cx, cy + h / 2, size);
+            ctx.font = font;
+            cx += w + 6;
+            continue;
         }
         w = Math.min(w, maxWidth);
         pill(ctx, cx, cy, w, h, bg);
@@ -182,8 +191,12 @@ function drawChipRow(ctx, chips, x, y, maxWidth, size) {
     const gap = 3;
     let fit = size;
     for (; fit > 8; fit--) {
-        ctx.font = `bold ${fit}px ${FONT}`;
-        const total = chips.reduce((sum, chip) => sum + ctx.measureText(chip.text).width + fit * 0.8 + 2, 0) + gap * (chips.length - 1);
+        const widths = chips.map((chip) => {
+            const brand = brandMark(ctx, chip.kind, 0, 0, fit, true);
+            ctx.font = `bold ${fit}px ${FONT}`;
+            return brand ? brand + 3 : ctx.measureText(chip.text).width + fit * 0.8 + 2;
+        });
+        const total = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
         if (total <= maxWidth) break;
     }
     const h = size + 8;
@@ -191,6 +204,16 @@ function drawChipRow(ctx, chips, x, y, maxWidth, size) {
     let cx = x;
     for (const chip of chips) {
         const [bg, fg] = CHIP[chip.kind] || CHIP.sdr;
+        const brand = brandMark(ctx, chip.kind, 0, 0, fit, true);
+        if (brand) {
+            // Dolby Vision and HDR10 as their marks, not chips.
+            if (cx + brand > x + maxWidth) break;
+            brandMark(ctx, chip.kind, cx, y + h / 2, fit);
+            ctx.font = `bold ${fit}px ${FONT}`;
+            cx += brand + 3 + gap;
+            continue;
+        }
+        ctx.font = `bold ${fit}px ${FONT}`;
         const w = Math.min(ctx.measureText(chip.text).width + fit * 0.8 + 2, x + maxWidth - cx);
         if (w <= h) break;
         pill(ctx, cx, y, w, h, bg);

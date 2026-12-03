@@ -3,7 +3,7 @@
 // Every image is drawn on a canvas and sent to Stream Deck as one PNG.
 
 import { helperFetch } from "./HelperAuth.js";
-import { speakerGlyph, wavesFor } from "./Glyphs.js";
+import { dolbyGlyph, speakerGlyph, wavesFor } from "./Glyphs.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const REQUEST_TIMEOUT_MS = 4000;
@@ -160,29 +160,6 @@ function waveGlyph(ctx, x, cy, h) {
     return w;
 }
 
-/** Dolby's double-D: two D shapes back to back, h tall, left edge x, centred on cy. */
-function dolbyGlyph(ctx, x, cy, h) {
-    const r = h / 2;
-    const top = cy - r;
-    const stem = h * 0.12;
-    // Left: flat side left, curve facing the middle. Right: mirrored.
-    ctx.beginPath();
-    ctx.moveTo(x, top);
-    ctx.lineTo(x + stem, top);
-    ctx.arc(x + stem, cy, r, -Math.PI / 2, Math.PI / 2);
-    ctx.lineTo(x, top + h);
-    ctx.closePath();
-    ctx.fill();
-    const right = x + 2 * (stem + r) + h * 0.08;
-    ctx.beginPath();
-    ctx.moveTo(right, top);
-    ctx.lineTo(right - stem, top);
-    ctx.arc(right - stem, cy, r, -Math.PI / 2, Math.PI / 2, true);
-    ctx.lineTo(right, top + h);
-    ctx.closePath();
-    ctx.fill();
-    return right - x;
-}
 
 /** The badge's text and width: the full name, or the short one when it does not fit maxWidth. */
 function formatBadgeSize(ctx, format, h, short, maxWidth) {

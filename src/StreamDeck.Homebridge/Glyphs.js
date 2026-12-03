@@ -82,3 +82,89 @@ export function wavesFor(level) {
     if (!(level > 0)) return 0;
     return level < 34 ? 1 : level < 67 ? 2 : 3;
 }
+
+/** Dolby's double-D: two D shapes back to back, h tall, left edge x, centred on cy. */
+export function dolbyGlyph(ctx, x, cy, h) {
+    const r = h / 2;
+    const top = cy - r;
+    const stem = h * 0.12;
+    // Left: flat side left, curve facing the middle. Right: mirrored.
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x + stem, top);
+    ctx.arc(x + stem, cy, r, -Math.PI / 2, Math.PI / 2);
+    ctx.lineTo(x, top + h);
+    ctx.closePath();
+    ctx.fill();
+    const right = x + 2 * (stem + r) + h * 0.08;
+    ctx.beginPath();
+    ctx.moveTo(right, top);
+    ctx.lineTo(right - stem, top);
+    ctx.arc(right - stem, cy, r, -Math.PI / 2, Math.PI / 2, true);
+    ctx.lineTo(right, top + h);
+    ctx.closePath();
+    ctx.fill();
+    return right - x;
+}
+
+const BRAND_FONT = `"Avenir Next", Avenir, "Century Gothic", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif`;
+const SYSTEM_FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
+
+/**
+ * Format marks as the brands draw them, white: "dv" the Dolby Vision lockup (double-D,
+ * "Dolby" a weight heavier than "Vision", no box); "hdr" an HDR10 badge (white outline, bold
+ * text). size: the text size. Returns the width, or 0 (nothing drawn) for other kinds.
+ * measure: only measure.
+ */
+export function brandMark(ctx, kind, x, cy, size, measure = false) {
+    if (kind === "dv") {
+        const glyphH = size * 0.82;
+        const glyphW = glyphH * 1.2 + glyphH * 0.32;
+        const heavy = `500 ${size + 1}px ${BRAND_FONT}`;
+        const light = `400 ${size + 1}px ${BRAND_FONT}`;
+        ctx.font = heavy;
+        const dolbyW = ctx.measureText("Dolby ").width;
+        ctx.font = light;
+        const w = glyphW + size * 0.3 + dolbyW + ctx.measureText("Vision").width;
+        if (measure) return w;
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.6)";
+        ctx.shadowBlur = 3;
+        ctx.fillStyle = "#ffffff";
+        dolbyGlyph(ctx, x, cy, glyphH);
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        const tx = x + glyphW + size * 0.3;
+        ctx.font = heavy;
+        ctx.fillText("Dolby ", tx, cy + 0.5);
+        ctx.font = light;
+        ctx.fillText("Vision", tx + dolbyW, cy + 0.5);
+        ctx.restore();
+        return w;
+    }
+    if (kind === "hdr") {
+        const font = `800 ${size}px ${SYSTEM_FONT}`;
+        ctx.font = font;
+        const h = size + 6;
+        const w = ctx.measureText("HDR10").width + size * 0.8;
+        if (measure) return w;
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.6)";
+        ctx.shadowBlur = 3;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = Math.max(1.2, size * 0.11);
+        const y = cy - h / 2;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, size * 0.28);
+        else ctx.rect(x + 0.75, y + 0.75, w - 1.5, h - 1.5);
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = font;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "center";
+        ctx.fillText("HDR10", x + w / 2, cy + 0.5);
+        ctx.restore();
+        return w;
+    }
+    return 0;
+}

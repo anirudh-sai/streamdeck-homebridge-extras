@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.25.2.0] - 2026-12-03
+
+- TV Status: Dolby Vision shown as the Dolby Vision lockup (double-D, "Dolby" a weight heavier than "Vision", white, no chip), as the Dolby Atmos badge on Now Playing; HDR shown as a white outlined HDR10 mark
+
 ## [1.25.1.0] - 2026-12-03
 
 - Now Playing format badge legible on busy artwork: Lossless on frosted glass (the artwork under it blurred and darkened), Dolby Atmos with a soft dark glow behind it
