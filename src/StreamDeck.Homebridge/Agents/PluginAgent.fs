@@ -2264,6 +2264,18 @@ let private scenePickDialSeconds = 3
 let private scenePickDeadline =
     System.Collections.Generic.Dictionary<string, DateTime>()
 
+/// Movie Mode buttons: when the key or dial went down (a long press turns it on).
+let private moviePressedAt =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// Movie Mode buttons: a first press, waiting for the second (turning it on needs two).
+let private moviePrimedUntil =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// Turning Movie Mode on: a second press within this, or a press held this long.
+let private movieConfirmMs = 1500.0
+let private movieHoldMs = 500.0
+
 /// Scene Controllers that have just set a scene: shown as set for a moment (index, until).
 let private sceneConfirmed =
     System.Collections.Generic.Dictionary<string, int * DateTime>()
@@ -2312,9 +2324,13 @@ let private sceneControlModel (state: PluginInnerState) (context: string) (actio
             Some(SceneStatus.pickModel state.characteristics state.serviceNames cfg index hint)
         | "dynamic", None -> None
         | _ ->
-            Some(
+            let model =
                 SceneStatus.controlModel state.characteristics state.serviceNames cfg view action.Setting.Label control
-            )
+
+            match moviePrimedUntil.TryGetValue context with
+            | true, until when control = "movie" && not model.active && until > DateTime.Now ->
+                Some { model with hint = "Again to turn on" }
+            | _ -> Some model
     | _ when control = "dynamic" -> None
     | _, Some view ->
         Some(
@@ -2517,7 +2533,34 @@ let private sceneControlPress (state: PluginInnerState) (context: string) =
     | Some action, Some cfg ->
         match sceneControlOf action with
         | c when c.StartsWith "scene:" -> setScene state context (c.Substring 6)
-        | "movie" -> toggleOptional state context (cfg.Movie |> Option.map(fun m -> m.Id))
+        | "movie" ->
+            // Off: any press. On: for safety, a second press soon after, or a long press.
+            let id = cfg.Movie |> Option.map(fun m -> m.Id)
+            let now = DateTime.Now
+
+            let held =
+                match moviePressedAt.TryGetValue context with
+                | true, at -> (now - at).TotalMilliseconds >= movieHoldMs
+                | _ -> false
+
+            moviePressedAt.Remove context |> ignore
+
+            let primed =
+                match moviePrimedUntil.TryGetValue context with
+                | true, until -> until > now
+                | _ -> false
+
+            if
+                SceneStatus.isOn state.characteristics id = Some true
+                || held
+                || primed
+            then
+                moviePrimedUntil.Remove context |> ignore
+                toggleOptional state context id
+            else
+                moviePrimedUntil[context] <- now.AddMilliseconds movieConfirmMs
+                scheduleTimer.Value context "scmovie" (int movieConfirmMs + 100)
+                state
         | "bedroom" -> toggleOptional state context cfg.BedroomOffId
         | "reset" -> resetScene state context
         | _ -> state
@@ -2529,7 +2572,7 @@ let private sceneControlPress (state: PluginInnerState) (context: string) =
 let private moveScenePick (state: PluginInnerState) (context: string) (steps: int) (forMs: int) =
     match sharedScene state with
     | Some cfg ->
-        let count = cfg.Scenes.Length
+        let count = (SceneStatus.pickItems cfg).Length
 
         let start =
             match scenePick context with
@@ -2549,10 +2592,15 @@ let private setScenePick (state: PluginInnerState) (context: string) =
 
     match scenePick context, sharedScene state with
     | Some index, Some cfg ->
+        let items = SceneStatus.pickItems cfg
+        let index = index % items.Length
         scenePicks.Remove context |> ignore
-        sceneConfirmed[context] <- (index % cfg.Scenes.Length, DateTime.Now.AddSeconds 2.0)
+        sceneConfirmed[context] <- (index, DateTime.Now.AddSeconds 2.0)
         scheduleTimer.Value context "scconfirm" 2100
-        setScene state context cfg.Scenes[index % cfg.Scenes.Length].Id
+
+        match items[index] with
+        | "bedroom" -> toggleOptional state context cfg.BedroomOffId
+        | item -> setScene state context (item.Substring 6)
     | _ -> state
 
 /// Draws an energy action's model on its dial strip or key.
@@ -3863,7 +3911,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop(renderSceneStatus state)
                     | PluginEvent.Timer(_, "scconfirm") -> return! loop(renderSceneStatus state)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.SceneController ->
+                        moviePressedAt[event.context] <- DateTime.Now
                         return! loop state
+                    | PluginEvent.KeyDown(event, _) when event.action = Domain.ActionName.SceneController ->
+                        moviePressedAt[event.context] <- DateTime.Now
+                        return! loop state
+                    | PluginEvent.Timer(_, "scmovie") -> return! loop(renderSceneStatus state)
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.SceneController ->
                         let context = event.context
 
@@ -3878,7 +3931,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | _ -> sceneControlPress state context
 
                         return! loop(renderSceneStatus state)
-                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.SceneController ->
+                    | PluginEvent.TouchTap(event, payload) when event.action = Domain.ActionName.SceneController ->
                         let context = event.context
 
                         let state =
@@ -3886,7 +3939,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | Some action, Some cfg when sceneControlOf action = "dynamic" ->
                                 // Dynamic: a tap switches the bedroom lights.
                                 toggleOptional state context cfg.BedroomOffId
-                            | _ -> sceneControlPress state context
+                            | _ ->
+                                // A long touch counts as a long press (Movie Mode).
+                                if payload.hold then
+                                    moviePressedAt[context] <- DateTime.MinValue
+                                else
+                                    moviePressedAt.Remove context |> ignore
+
+                                sceneControlPress state context
 
                         return! loop(renderSceneStatus state)
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.SceneStatus ->
@@ -4564,6 +4624,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         scenePicks.Remove event.context |> ignore
                         scenePickDeadline.Remove event.context |> ignore
                         sceneConfirmed.Remove event.context |> ignore
+                        moviePressedAt.Remove event.context |> ignore
+                        moviePrimedUntil.Remove event.context |> ignore
                         NowPlaying.forgetDial event.context
                         Readout.forgetAirQuality event.context
 

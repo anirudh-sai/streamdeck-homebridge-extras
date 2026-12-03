@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.28.8.0] - 2026-12-03
+
+- Scene Controller, Movie Mode: turning it on takes a double press (within 1.5 s) or a long press (or long touch); turning it off is still one press
+- Scene Controller (Dynamic): the picker offers the bedroom lights first, then the scenes
+- Scene setup: ↑ ↓ buttons reorder the scenes (the order the Scene Controller steps through)
+
 ## [1.28.7.0] - 2026-12-03
 
 - Scene Controller: no Stream Deck check mark over the key (pressing the scene already set, or Reset); the key's own drawing shows the state

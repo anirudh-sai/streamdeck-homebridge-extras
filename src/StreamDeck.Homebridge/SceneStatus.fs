@@ -66,7 +66,7 @@ let forget(context: string) =
 let config(setting: Domain.ActionSetting) =
     setting.Scene |> Option.defaultValue Domain.emptySceneConfig
 
-let private isOn (characteristics: Climate.Characteristics) (id: string option) =
+let isOn (characteristics: Climate.Characteristics) (id: string option) =
     id
     |> Option.bind(fun id -> Climate.number characteristics id "On" |> Option.map(fun v -> v = 1.0))
 
@@ -336,10 +336,21 @@ let sceneName
     =
     nameOf serviceNames (isOn characteristics cfg.SupplyId = Some false) entry
 
-/// The scene switch that is on, as an index into the scene list.
+/// What a Scene Controller picker steps through: the bedroom lights first (when set up),
+/// then the scenes ("bedroom", "scene:<id>").
+let pickItems(cfg: Domain.SceneConfig) = [|
+    if cfg.BedroomOffId.IsSome then
+        "bedroom"
+    for s in cfg.Scenes do
+        "scene:" + s.Id
+|]
+
+/// The scene switch that is on, as an index into pickItems.
 let currentIndex (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
-    cfg.Scenes
-    |> Array.tryFindIndex(fun s -> isOn characteristics (Some s.Id) = Some true)
+    pickItems cfg
+    |> Array.tryFindIndex(fun item ->
+        item.StartsWith "scene:"
+        && isOn characteristics (Some(item.Substring 6)) = Some true)
 
 /// A Scene Controller button doing one thing: control is scene:<id>, movie, bedroom or reset.
 let controlModel
@@ -373,7 +384,7 @@ let controlModel
                 saver = powerCut
                 hint =
                     if kind = "movie" then
-                        (if active then "Tap to turn off" else "Tap to turn on")
+                        (if active then "Tap to turn off" else "Double tap or hold")
                     elif active then
                         ""
                     else
@@ -441,15 +452,27 @@ let pickModel
     (index: int)
     (hint: string)
     =
-    let entry = cfg.Scenes[index % cfg.Scenes.Length]
+    let items = pickItems cfg
+    let item = items[index % items.Length]
+
+    let name =
+        if item = "bedroom" then
+            match isOn characteristics cfg.BedroomOffId with
+            | Some true -> "Bedroom lights on"
+            | _ -> "Bedroom lights off"
+        else
+            cfg.Scenes
+            |> Array.tryFind(fun s -> "scene:" + s.Id = item)
+            |> Option.map(sceneName characteristics serviceNames cfg)
+            |> Option.defaultValue ""
 
     {
         emptyControl with
             kind = "pick"
             title = "Pick a scene"
-            name = sceneName characteristics serviceNames cfg entry
-            index = index % cfg.Scenes.Length
-            count = cfg.Scenes.Length
+            name = name
+            index = index % items.Length
+            count = items.Length
             hint = hint
     }
 

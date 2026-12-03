@@ -161,6 +161,31 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
                             ]
                             prop.onChange(fun (value: string) -> replace { entry with Id = value })
                         ]
+                        let move(by: int) =
+                            let target = index + by
+
+                            if target >= 0 && target < cfg.Scenes.Length then
+                                let scenes = Array.copy cfg.Scenes
+                                scenes[index] <- cfg.Scenes[target]
+                                scenes[target] <- cfg.Scenes[index]
+                                change { cfg with Scenes = scenes }
+
+                        Html.button [
+                            prop.text "↑"
+                            prop.title "Move up"
+                            prop.disabled((index = 0))
+                            prop.style [ style.width 22; style.padding 0 ]
+                            prop.onClick(fun _ -> move -1)
+                        ]
+
+                        Html.button [
+                            prop.text "↓"
+                            prop.title "Move down"
+                            prop.disabled((index = cfg.Scenes.Length - 1))
+                            prop.style [ style.width 22; style.padding 0 ]
+                            prop.onClick(fun _ -> move 1)
+                        ]
+
                         Html.button [
                             prop.text "✕"
                             prop.title "Remove this scene"
@@ -201,7 +226,7 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
             })
 
     hint
-        "One stateful switch per scene: the one that is on names the scene. The energy saver name is shown during a power cut; blank keeps the same name."
+        "One stateful switch per scene: the one that is on names the scene. ↑ ↓ set the order the Scene Controller steps through them. The energy saver name is shown during a power cut; blank keeps the same name."
 
     heading "Movie Mode"
 
@@ -283,10 +308,10 @@ let controllerView (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Dynamic shows the scene status, as Scene Status does. Dial: press and turn to pick a scene (once the picker shows, plain turns move it too); it is set 3 s after the last move (the countdown shows). After a failure, a plain press resets. Tap for the bedroom lights. Key: each press shows the next scene, which is set 2 s after the last press."
+        "Dynamic shows the scene status, as Scene Status does. Dial: press and turn to pick the bedroom lights (first) or a scene (once the picker shows, plain turns move it too); it is set 3 s after the last move (the countdown shows). After a failure, a plain press resets. Tap for the bedroom lights. Key: each press shows the next one (bedroom lights, then the scenes), set 2 s after the last press."
 
     hint
-        "One scene per button: a press turns that scene's switch on. Bedroom: a press switches the bedroom lights. Reset: a press turns Executing and Scene is set off (no trigger)."
+        "One scene per button: a press turns that scene's switch on. Movie Mode: a press turns it off; turning it on takes a double press or a long press. Bedroom: a press switches the bedroom lights. Reset: a press turns Executing and Scene is set off (no trigger)."
 
     heading "Scene setup (shared)"
 
