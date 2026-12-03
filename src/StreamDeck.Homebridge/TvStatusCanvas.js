@@ -3,6 +3,7 @@
 // other strips. The plugin builds the models (TvStatus.fs); this file only draws.
 
 import { helperFetch } from "./HelperAuth.js";
+import { speakerGlyph, sunGlyph, wavesFor } from "./Glyphs.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
@@ -236,8 +237,8 @@ export function renderDial(model) {
     }
 
     if (model.page === "inputs") return inputsDial(canvas, ctx, model);
-    if (model.page === "brightness") return levelDial(canvas, ctx, model, "BRIGHTNESS", "☀", "#ffd54f");
-    if (model.page === "volume") return levelDial(canvas, ctx, model, "VOLUME", "🔊", "#4fc3f7");
+    if (model.page === "brightness") return levelDial(canvas, ctx, model, "BRIGHTNESS", "sun", "#ffd54f");
+    if (model.page === "volume") return levelDial(canvas, ctx, model, "VOLUME", "speaker", "#4fc3f7");
     if (model.page === "info") return infoDial(canvas, ctx, model);
 
     // Brightness on top, volume under it, at the right.
@@ -245,10 +246,17 @@ export function renderDial(model) {
     let line = model;
     if (model.brightness || model.volume) {
         ctx.textAlign = "right";
-        const texts = [model.brightness && `☀ ${model.brightness}`, model.volume && `🔊 ${model.volume}`].filter(Boolean);
+        const levels = [model.brightness && ["sun", model.brightness], model.volume && ["speaker", model.volume]].filter(Boolean);
         ctx.font = `bold 16px ${FONT}`;
-        const widest = Math.max(...texts.map((t) => ctx.measureText(t).width));
-        texts.forEach((t, i) => legibleText(ctx, t, 194, 40 + i * 21, `bold 16px ${FONT}`, "#ffffff"));
+        let widest = 0;
+        levels.forEach(([icon, text], i) => {
+            const y = 40 + i * 21;
+            legibleText(ctx, text, 194, y, `bold 16px ${FONT}`, "#ffffff");
+            ctx.font = `bold 16px ${FONT}`;
+            const tw = ctx.measureText(text).width;
+            const gw = levelGlyph(ctx, icon, 194 - tw - 4 - 15, y - 6, 15, "#ffffff", text);
+            widest = Math.max(widest, tw + 4 + gw);
+        });
         ctx.textAlign = "left";
         right = widest + 10;
         line = { ...model, brightness: "", volume: "" };
@@ -259,18 +267,15 @@ export function renderDial(model) {
     return canvas.toDataURL("image/png");
 }
 
-/** "Filmmaker" on the left, "☀ 80%  🔊 25%" on the right. */
+/** The sun or speaker glyph for a level ("80%": the speaker shows waves to match). */
+function levelGlyph(ctx, icon, x, cy, size, color, text) {
+    if (icon === "sun") return sunGlyph(ctx, x, cy, size, color);
+    return speakerGlyph(ctx, x, cy, size, color, wavesFor(parseFloat(text)));
+}
+
+/** "Filmmaker" (the picture mode) on the left; the levels are drawn at the right. */
 function modeLine(ctx, model, x, y, width, size) {
-    let right = 0;
-    const levels = [model.brightness && `☀ ${model.brightness}`, model.volume && `🔊 ${model.volume}`].filter(Boolean).join("  ");
-    if (levels) {
-        ctx.textAlign = "right";
-        legibleText(ctx, levels, x + width, y, `600 ${size}px ${FONT}`, "#d0d0d0");
-        ctx.textAlign = "left";
-        ctx.font = `600 ${size}px ${FONT}`;
-        right = ctx.measureText(levels).width + 8;
-    }
-    if (model.mode) fittedText(ctx, model.mode, x, y, "500", size, 9, width - right, GREY);
+    if (model.mode) fittedText(ctx, model.mode, x, y, "500", size, 9, width, GREY);
 }
 
 /** Page name at the top right. */
@@ -287,10 +292,11 @@ function levelDial(canvas, ctx, model, tag, icon, color) {
         fittedText(ctx, model.message, 8, 58, "bold", 16, 10, 184, GREY);
         return canvas.toDataURL("image/png");
     }
-    legibleText(ctx, `${icon} ${model.text}`, 8, 50, `bold 26px ${FONT}`, "#ffffff");
+    const gw = levelGlyph(ctx, icon, 8, 41, 24, "#ffffff", model.text);
+    legibleText(ctx, model.text, 8 + gw + 6, 50, `bold 26px ${FONT}`, "#ffffff");
     // Room left of the large level, for the sound output at the right.
     ctx.font = `bold 26px ${FONT}`;
-    const room = Math.max(40, 186 - (8 + ctx.measureText(`${icon} ${model.text}`).width + 6));
+    const room = Math.max(40, 186 - (8 + gw + 6 + ctx.measureText(model.text).width + 6));
     if (model.page === "volume") {
         // Where the sound goes, above the bar at the right, as on the Input page.
         if (model.earc) {
@@ -332,7 +338,10 @@ function infoDial(canvas, ctx, model) {
     if (model.earc === "earc" || model.earc === "arc") chips.push({ text: "eARC: ON", kind: "game" });
     else if (model.earc === "none") chips.push({ text: "eARC: OFF", kind: "sdr" });
     drawChips(ctx, chips, 8, 58, 186, 11, 3);
-    if (model.sound) legibleText(ctx, `🔊 ${model.sound}`, 8, 94, `500 11px ${FONT}`, "#d0d0d0");
+    if (model.sound) {
+        const gw = speakerGlyph(ctx, 8, 90, 11, "#d0d0d0");
+        legibleText(ctx, model.sound, 8 + gw + 4, 94, `500 11px ${FONT}`, "#d0d0d0");
+    }
     return canvas.toDataURL("image/png");
 }
 

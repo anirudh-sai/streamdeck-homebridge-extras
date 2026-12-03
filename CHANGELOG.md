@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.25.0.0] - 2026-12-03
+
+- Now Playing and TV Status: drawn speaker and sun glyphs in the style of Apple's system symbols instead of emoji. The speaker shows one to three waves by level, and a cross when muted
+
 ## [1.24.7.0] - 2026-12-03
 
 - Now Playing Dolby Atmos badge: "Dolby" a weight heavier than "Atmos", as in the Dolby lockup Apple Music shows

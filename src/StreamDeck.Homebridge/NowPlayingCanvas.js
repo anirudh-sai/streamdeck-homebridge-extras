@@ -3,6 +3,7 @@
 // Every image is drawn on a canvas and sent to Stream Deck as one PNG.
 
 import { helperFetch } from "./HelperAuth.js";
+import { speakerGlyph, wavesFor } from "./Glyphs.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const REQUEST_TIMEOUT_MS = 4000;
@@ -354,10 +355,10 @@ function newCanvas(width, height) {
     return [canvas, canvas.getContext("2d")];
 }
 
-/** "🔊 48%", "Muted", "Update helper", or "" when the helper has no volume (no LG TV on). */
+/** "48%" (drawn after a speaker glyph), "Muted", "Update helper", or "" when the helper has no volume (no LG TV on). */
 function volumeText(info) {
     if (info.muted) return "Muted";
-    if (typeof info.volume === "number") return `🔊 ${Math.round(info.volume)}%`;
+    if (typeof info.volume === "number") return `${Math.round(info.volume)}%`;
     // Helpers before 1.18.2 send no version and no volume: say so instead of showing nothing.
     if (!info.helperVersion) return "Update helper";
     return "";
@@ -446,10 +447,16 @@ function drawDial(info, art, icon, titleOffset) {
     if (volume) {
         const volumeFont = `bold 12px ${FONT}`;
         ctx.font = volumeFont;
-        volumeWidth = Math.min(ctx.measureText(volume).width, TITLE_W - 30) + 8;
+        const color = info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e";
+        const textWidth = Math.min(ctx.measureText(volume).width, TITLE_W - 46);
         ctx.textAlign = "right";
-        drawText(ctx, volume, 194, appY, TITLE_W - 30, volumeFont, info.muted ? "#ff8a80" : typeof info.volume === "number" ? "#ffffff" : "#9e9e9e");
+        drawText(ctx, volume, 194, appY, TITLE_W - 46, volumeFont, color);
         ctx.textAlign = "left";
+        // A speaker glyph (waves by level, a slash when muted) before a number or "Muted".
+        let glyphWidth = 0;
+        if (typeof info.volume === "number" || info.muted)
+            glyphWidth = speakerGlyph(ctx, 194 - textWidth - 3 - 12, appY - 4, 12, color, wavesFor(info.volume), info.muted) + 3;
+        volumeWidth = textWidth + glyphWidth + 8;
     }
     // The playing format (Lossless, Dolby Atmos) right after the app name.
     // The app name keeps its full width; the badge takes what is left, down to its glyph.
