@@ -3787,8 +3787,21 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
 
 /// The action a Smart Panel uses to show a kind, with the settings it gets.
 let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) option =
-    if kind = "scene" then
-        Some(Domain.ActionName.SceneStatus, emptyObj())
+    // The scene: the scene switcher on a dial (Scene Controller, Dynamic); on a key the Sensors
+    // scene panel.
+    if kind = "scene" && isEncoder then
+        Some(Domain.ActionName.SceneController, emptyObj())
+    elif kind = "scene" then
+        let found =
+            match smartSources.TryGetValue "sensors:Keypad" with
+            | true, v -> Some v
+            | _ ->
+                match smartSources.TryGetValue "sensors:Encoder" with
+                | true, v -> Some v
+                | _ -> None
+
+        found
+        |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "scene" |}))
     // Scene Controller buttons from the shared scene setup: bedroom, Movie Mode, one scene.
     elif kind = "bedroom" || kind = "movie" || kind.StartsWith "scene:" then
         Some(Domain.ActionName.SceneController, box {| Control = kind |})
@@ -4078,6 +4091,9 @@ let private smartLayouts = [|
 
 let mutable private smartLayout = 0
 
+/// An assignment is due shortly (panels appearing on a page change).
+let mutable private smartSoon = false
+
 /// What was live at the last assignment (for the log).
 let mutable private smartLastLive: string list = []
 
@@ -4110,7 +4126,10 @@ let private smartSuits (p: SmartPanelInfo) (kind: string) =
 
 /// Where a live thing goes first: controls on a dial, readings on a key.
 let private smartPrefersDial(kind: string) =
-    kind = "nowplaying" || kind = "tvstatus" || kind = "purifier"
+    kind = "nowplaying"
+    || kind = "tvstatus"
+    || kind = "purifier"
+    || kind = "scene"
 
 /// The Sensor Readouts known, as kinds.
 let private smartReadouts() =
@@ -4137,15 +4156,7 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     if isEncoder then
         [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; "power"; "inverter" ]
     else
-        let readings = [
-            "scene"
-            "sensors"
-            "power"
-            "purifier"
-            "motion"
-            yield! smartReadouts()
-            "inverter"
-        ]
+        let readings = [ "sensors"; "power"; "purifier"; "motion"; yield! smartReadouts(); "inverter" ]
 
         if fst smartLayouts[smartLayout] = "controls" then
             controls @ readings
@@ -4276,11 +4287,25 @@ let private smartAssign(state: PluginInnerState) =
         |> List.filter(fun k -> not(used.Contains k))
         |> List.truncate(free().Length)
 
+    // A panel already showing a live thing keeps it, unless a panel of the kind it belongs on
+    // (a dial for controls, a key for readings) is free for it.
     for p in free() do
+        let belongs =
+            p.IsEncoder = smartPrefersDial p.Current
+            || not(
+                free()
+                |> List.exists(fun o ->
+                    o.Context <> p.Context
+                    && o.IsEncoder = smartPrefersDial p.Current
+                    && not(List.contains o.Current wanted)
+                    && available o p.Current)
+            )
+
         if
             List.contains p.Current wanted
             && not(used.Contains p.Current)
             && available p p.Current
+            && belongs
         then
             give p p.Current
 
@@ -4565,6 +4590,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
         let skip = PluginEvent.Timer("", "smartnoop")
 
+        // Panels appear one by one on a page change: one assignment once they are all there.
+        let soon() =
+            if not smartSoon then
+                smartSoon <- true
+                scheduleTimer.Value "" "smart" 150
+
+            skip
+
         // The layout key: a press moves to the next layout.
         let switchPressed(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with
@@ -4611,18 +4644,18 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
             configure p payload.settings
             smartPanels[e.context] <- p
-            PluginEvent.Timer("", "smart")
+            soon()
         | PluginEvent.DidReceiveSettings(e, payload) when isSmart e ->
             match smartPanels.TryGetValue e.context with
             | true, p -> configure p payload.settings
             | _ -> ()
 
-            PluginEvent.Timer("", "smart")
+            soon()
         | PluginEvent.WillDisappear(e, payload) when isSmart e ->
             match smartPanels.TryGetValue e.context with
             | true, p ->
                 smartPanels.Remove e.context |> ignore
-                agent.Value.Post(PluginEvent.Timer("", "smart"))
+                soon() |> ignore
 
                 if p.Action <> "" then
                     PluginEvent.WillDisappear({ e with action = p.Action }, { payload with settings = p.Settings })
@@ -5547,6 +5580,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop state
                     | PluginEvent.Timer(_, "smart") ->
+                        smartSoon <- false
                         let state = ensureTimer state
                         smartApply state agent.Value.Post
                         return! loop state

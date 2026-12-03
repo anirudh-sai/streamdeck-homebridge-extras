@@ -23,7 +23,7 @@ let private hint(text: string) =
 let private idleChoices = [
     "auto", "Automatic"
     "switch", "Layout key (switches the layout)"
-    "scene", "Scene Status"
+    "scene", "Scene switcher (dial) / scene panel (key)"
     "purifier", "Air Purifier"
     "sensors", "Sensors"
     "power", "Power Circuit total"
@@ -59,7 +59,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Dials get the controls (Now Playing, TV, AC, purifier, scene picker); keys get readings (scene, sensors, energy totals, Sensor Readouts, purifier). No two show the same thing."
+        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Dials get the controls (Now Playing, TV, AC, purifier, scene picker); keys get readings (sensors, which show scene changes too, energy totals, Sensor Readouts, purifier). No two show the same thing."
 
     hint
         "Layout key: pick it under When idle on one key. Each press moves to the next layout: Auto (Now Playing on a dial strip), Album art (the cover over a 2 x 2 block of keys), Now Playing (the cover plus skip and track keys, over all the keys) and Controls (bedroom, Movie Mode and the scenes on the keys)."

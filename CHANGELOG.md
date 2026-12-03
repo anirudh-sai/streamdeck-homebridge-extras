@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.1.0] - 2026-12-03
+
+- Smart Panel: the scene is the scene switcher on a dial (press and turn) and the Sensors scene panel on a key, instead of Scene Status; keys show scene changes through the Sensors panel
+- Smart Panel: a live thing moves to where it belongs (a dial for Now Playing, TV Status, the purifier and the scene) when one is free, instead of staying on a key it got while the page was loading
+- Smart Panel: one assignment per page change (not one per panel as they appear)
+
 ## [1.30.0.0] - 2026-12-03
 
 - Smart Panel: a layout key (When idle: Layout key) steps through the layouts: Auto (Now Playing on a dial strip), Album art (the cover over a 2 x 2 block of keys), Now Playing (the cover plus skip back, skip forward, previous and next keys, over all the keys) and Controls (bedroom, Movie Mode and the scenes on the keys). Now Playing never takes a single key
