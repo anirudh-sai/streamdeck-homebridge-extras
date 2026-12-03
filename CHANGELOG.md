@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.34.7.0] - 2026-12-04
+
+- Smart Panel: the layout switches on every start (after 10 s stopped) and every change of app, even over a layout picked with the layout key; before, it switched only when the layout called for changed
+
 ## [1.34.6.0] - 2026-12-04
 
 - Smart Panel: dials keep their order: each thing goes back to the dial it first showed on in that layout (remembered across restarts, once the page has settled); new things fill the others. Keys follow their groups

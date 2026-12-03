@@ -3676,6 +3676,10 @@ let mutable private smartInverterUntil = DateTime.MinValue
 /// until the next change. The TV's input counts once it has held for 5 s.
 let mutable private smartWantLayout = ""
 let mutable private smartWantApp = ""
+/// What calls for the layout: the layout with the app (or input); a new app or a new start
+/// switches again.
+let mutable private smartWantKey = ""
+let mutable private smartNotPlayingSince = DateTime.MinValue
 let mutable private smartWantSeen = ""
 let mutable private smartWantSince = DateTime.MinValue
 let mutable private smartAppliedWant = ""
@@ -4153,6 +4157,7 @@ let private smartLive(state: PluginInnerState) =
             if atvInput.IsNone || Some input <> atvInput then
                 smartWantApp <- "input " + input
                 smartWantLayout <- "auto"
+                smartWantKey <- "auto|" + input
             else
                 // The Apple TV's app, from the TV Status answer (Now Playing's as a fallback).
                 let info =
@@ -4186,8 +4191,19 @@ let private smartLive(state: PluginInnerState) =
                     || app.Contains "apple music"
 
                 if state = "playing" then
+                    smartNotPlayingSince <- DateTime.MinValue
                     // Video: the Now Playing layout (cover, skip and track keys over the keys).
                     smartWantLayout <- if music then "album" else "full"
+                    smartWantKey <- smartWantLayout + "|" + app
+                else
+                    if smartNotPlayingSince = DateTime.MinValue then
+                        smartNotPlayingSince <- now
+
+                    // Stopped for 10 s: the next start switches the layout again (even the
+                    // same app), over a layout picked with the layout key.
+                    if (now - smartNotPlayingSince).TotalSeconds >= 10.0 then
+                        smartWantLayout <- ""
+                        smartWantKey <- ""
     | None -> ()
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
@@ -4707,16 +4723,19 @@ let private smartAssign(state: PluginInnerState) =
 
     // The layout the TV and Now Playing call for, when that changes.
     // It counts once it has held for 2.5 s (a start, not a skip through apps).
-    if smartWantLayout <> smartWantSeen then
-        smartWantSeen <- smartWantLayout
+    if smartWantKey <> smartWantSeen then
+        smartWantSeen <- smartWantKey
         smartWantSince <- DateTime.Now
 
+    if smartWantKey = "" then
+        smartAppliedWant <- ""
+
     if
-        smartWantLayout <> ""
-        && smartWantLayout <> smartAppliedWant
+        smartWantKey <> ""
+        && smartWantKey <> smartAppliedWant
         && (DateTime.Now - smartWantSince).TotalSeconds >= 2.5
     then
-        smartAppliedWant <- smartWantLayout
+        smartAppliedWant <- smartWantKey
 
         match
             smartLayouts
