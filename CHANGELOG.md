@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.25.7.0] - 2026-12-03
+
+- Now Playing keys: the Lossless tile back to its earlier size; the Dolby Atmos and Dolby Audio tiles match it 1:1 (same height, padding and lettering size), only wider
+
 ## [1.25.6.0] - 2026-12-03
 
 - Now Playing keys: the Dolby Atmos and Dolby Audio badges use the horizontal logo at nearly the key's full width, right aligned, instead of the stacked logo

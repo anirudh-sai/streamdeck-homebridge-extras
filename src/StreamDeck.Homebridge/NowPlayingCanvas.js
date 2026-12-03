@@ -652,7 +652,7 @@ export async function renderKey(info, baseUrl) {
     ctx.fillRect(0, 64, 144, 80);
 
     if (art) drawAppIcon(ctx, icon, 6, 6, 28, info.app);
-    drawFormatBadge(ctx, info.audioFormat, 8, 22, { right: 140, maxWidth: 100 });
+    drawFormatBadge(ctx, info.audioFormat, 8, 20, { right: 138, maxWidth: 130 });
     if (info.state !== "playing") drawPauseGlyph(ctx, 72, 60, 30);
 
     drawText(ctx, info.title, 7, 114, 130, `bold 17px ${FONT}`, "#ffffff");
@@ -722,8 +722,8 @@ async function renderTile(info, baseUrl, [sx, sy]) {
             withShadow(ctx, () => drawPauseGlyph(ctx, 258, 30, 24));
         }
         // The playing format (Lossless, Dolby Atmos) on the top-right key, left of a pause sign.
-        // Nearly the key's full width (the key spans 144-288), right aligned.
-        drawFormatBadge(ctx, info.audioFormat, 10, 30, { right: paused ? 236 : 284, maxWidth: paused ? 88 : 136 });
+        // Right aligned; Dolby's wider logo may take up to nearly the key's full width (144-288).
+        drawFormatBadge(ctx, info.audioFormat, 14, 26, { right: paused ? 236 : 278, maxWidth: paused ? 88 : 130 });
 
         // Title and details run across both bottom keys.
         drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");

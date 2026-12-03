@@ -40,12 +40,13 @@ export function dolbyArt(ctx, format, h, maxWidth, tiled) {
     if (!marks) return null;
     const { horizontal, stacked, word } = marks;
     if (!ready(horizontal) || !ready(stacked) || !ready(GLYPH)) return null;
-    const pad = tiled ? h * 0.25 : 0;
+    // Tiles match the Lossless tile 1:1: its padding, and capitals the height of its text's.
+    const pad = tiled ? h * 0.38 : 0;
     const limit = (maxWidth === undefined ? Infinity : maxWidth) - 2 * pad;
     const art = (mark, mh, top) => ({ image: mark.image, x: pad, y: top, w: mh * mark.ratio, h: mh });
     if (tiled) {
-        // Keys: the horizontal lockup as wide as the room allows, up to most of the tile's height.
-        const th = Math.min(h * 0.72, limit / horizontal.ratio);
+        // Keys: the horizontal lockup, its capitals as tall as the Lossless text's.
+        const th = Math.min((h * 0.38) / horizontal.cap, limit / horizontal.ratio);
         if (th >= 9) {
             const a = art(horizontal, th, (h - th * horizontal.cap) / 2);
             return { art: a, w: a.w + 2 * pad };
