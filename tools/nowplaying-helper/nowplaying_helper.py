@@ -89,7 +89,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.22.0"
+HELPER_VERSION = "1.21.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -393,7 +393,6 @@ def power_of(data: dict, aid: int) -> dict:
 # Direct plug readings --------------------------------------------------------
 
 POWER_CACHE_SECONDS = 2  # one device read serves every action polling it at the same time
-AQARA_CLOUD_SECONDS = 60  # Aqara cloud sensors: each call counts against the project quota
 TUYA_CLOUD_SECONDS = 90  # Tuya cloud sensors: each call counts against the project quota
 SENSOR_CACHE_SECONDS = 5  # hub sensors report every ~16 s, so a short cache loses nothing
 POWER_RESCAN_SECONDS = 600  # how often to look for plugs again
@@ -794,125 +793,6 @@ class TuyaCloud:
         return found
 
 
-AQARA_DOMAINS = {
-    "sg": "open-sg.aqara.com",
-    "ger": "open-ger.aqara.com",
-    "usa": "open-usa.aqara.com",
-    "kr": "open-kr.aqara.com",
-    "ru": "open-ru.aqara.com",
-    "cn": "open-cn.aqara.com",
-}
-
-
-class AqaraCloud:
-    """Aqara's open cloud API (developer.aqara.com project: app id, key id, app key, and the
-    Aqara account's tokens, written by set_aqara.py). Reads the devices of the account that
-    the Aqara app shows: Zigbee sensors under a hub, and Wi-Fi sensors."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.conf = json.loads(path.read_text())
-
-    def _save(self) -> None:
-        self.path.write_text(json.dumps(self.conf, indent=2))
-        os.chmod(self.path, 0o600)
-
-    async def _post(self, session, intent: str, data: dict, token: str = "") -> dict:
-        now = str(int(time.time() * 1000))
-        nonce = os.urandom(8).hex()
-        parts = ([f"Accesstoken={token}"] if token else []) + [
-            f"Appid={self.conf['appId']}",
-            f"Keyid={self.conf['keyId']}",
-            f"Nonce={nonce}",
-            f"Time={now}",
-        ]
-        sign = hashlib.md5(("&".join(parts) + self.conf["appKey"]).lower().encode()).hexdigest()
-        headers = {
-            "Content-Type": "application/json",
-            "Appid": self.conf["appId"],
-            "Keyid": self.conf["keyId"],
-            "Nonce": nonce,
-            "Time": now,
-            "Sign": sign,
-            "Lang": "en",
-        }
-        if token:
-            headers["Accesstoken"] = token
-        url = f"https://{AQARA_DOMAINS[self.conf.get('region', 'sg')]}/v3.0/open/api"
-        async with session.post(url, json={"intent": intent, "data": data}, headers=headers) as response:
-            reply = await response.json(content_type=None)
-        if reply.get("code") != 0:
-            raise PlugError(f"Aqara cloud: {reply.get('message') or reply.get('code')}")
-        return reply.get("result")
-
-    async def _token(self, session) -> str:
-        """The access token, renewed with the refresh token a day before it lapses."""
-        if time.time() > float(self.conf.get("expiresAt", 0)) - 86400:
-            result = await self._post(session, "config.auth.refreshToken", {"refreshToken": self.conf["refreshToken"]})
-            self.conf["accessToken"] = result["accessToken"]
-            self.conf["refreshToken"] = result["refreshToken"]
-            self.conf["expiresAt"] = time.time() + int(result.get("expiresIn", 604800))
-            self._save()
-        return self.conf["accessToken"]
-
-    async def devices(self, session) -> list:
-        """[(device info, {resource id: value})] for every device of the account."""
-        token = await self._token(session)
-        infos, page = [], 1
-        while page <= 20:
-            result = await self._post(session, "query.device.info", {"pageNum": page, "pageSize": 50}, token)
-            infos += result.get("data") or []
-            if len(infos) >= int(result.get("totalCount", 0)) or not result.get("data"):
-                break
-            page += 1
-        values = {}
-        for i in range(0, len(infos), 20):
-            batch = infos[i : i + 20]
-            resources = await self._post(
-                session,
-                "query.resource.value",
-                {"resources": [{"subjectId": d["did"]} for d in batch]},
-                token,
-            )
-            for item in resources or []:
-                values.setdefault(item.get("subjectId"), {})[item.get("resourceId")] = item.get("value")
-        return [(d, values.get(d["did"], {})) for d in infos]
-
-
-def aqara_sensor(info: dict, values: dict):
-    """A /sensors entry for an Aqara door / window sensor (3.1.85) or temperature and humidity
-    sensor (0.1.85, 0.2.85: hundredths), else None."""
-
-    def number(resource):
-        try:
-            return float(values[resource])
-        except (KeyError, TypeError, ValueError):
-            return None
-
-    common = {
-        "id": f"aqara:{info.get('did')}",
-        "name": (info.get("deviceName") or "").strip() or info.get("model") or "Aqara sensor",
-        "model": info.get("model"),
-        "hub": "Aqara cloud",
-        "online": info.get("state") == 1,
-        "unit": "celsius",
-        "lowBattery": False,
-    }
-    if "3.1.85" in values:
-        return {**common, "kind": "contact", "temp": None, "humidity": None, "open": str(values["3.1.85"]) == "1"}
-    temp = number("0.1.85")
-    if temp is not None:
-        humidity = number("0.2.85")
-        return {
-            **common,
-            "kind": "climate",
-            "temp": round(temp / 100, 1),
-            "humidity": None if humidity is None else round(humidity / 100),
-            "open": None,
-        }
-    return None
-
-
 def tuya_sensor(device: dict, source: str):
     """A /sensors entry for a Tuya cloud device that is a door sensor or a temperature /
     humidity sensor, else None."""
@@ -957,8 +837,6 @@ class PowerDevices:
         self.sensor_cache = (float("-inf"), None)  # (time read, answer)
         self.sensor_lock = asyncio.Lock()
         self.hub_children = {}  # hub id -> its last good child list
-        self.aqara_cache = (float("-inf"), [])  # (time read, sensors)
-        self.aqara = None  # AqaraCloud, once its file is found
         self.tuya_cloud_cache = (float("-inf"), [])  # (time read, sensors)
 
     def _config(self) -> dict:
@@ -1172,27 +1050,6 @@ class PowerDevices:
         self.tuya_cloud_cache = (time.monotonic(), sensors)
         return sensors
 
-    async def _aqara_sensors(self, session, fresh: bool) -> list:
-        """Aqara cloud sensors, asked at most every AQARA_CLOUD_SECONDS (fresh: after 15 s)."""
-        read_at, cached = self.aqara_cache
-        if time.monotonic() - read_at < (15 if fresh else AQARA_CLOUD_SECONDS):
-            return cached
-        if self.aqara is None:
-            path = Path(self.args.aqara_file).expanduser()
-            if not path.exists():
-                self.aqara_cache = (time.monotonic(), [])
-                return []
-            self.aqara = AqaraCloud(path)
-            LOG.info("Aqara cloud sensors: reading %s", path)
-        try:
-            sensors = [x for x in (aqara_sensor(i, v) for i, v in await self.aqara.devices(session)) if x]
-        except Exception as exc:
-            LOG.warning("Aqara cloud sensors: %s", exc)
-            self.aqara_cache = (time.monotonic() - AQARA_CLOUD_SECONDS + 15, cached)  # retry in 15 s
-            return cached
-        self.aqara_cache = (time.monotonic(), sensors)
-        return sensors
-
     async def sensors(self, session, fresh: bool = False) -> dict:
         """The temperature / humidity and door (contact) sensors paired with the Tapo hubs
         (H100, H110...). One call per hub, kept for a few seconds for every action polling."""
@@ -1238,7 +1095,6 @@ class PowerDevices:
                         }
                     )
             sensors += await self._tuya_sensors(session, fresh)
-            sensors += await self._aqara_sensors(session, fresh)
             if self.hubs and failed == len(self.hubs) and not sensors:
                 raise PlugError("Tapo hub unreachable")
             answer = {
@@ -1794,7 +1650,6 @@ def main() -> None:
     )
     parser.add_argument("--lgtv-ip", action="append", help="An LG webOS TV to read (repeatable; default: the TVs of Homebridge's webostv platform)")
     parser.add_argument("--lgtv-key-dir", default="~/.nowplaying-helper", help="Where the TV pairing keys are kept (default: ~/.nowplaying-helper)")
-    parser.add_argument("--aqara-file", default="~/.nowplaying-helper/aqara.json", help="Aqara cloud login written by set_aqara.py (default: ~/.nowplaying-helper/aqara.json)")
     parser.add_argument("--no-lgtv", action="store_true", help="Do not connect to LG TVs")
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     args = parser.parse_args()
