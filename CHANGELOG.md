@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.34.6.0] - 2026-12-04
+
+- Smart Panel: dials keep their order: each thing goes back to the dial it first showed on in that layout (remembered across restarts, once the page has settled); new things fill the others. Keys follow their groups
+
 ## [1.34.4.0] - 2026-12-04
 
 - TV Status: webOS app icons show again (helper 1.25.3: the TV's icons are fetched past its self-signed certificate)

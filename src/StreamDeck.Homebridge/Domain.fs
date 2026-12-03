@@ -19,6 +19,8 @@ type GlobalSettings = {
     /// AC, Sensors, Air Quality, the Inverter / Power Circuit totals), saved by the plugin as
     /// JSON: { "kind:Controller": { action, settings } }.
     SmartSources: string option
+    /// Smart Panel: where each thing first showed, per layout (JSON: "layout|d|kind" → slot).
+    SmartOrder: string option
 }
 
 and ActionSetting = {

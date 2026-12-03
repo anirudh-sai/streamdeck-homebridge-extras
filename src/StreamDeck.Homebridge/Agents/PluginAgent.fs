@@ -3617,6 +3617,17 @@ let private setProp (o: obj) (key: string) (value: obj) : unit = jsNative
 [<Emit("({})")>]
 let private emptyObj() : obj = jsNative
 
+[<Emit("(typeof ($0 || {}).SmartOrder === 'string' ? $0.SmartOrder : '')")>]
+let private smartOrderText(globals: obj) : string = jsNative
+
+/// Where each thing first showed, per layout and panel kind ("layout|d|kind" → slot): it
+/// goes back there each time, so the panels keep their order.
+let private smartOrder = System.Collections.Generic.Dictionary<string, int>()
+
+/// When a Smart Panel last appeared or went: the order is remembered only once the page has
+/// settled (5 s), not while its panels are still appearing.
+let mutable private smartPanelsChangedAt = DateTime.MinValue
+
 [<Emit("(typeof ($0 || {}).SmartSources === 'string' ? $0.SmartSources : '')")>]
 let private smartSourcesText(globals: obj) : string = jsNative
 
@@ -3783,7 +3794,19 @@ let private smartSave(state: PluginInnerState) =
                     settings = settings
                 |})
 
-        let raw = assignObj smartGlobalsRaw (box {| SmartSources = toJson all |})
+        let order = emptyObj()
+
+        for KeyValue(key, slot) in smartOrder do
+            setProp order key (box slot)
+
+        let raw =
+            assignObj
+                smartGlobalsRaw
+                (box {|
+                    SmartSources = toJson all
+                    SmartOrder = toJson order
+                |})
+
         smartGlobalsRaw <- raw
 
         state.replyAgent.Post
@@ -3854,6 +3877,14 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
     for key in smartMine do
         if isNull(getProp stored key) then
             resave <- true
+
+    let order = parseJsonObj(smartOrderText raw)
+
+    for key in keysOf order do
+        if key.StartsWith "v2|" && not(smartOrder.ContainsKey key) then
+            match getProp order key with
+            | :? float as slot -> smartOrder[key] <- int slot
+            | _ -> ()
 
     if resave then
         smartSave state
@@ -4936,6 +4967,69 @@ let private smartAssign(state: PluginInnerState) =
         for p, k in List.zip movable kinds do
             result[p.Context] <- k
 
+    // The same dial order every time: each thing goes back to the dial it first showed on in
+    // this layout; new things fill the others, and are remembered there. (Keys follow their
+    // groups.)
+    let layoutId = fst smartLayouts[smartLayout]
+    let settled = (now - smartPanelsChangedAt).TotalSeconds >= 5.0
+
+    for isEncoder in [ true ] do
+        let group =
+            panels
+            |> List.filter(fun p ->
+                p.IsEncoder = isEncoder
+                && (match result.TryGetValue p.Context with
+                    | true, k -> k <> "" && not(k.StartsWith "np:") && k <> "switch"
+                    | _ -> false)
+                && (now - p.TouchedAt).TotalSeconds >= smartTouchSeconds)
+            |> List.sortBy(fun p -> p.Slot)
+
+        let keyOf(kind: string) =
+            $"""v2|{layoutId}|{(if isEncoder then "d" else "k")}|{kind}"""
+
+        let kinds = group |> List.map(fun p -> result[p.Context])
+        let placed = System.Collections.Generic.Dictionary<string, string>()
+
+        for kind in kinds do
+            match smartOrder.TryGetValue(keyOf kind) with
+            | true, slot ->
+                match
+                    group
+                    |> List.tryFind(fun p -> p.Slot = slot && not(placed.ContainsKey p.Context))
+                with
+                | Some p -> placed[p.Context] <- kind
+                | None -> ()
+            | _ -> ()
+
+        let placedKinds = placed.Values |> Set.ofSeq
+        let rest = kinds |> List.filter(fun k -> not(placedKinds.Contains k))
+
+        // New things: on their own panel if it is free, else the first free one.
+        let free =
+            ResizeArray(group |> List.filter(fun p -> not(placed.ContainsKey p.Context)))
+
+        for kind in rest do
+            match free |> Seq.tryFind(fun p -> result[p.Context] = kind) with
+            | Some p ->
+                placed[p.Context] <- kind
+                free.Remove p |> ignore
+            | None -> ()
+
+        for kind in rest do
+            if not(placed.Values |> Seq.contains kind) && free.Count > 0 then
+                placed[free[0].Context] <- kind
+                free.RemoveAt 0
+
+        for p in group do
+            match placed.TryGetValue p.Context with
+            | true, kind ->
+                result[p.Context] <- kind
+
+                if settled && not(smartOrder.ContainsKey(keyOf kind)) then
+                    smartOrder[keyOf kind] <- p.Slot
+                    smartDirty <- true
+            | _ -> ()
+
     all |> List.map(fun p -> p, result[p.Context])
 
 let private smartEvent (p: SmartPanelInfo) (action: string) (name: string) : Dto.Event = {
@@ -5261,6 +5355,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
             configure p payload.settings
             smartPanels[e.context] <- p
+            smartPanelsChangedAt <- DateTime.Now
             soon()
         | PluginEvent.DidReceiveSettings(e, payload) when isSmart e ->
             match smartPanels.TryGetValue e.context with
@@ -5272,6 +5367,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             match smartPanels.TryGetValue e.context with
             | true, p ->
                 smartPanels.Remove e.context |> ignore
+                smartPanelsChangedAt <- DateTime.Now
                 soon() |> ignore
 
                 if p.Action <> "" then
