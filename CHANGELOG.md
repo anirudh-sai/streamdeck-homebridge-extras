@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.24.3.0] - 2026-12-03
+
+- Now Playing Lossless badge: Apple Music's own Lossless mark
+
 ## [1.24.2.0] - 2026-12-03
 
 - Now Playing format badge in the Apple Music style: a white outlined pill, and for Lossless the ribbon of wave strands Apple Music shows
