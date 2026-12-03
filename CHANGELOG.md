@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.36.3.0] - 2026-12-04
+
+- TV Status: "Screen Saver" as the Apple TV's app while its screensaver runs (a Homebridge accessory named Screen Saver, as Apple TV Enhanced adds, or the Apple TV's own screensaver app)
+
 ## [1.36.2.0] - 2026-12-04
 
 - Sensors: a Power supply panel (Show, and in the tap cycle after the scene): mains on and for how long (with the last outage), or a power cut and how long it has lasted; kept across restarts
