@@ -234,6 +234,26 @@ let private soundOutputName(output: string) =
     | "lineout" -> "Line out"
     | other -> other
 
+/// In use only when the sound goes out over (e)ARC: eArcSupport is just the menu setting,
+/// on even with nothing connected.
+let private earcState(tv: Tv) =
+    match tv.SoundOutput, tv.EArc with
+    | Some out, Some "on" when out.StartsWith "external_arc" -> "earc"
+    | Some out, _ when out.StartsWith "external_arc" -> "arc"
+    | Some _, _ -> "none"
+    | None, _ -> ""
+
+/// Where the sound goes. Over eARC: the name of the eARC port's input (the receiver or soundbar).
+let private soundName (names: Domain.PlugRef[] option) (tv: Tv) =
+    match tv.SoundOutput with
+    | Some out when out.StartsWith "external_arc" ->
+        tv.Inputs
+        |> Array.tryFind(fun i -> i.Id = earcPort)
+        |> Option.map(nameOf names)
+        |> Option.defaultValue(soundOutputName out)
+    | Some out -> soundOutputName out
+    | None -> ""
+
 /// The drawing model for TvStatusCanvas.js.
 /// page: 0 status, 1 inputs. cursor: the input picked with press-and-turn (index into
 /// switchable), which shows the inputs pane. pending: an input just switched to, shown
@@ -333,6 +353,9 @@ let model
                         |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
                         |> Option.defaultValue ""
                     mode = ""
+                    // Where the sound goes, as on the Input page.
+                    earc = earcState tv
+                    sound = soundName names tv
                 |}
             elif page = "info" && cursor.IsNone then
                 let port, name =
@@ -353,24 +376,8 @@ let model
                     message = ""
                     port = port
                     name = name
-                    // In use only when the sound goes out over (e)ARC: eArcSupport is just the
-                    // menu setting, on even with nothing connected.
-                    earc =
-                        match tv.SoundOutput, tv.EArc with
-                        | Some out, Some "on" when out.StartsWith "external_arc" -> "earc"
-                        | Some out, _ when out.StartsWith "external_arc" -> "arc"
-                        | Some _, _ -> "none"
-                        | None, _ -> ""
-                    sound =
-                        match tv.SoundOutput with
-                        | Some out when out.StartsWith "external_arc" ->
-                            // Over eARC: the name of the eARC port's input (the receiver or soundbar).
-                            tv.Inputs
-                            |> Array.tryFind(fun i -> i.Id = earcPort)
-                            |> Option.map(nameOf names)
-                            |> Option.defaultValue(soundOutputName out)
-                        | Some out -> soundOutputName out
-                        | None -> ""
+                    earc = earcState tv
+                    sound = soundName names tv
                 |}
             elif page = "inputs" || cursor.IsSome then
                 let inputs = switchable order hidden tv

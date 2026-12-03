@@ -267,7 +267,23 @@ function levelDial(canvas, ctx, model, tag, icon, color) {
         return canvas.toDataURL("image/png");
     }
     legibleText(ctx, `${icon} ${model.text}`, 8, 50, `bold 26px ${FONT}`, "#ffffff");
-    if (model.mode) {
+    // Room left of the large level, for the sound output at the right.
+    ctx.font = `bold 26px ${FONT}`;
+    const room = Math.max(40, 186 - (8 + ctx.measureText(`${icon} ${model.text}`).width + 6));
+    if (model.page === "volume") {
+        // Where the sound goes, above the bar at the right, as on the Input page.
+        if (model.earc) {
+            const text = model.earc === "none" ? "eARC: OFF" : "eARC: ON";
+            ctx.font = `bold 11px ${FONT}`;
+            const w = ctx.measureText(text).width + 13;
+            drawChips(ctx, [{ text, kind: model.earc === "none" ? "sdr" : "game" }], 194 - w, 24, w, 11, 0);
+        }
+        if (model.sound) {
+            ctx.textAlign = "right";
+            fittedText(ctx, model.sound, 194, 58, "500", 11, 8, Math.min(94, room), GREY);
+            ctx.textAlign = "left";
+        }
+    } else if (model.mode) {
         ctx.textAlign = "right";
         fittedText(ctx, model.mode, 194, 50, "500", 11, 9, 90, GREY);
         ctx.textAlign = "left";

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.22.7.0] - 2026-12-03
+
+- TV Status Volume screen: the sound output (eARC: ON / OFF chip and where the sound goes, as on the Input page) at the right above the bar, where the picture mode shows on the Brightness screen
+
 ## [1.22.6.0] - 2026-12-03
 
 - TV Status dial: turning it on the Status page shows the Volume screen (large level and bar) for 2 s, then the Status page again. The Status page itself is unchanged, with the volume under the brightness
