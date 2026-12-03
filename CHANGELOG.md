@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.9.0] - 2026-12-03
+
+- Sensors: the scene panel shows by itself (30 s) when any switch of the scene setup changes: a scene, Movie Mode, scene is set, executing, trigger, power or bedroom (and when the scene fails)
+
 ## [1.26.8.0] - 2026-12-03
 
 - Air Purifier strip: when PM2.5 or PM10 goes above 60 it shows the air page by itself, and the main page again once both are below 30. A tap to another page in between cancels that until PM is below 30 again

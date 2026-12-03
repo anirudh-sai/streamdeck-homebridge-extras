@@ -2472,17 +2472,30 @@ let private sensorWatch
                 now.Split ',' |> Array.exists(fun d -> d <> "" && not(was.Contains d)))
     | None -> ()
 
-    // Scene: the scene switches (shared setup), and whether it failed.
-    if (sharedScene state).IsSome then
-        let switches = (SceneStatus.tracking "shared").LastSwitches
-        let failed = sceneFailed state context
+    // Scene: any switch of the shared setup (scenes, Movie Mode, scene is set, executing,
+    // trigger, power, bedroom) changing.
+    match sharedScene state with
+    | Some cfg ->
+        let ids = [
+            yield! cfg.Scenes |> Array.map(fun s -> s.Id)
+            yield! cfg.Movie |> Option.map(fun m -> m.Id) |> Option.toList
+            yield!
+                [ cfg.SetId; cfg.ExecutingId; cfg.TriggerId; cfg.SupplyId; cfg.BedroomOffId ]
+                |> List.choose id
+        ]
 
-        sensorNews context "scene" "scene" (switches + (if failed then "|fail" else "")) (fun before now ->
-            let switchesOf(text: string) =
-                (text.Split '|').[0]
+        let seen =
+            ids
+            |> List.map(fun id ->
+                match Climate.number state.characteristics id "On" with
+                | Some v -> $"{id}={v}"
+                | None -> $"{id}=?")
+            |> String.concat ","
 
-            (switchesOf now <> switchesOf before && switchesOf now <> "")
-            || now.EndsWith "|fail" && not(before.EndsWith "|fail"))
+        // A failure counts too (the lock held too long changes no switch).
+        let failed = if sceneFailed state context then "|fail" else ""
+        sensorNews context "scene" "scene" (seen + failed) (fun _ _ -> true)
+    | None -> ()
 
 let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
     async {
