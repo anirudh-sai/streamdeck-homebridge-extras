@@ -752,16 +752,18 @@ let update (msg: PiMsg) (model: PiModel) =
                 HelperUrl = url
         }
     | PiMsg.ChangeScene scene ->
-        let model' = {
-            model with
-                ActionSetting = {
-                    model.ActionSetting with
-                        Scene = Some scene
-                }
-        }
+        // The setup is shared (global settings): every Scene Status action and the Sensors
+        // scene panel use it. Not saved before the globals arrive (that would wipe the login).
+        if not model.GlobalsLoaded then
+            model, Cmd.none
+        else
+            let serverInfo = {
+                model.ServerInfo with
+                    Scene = Some scene
+            }
 
-        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
-        model', Cmd.none
+            model |> sdDispatch(PiCommand.SetGlobalSettings serverInfo)
+            { model with ServerInfo = serverInfo }, Cmd.none
     | PiMsg.SelectMainSwitch uniqueId ->
         let model' = {
             model with

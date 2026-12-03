@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.1.0] - 2026-12-03
+
+- Scene Status: the scene setup is shared by every Scene Status action (set it up once)
+- Sensors: a scene panel after the motion panel, from the shared Scene Status setup. A dial press (or a key press) on it retries the scene after a failure
+
 ## [1.26.0.0] - 2026-12-03
 
 - New Scene Status action (dial or key): the scene that is set, from one stateful switch per scene, and whether setting it worked (set, setting, failed, no scene), from the scene logic's switches. Each scene can have its own name during a power cut, and a power cut is shown under the name. An optional Movie Mode switch replaces the scene's name while it is on, and an optional switch shows whether the bedroom lights are off

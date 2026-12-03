@@ -106,7 +106,12 @@ let private nameInputs (placeholder: string) (entry: Domain.SceneEntry) (onChang
     ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) = [
-    let cfg = SceneStatus.config model.ActionSetting
+    // The shared setup; settings from 1.26.0.0 kept it in the action, and move over on the first edit.
+    let cfg =
+        match model.ServerInfo.Scene with
+        | Some cfg when cfg.Scenes.Length > 0 -> cfg
+        | _ -> SceneStatus.config model.ActionSetting
+
     let all = switches model
 
     let nameOf id =
@@ -123,6 +128,8 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
         prop.value(model.ActionSetting.Label |> Option.defaultValue "")
         prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeLabel(optionText value))
     ]
+
+    hint "The setup below is shared: every Scene Status action and the Sensors scene panel use it."
 
     heading "Scenes"
 

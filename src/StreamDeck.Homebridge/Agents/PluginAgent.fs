@@ -2130,6 +2130,176 @@ let private pressPurifierKey (state: PluginInnerState) (context: string) (settin
 
 // Energy meter ------------------------------------------------------------------
 
+/// Scene Status: the shared scene setup (in the global settings), if one has been made.
+let private sharedScene(state: PluginInnerState) =
+    state.globals
+    |> Option.bind(fun g -> g.Scene)
+    |> Option.filter(fun cfg -> cfg.Scenes.Length > 0)
+
+/// Sensors panels: contexts showing the scene panel (the motion panel is sensorMotionPanel).
+let private sensorScenePanel = System.Collections.Generic.HashSet<string>()
+
+/// The setup and tracking a Scene Status action, or a Sensors scene panel, uses: the shared
+/// setup (one tracking for all), else the action's own (settings from 1.26.0.0).
+let private sceneSource (state: PluginInnerState) (context: string) =
+    match state.sceneActions |> Map.tryFind context with
+    | Some action ->
+        match sharedScene state with
+        | Some cfg -> Some({ action.Setting with Scene = Some cfg }, "shared")
+        | None -> Some(action.Setting, context)
+    | None when state.energyActions.ContainsKey context ->
+        sharedScene state
+        |> Option.map(fun cfg ->
+            {
+                Domain.emptyActionSetting with
+                    Scene = Some cfg
+            },
+            "shared")
+    | None -> None
+
+/// What a Scene Status action or Sensors scene panel shows now. Greyed out (offline) like
+/// the readouts when Homebridge has not answered for 3 poll intervals.
+let private sceneView (state: PluginInnerState) (context: string) =
+    sceneSource state context
+    |> Option.map(fun (setting, key) ->
+        let staleAfter = TimeSpan.FromSeconds(float(max 30 (3 * state.updateInterval)))
+        let stale = DateTime.Now - state.lastSuccessfulUpdate > staleAfter
+
+        SceneStatus.evaluate
+            state.characteristics
+            state.serviceNames
+            setting
+            (SceneStatus.tracking key)
+            stale
+            DateTime.Now)
+
+/// Redraws each Scene Status dial and key whose image would change. The shared setup is
+/// evaluated on every poll, shown or not, so its timers (how long the lock has been on) hold.
+let renderSceneStatus(state: PluginInnerState) =
+    match sharedScene state with
+    | Some cfg ->
+        SceneStatus.evaluate
+            state.characteristics
+            state.serviceNames
+            {
+                Domain.emptyActionSetting with
+                    Scene = Some cfg
+            }
+            (SceneStatus.tracking "shared")
+            false
+            DateTime.Now
+        |> ignore
+    | None -> ()
+
+    let actions =
+        state.sceneActions
+        |> Map.map(fun context action ->
+            match sceneView state context with
+            | None -> action
+            | Some view ->
+                let signature = SceneStatus.signature view
+
+                if signature = action.LastRendered then
+                    action
+                else
+                    if action.IsEncoder then
+                        state.replyAgent.Post
+                        <| PluginCommand.SetFeedback(
+                            context,
+                            box {|
+                                canvas = SceneStatus.renderDial view
+                            |}
+                        )
+                    else
+                        let image: Dto.SetImagePayload = {
+                            image = SceneStatus.renderKey view
+                            target = None
+                            state = None
+                        }
+
+                        state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                    { action with LastRendered = signature })
+
+    { state with sceneActions = actions }
+
+/// Attempts at clearing the lock and "scene is set" before a retry gives up.
+let private sceneClearAttempts = 3
+/// Wait after each clearing write before reading back (ms).
+let private sceneClearGap = 1500
+
+let private sceneLog (state: PluginInnerState) (message: string) =
+    console.warn message
+    state.replyAgent.Post <| PluginCommand.LogMessage message
+
+/// Whether a press would retry: the scene shown has failed.
+let private sceneFailed (state: PluginInnerState) (context: string) =
+    sceneView state context |> Option.exists SceneStatus.canRetry
+
+/// A tap on a Scene Status key or strip (or a press on a Sensors scene panel): after a
+/// failure, turns the lock and "scene is set" off, then (sceneRetryStep) fires the trigger.
+/// Otherwise only the alert.
+let private retryScene (state: PluginInnerState) (context: string) =
+    match sceneSource state context, sceneView state context with
+    | Some(setting, key), Some view ->
+        let cfg = SceneStatus.config setting
+        let track = SceneStatus.tracking key
+
+        if not(SceneStatus.canRetry view) || cfg.TriggerId.IsNone then
+            if SceneStatus.canRetry view then
+                sceneLog state "Scene Status: pick the trigger switch to retry from the Stream Deck"
+
+            state.replyAgent.Post <| PluginCommand.ShowAlert context
+            state
+        else
+            track.Clearing <- true
+            track.RetryFailedUntil <- DateTime.MinValue
+            track.LockSince <- None
+            track.MismatchSince <- None
+            let state = setSwitch state context cfg.ExecutingId false
+            let state = setSwitch state context cfg.SetId false
+            scheduleTimer.Value context "scretry:1" sceneClearGap
+            state
+    | _ -> state
+
+/// One step of a retry: reads the lock and "scene is set" back; once both are off, fires the
+/// trigger. Writes them again if not, and gives up after sceneClearAttempts.
+let private sceneRetryStep (state: PluginInnerState) (context: string) (attempt: int) =
+    async {
+        match sceneSource state context with
+        | Some(setting, key) when (SceneStatus.tracking key).Clearing ->
+            let cfg = SceneStatus.config setting
+            let track = SceneStatus.tracking key
+            let ids = List.choose id [ cfg.ExecutingId; cfg.SetId ]
+            let! state = readFresh state ids
+
+            let isOff(id: string option) =
+                id
+                |> Option.forall(fun id -> Climate.number state.characteristics id "On" <> Some 1.0)
+
+            if isOff cfg.ExecutingId && isOff cfg.SetId then
+                track.Clearing <- false
+                track.RetryUntil <- DateTime.Now + SceneStatus.retryWindow
+                track.LockSince <- None
+                track.MismatchSince <- None
+
+                match cfg.TriggerId with
+                | Some trigger -> return writeAc state context trigger "On" 1.0
+                | None -> return state
+            elif attempt >= sceneClearAttempts then
+                track.Clearing <- false
+                track.RetryFailedUntil <- DateTime.Now + SceneStatus.retryFailedShown
+                sceneLog state "Scene Status: retry gave up, the lock or the scene-set switch did not turn off"
+                state.replyAgent.Post <| PluginCommand.ShowAlert context
+                return state
+            else
+                let state = setSwitch state context cfg.ExecutingId false
+                let state = setSwitch state context cfg.SetId false
+                scheduleTimer.Value context $"scretry:{attempt + 1}" sceneClearGap
+                return state
+        | _ -> return state
+    }
+
 /// Draws an energy action's model on its dial strip or key.
 let private postEnergy (state: PluginInnerState) (context: string) (isEncoder: bool) (model: obj) =
     if isEncoder then
@@ -2395,29 +2565,36 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
             let isSensors = setting.SensorList.IsSome
 
-            let signature =
-                if isSensors then
-                    Sensors.signature model
+            // Sensors: the scene panel draws the shared scene setup instead.
+            let scene =
+                if isSensors && sensorScenePanel.Contains context then
+                    sceneView state context
                 else
-                    Energy.signature model
+                    None
+
+            let signature =
+                match scene with
+                | Some view -> "scene" + SceneStatus.signature view
+                | None when isSensors -> Sensors.signature model
+                | None -> Energy.signature model
 
             if signature <> action.LastRendered then
                 if action.IsEncoder then
                     let canvas =
-                        if isSensors then
-                            Sensors.renderDial model
-                        else
-                            Energy.renderDial model
+                        match scene with
+                        | Some view -> SceneStatus.renderDial view
+                        | None when isSensors -> Sensors.renderDial model
+                        | None -> Energy.renderDial model
 
                     state.replyAgent.Post
                     <| PluginCommand.SetFeedback(context, box {| canvas = canvas |})
                 else
                     let image: Dto.SetImagePayload = {
                         image =
-                            (if isSensors then
-                                 Sensors.renderKey model
-                             else
-                                 Energy.renderKey model)
+                            (match scene with
+                             | Some view -> SceneStatus.renderKey view
+                             | None when isSensors -> Sensors.renderKey model
+                             | None -> Energy.renderKey model)
                         target = None
                         state = None
                     }
@@ -2818,125 +2995,6 @@ let private switchTvsInput (state: PluginInnerState) (context: string) =
 
     renderTvStatus state
 
-/// Scene Status: what each action shows now. Greyed out (offline) like the readouts when
-/// Homebridge has not answered for 3 poll intervals.
-let private sceneView (state: PluginInnerState) (context: string) (setting: Domain.ActionSetting) =
-    let staleAfter = TimeSpan.FromSeconds(float(max 30 (3 * state.updateInterval)))
-    let stale = DateTime.Now - state.lastSuccessfulUpdate > staleAfter
-
-    SceneStatus.evaluate
-        state.characteristics
-        state.serviceNames
-        setting
-        (SceneStatus.tracking context)
-        stale
-        DateTime.Now
-
-/// Redraws each Scene Status dial and key whose image would change.
-let renderSceneStatus(state: PluginInnerState) =
-    let actions =
-        state.sceneActions
-        |> Map.map(fun context action ->
-            let view = sceneView state context action.Setting
-            let signature = SceneStatus.signature view
-
-            if signature = action.LastRendered then
-                action
-            else
-                if action.IsEncoder then
-                    state.replyAgent.Post
-                    <| PluginCommand.SetFeedback(
-                        context,
-                        box {|
-                            canvas = SceneStatus.renderDial view
-                        |}
-                    )
-                else
-                    let image: Dto.SetImagePayload = {
-                        image = SceneStatus.renderKey view
-                        target = None
-                        state = None
-                    }
-
-                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
-
-                { action with LastRendered = signature })
-
-    { state with sceneActions = actions }
-
-/// Attempts at clearing the lock and "scene is set" before a retry gives up.
-let private sceneClearAttempts = 3
-/// Wait after each clearing write before reading back (ms).
-let private sceneClearGap = 1500
-
-let private sceneLog (state: PluginInnerState) (message: string) =
-    console.warn message
-    state.replyAgent.Post <| PluginCommand.LogMessage message
-
-/// A tap on a Scene Status key or strip: after a failure, turns the lock and "scene is set"
-/// off, then (sceneRetryStep) fires the trigger. Otherwise only the alert.
-let private retryScene (state: PluginInnerState) (context: string) =
-    match state.sceneActions |> Map.tryFind context with
-    | Some action ->
-        let cfg = SceneStatus.config action.Setting
-        let view = sceneView state context action.Setting
-        let track = SceneStatus.tracking context
-
-        if not(SceneStatus.canRetry view) || cfg.TriggerId.IsNone then
-            if SceneStatus.canRetry view then
-                sceneLog state "Scene Status: pick the trigger switch to retry from the Stream Deck"
-
-            state.replyAgent.Post <| PluginCommand.ShowAlert context
-            state
-        else
-            track.Clearing <- true
-            track.RetryFailedUntil <- DateTime.MinValue
-            track.LockSince <- None
-            track.MismatchSince <- None
-            let state = setSwitch state context cfg.ExecutingId false
-            let state = setSwitch state context cfg.SetId false
-            scheduleTimer.Value context "scretry:1" sceneClearGap
-            state
-    | None -> state
-
-/// One step of a retry: reads the lock and "scene is set" back; once both are off, fires the
-/// trigger. Writes them again if not, and gives up after sceneClearAttempts.
-let private sceneRetryStep (state: PluginInnerState) (context: string) (attempt: int) =
-    async {
-        match state.sceneActions |> Map.tryFind context with
-        | Some action when (SceneStatus.tracking context).Clearing ->
-            let cfg = SceneStatus.config action.Setting
-            let track = SceneStatus.tracking context
-            let ids = List.choose id [ cfg.ExecutingId; cfg.SetId ]
-            let! state = readFresh state ids
-
-            let isOff(id: string option) =
-                id
-                |> Option.forall(fun id -> Climate.number state.characteristics id "On" <> Some 1.0)
-
-            if isOff cfg.ExecutingId && isOff cfg.SetId then
-                track.Clearing <- false
-                track.RetryUntil <- DateTime.Now + SceneStatus.retryWindow
-                track.LockSince <- None
-                track.MismatchSince <- None
-
-                match cfg.TriggerId with
-                | Some trigger -> return writeAc state context trigger "On" 1.0
-                | None -> return state
-            elif attempt >= sceneClearAttempts then
-                track.Clearing <- false
-                track.RetryFailedUntil <- DateTime.Now + SceneStatus.retryFailedShown
-                sceneLog state "Scene Status: retry gave up, the lock or the scene-set switch did not turn off"
-                state.replyAgent.Post <| PluginCommand.ShowAlert context
-                return state
-            else
-                let state = setSwitch state context cfg.ExecutingId false
-                let state = setSwitch state context cfg.SetId false
-                scheduleTimer.Value context $"scretry:{attempt + 1}" sceneClearGap
-                return state
-        | _ -> return state
-    }
-
 let updateActions(state: PluginInnerState) =
     async {
         let! state = updateAccessories state
@@ -3292,7 +3350,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.Timer(context, name) when name.StartsWith "scretry:" ->
                         let! state = sceneRetryStep state context (int(name.Substring 8))
-                        return! loop(renderSceneStatus state)
+                        let state = renderSceneStatus state
+                        let! state = renderEnergy state
+                        return! loop state
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.SceneStatus ->
                         let! state =
                             {
@@ -3562,13 +3622,38 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             |> updateActions
 
                         return! loop state
+                    | PluginEvent.KeyUp(event, _) when
+                        event.action = Domain.ActionName.Sensors
+                        && sensorScenePanel.Contains event.context
+                        && sceneFailed state event.context
+                        ->
+                        // Sensors scene panel after a failure: a key press retries the scene.
+                        let state = retryScene state event.context
+                        let! state = renderEnergy state
+                        return! loop state
+                    | PluginEvent.DialUp(event, _) when
+                        event.action = Domain.ActionName.Sensors
+                        && sensorScenePanel.Contains event.context
+                        ->
+                        // Sensors scene panel: a dial press retries after a failure (else the alert).
+                        let state = retryScene state event.context
+                        let! state = renderEnergy state
+                        return! loop state
                     | PluginEvent.KeyUp(event, _)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Sensors ->
-                        // Sensors: a press or tap switches between the climate / doors and the motion panel.
-                        if not(sensorMotionPanel.Remove event.context) then
-                            sensorMotionPanel.Add event.context |> ignore
+                        // Sensors: a press or tap steps through the panels: climate / doors, motion,
+                        // then the scene (when a Scene Status setup exists).
+                        let context = event.context
 
-                        let! state = refreshEnergy state event.context
+                        if sensorScenePanel.Remove context then
+                            ()
+                        elif sensorMotionPanel.Remove context then
+                            if (sharedScene state).IsSome then
+                                sensorScenePanel.Add context |> ignore
+                        else
+                            sensorMotionPanel.Add context |> ignore
+
+                        let! state = refreshEnergy state context
                         return! loop state
                     | PluginEvent.KeyUp(event, _)
                     | PluginEvent.DialUp(event, _)

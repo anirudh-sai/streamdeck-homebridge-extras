@@ -12,9 +12,12 @@ type GlobalSettings = {
     HelperUrl: string option
     HelperUser: string option
     HelperPassword: string option
+    /// Scene Status: the scene setup, shared by every Scene Status action and the Sensors
+    /// scene panel. None: not set up (or only in an action's own settings, from 1.26.0.0).
+    Scene: SceneConfig option
 }
 
-type ActionSetting = {
+and ActionSetting = {
     AccessoryId: string option
     CharacteristicType: string option
     TargetValue: float option

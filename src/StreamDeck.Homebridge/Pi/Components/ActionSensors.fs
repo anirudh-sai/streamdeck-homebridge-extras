@@ -173,4 +173,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
     hint
         "Temperature and humidity of the ticked sensors (each can be renamed in its Name box); with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper: Tapo hub sensors (T310 / T315 temperature and humidity, T110 door sensors) and Tuya door sensors (through the Tuya cloud, every 90 s). An offline sensor shows its last state. A press or tap reads the hub again."
+
+    hint
+        "A press or tap also steps through the panels: sensors, motion, then the scene (once a Scene Status action has been set up; it uses the same setup). On the scene panel after a failure, a dial press, or a key press, retries the scene."
 ]

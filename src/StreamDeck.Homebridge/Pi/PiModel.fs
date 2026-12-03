@@ -96,6 +96,7 @@ let init isDevMode =
                 HelperUrl = None
                 HelperUser = None
                 HelperPassword = None
+                Scene = None
             }
             GlobalsLoaded = false
             Client = Error null
