@@ -140,7 +140,7 @@ function bedroomLine(ctx, model, x, y, size, long) {
     if (!model.bedroom) return;
     const lit = model.bedroom === "on";
     bulb(ctx, x - 2, y - size * 0.36, size + 2, lit);
-    const text = long ? (lit ? "Bedroom lights on" : "Bedroom lights off") : lit ? "Bedroom on" : "Bedroom off";
+    const text = lit ? "Bedroom on" : "Bedroom off";
     legibleText(ctx, text, x + size + 3, y, `${size}px ${FONT}`, lit ? "#e0e0e0" : GREY);
 }
 
@@ -337,7 +337,7 @@ export function renderControlKey(model) {
         const lit = model.bedroom === "on";
         shadowed(ctx, () => bulb(ctx, 50, 66, 44, lit));
         ctx.textAlign = "center";
-        strongText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : "#e0e0e0");
+        strongText(ctx, model.bedroom ? (lit ? "Bedroom on" : "Bedroom off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : "#e0e0e0");
         strongText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#ffffff");
         return canvas.toDataURL("image/png");
     }
@@ -399,7 +399,7 @@ export function renderControlDial(model) {
     if (model.kind === "bedroom") {
         const lit = model.bedroom === "on";
         bulb(ctx, 8, 52, 34, lit);
-        fittedText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 50, 58, "bold", 22, 13, 142, lit ? "#ffffff" : GREY);
+        fittedText(ctx, model.bedroom ? (lit ? "Bedroom on" : "Bedroom off") : "Not set up", 50, 58, "bold", 22, 13, 142, lit ? "#ffffff" : GREY);
         legibleText(ctx, model.hint || "", 8, 90, `12px ${FONT}`, GREY);
         return canvas.toDataURL("image/png");
     }

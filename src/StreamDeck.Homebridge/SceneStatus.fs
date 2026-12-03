@@ -458,8 +458,9 @@ let pickModel
     let name =
         if item = "bedroom" then
             match isOn characteristics cfg.BedroomOffId with
-            | Some true -> "Bedroom lights on"
-            | _ -> "Bedroom lights off"
+            // The Bedroom Off switch is on while the lights are off.
+            | Some true -> "Bedroom off"
+            | _ -> "Bedroom on"
         else
             cfg.Scenes
             |> Array.tryFind(fun s -> "scene:" + s.Id = item)

@@ -293,7 +293,7 @@ let controllerView (model: PiModel) (dispatch: PiMsg -> unit) = [
                 Html.option [ prop.value("scene:" + entry.Id); prop.text("Set " + nameOf entry) ]
             if cfg.Movie.IsSome then
                 Html.option [ prop.value "movie"; prop.text "Movie Mode on / off" ]
-            Html.option [ prop.value "bedroom"; prop.text "Bedroom lights on / off" ]
+            Html.option [ prop.value "bedroom"; prop.text "Bedroom on / off" ]
             Html.option [ prop.value "reset"; prop.text "Reset (clear the lock)" ]
         ]
         prop.onChange(fun (value: string) ->

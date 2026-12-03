@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.28.9.0] - 2026-12-03
+
+- Bedroom shown as "Bedroom on" / "Bedroom off" everywhere (Scene Status, Scene Controller, Sensors scene panel)
+- Scene Controller (Dynamic) picker: the bedroom entry showed the opposite of the lights' state
+
 ## [1.28.8.0] - 2026-12-03
 
 - Scene Controller, Movie Mode: turning it on takes a double press (within 1.5 s) or a long press (or long touch); turning it off is still one press
