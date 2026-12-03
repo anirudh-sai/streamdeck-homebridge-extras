@@ -223,11 +223,40 @@ function drawFilter(ctx, model) {
  *          pm25Color, pm10, pm10Color, filter, filterChange, page, pages, adjusting, message }
  * night / monitoring are true, false or null (null: the purifier does not have it).
  */
+/** Press and turn: the toggles (Night mode, continuous monitoring), the picked one ringed;
+ *  each shows whether it is on now. Release toggles the picked one. */
+function drawPicker(ctx, model) {
+    topRow(ctx, model, "", GREY);
+    const rows = model.picker;
+    const h = 26;
+    const top = 50 - (rows.length * h) / 2 + 4;
+    rows.forEach((r, i) => {
+        const y = top + i * h;
+        roundedPath(ctx, 6, y, 188, h - 4, 7);
+        ctx.fillStyle = r.picked ? "rgba(128,222,234,0.22)" : "rgba(255,255,255,0.06)";
+        ctx.fill();
+        if (r.picked) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = ACCENT;
+            ctx.stroke();
+        }
+        ctx.textAlign = "left";
+        legibleText(ctx, r.name, 14, y + 16, `bold 14px ${FONT}`, "#ffffff");
+        chip(ctx, r.on ? "ON" : "OFF", 188, y + 3, r.on, r.name.startsWith("Night") ? NIGHT : "#a5d6a7");
+    });
+    ctx.textAlign = "center";
+    legibleText(ctx, "Release to toggle", 100, 96, `600 10px ${FONT}`, ACCENT);
+}
+
 export function renderDial(model) {
     const [canvas, ctx] = newCanvas(200, 100);
     if (model.message) {
         topRow(ctx, { title: model.title || "Purifier", on: false }, "", GREY);
         fittedText(ctx, model.message, 8, 60, "bold", 20, 13, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    if (model.picker && model.picker.length) {
+        drawPicker(ctx, model);
         return canvas.toDataURL("image/png");
     }
     if (model.page === 1) return airPage(model);

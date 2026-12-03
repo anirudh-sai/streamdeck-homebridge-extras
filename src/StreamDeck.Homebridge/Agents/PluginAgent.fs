@@ -1797,6 +1797,21 @@ let private purifierLayoutFor (state: PluginInnerState) (setting: Domain.ActionS
     setting.AccessoryId
     |> Option.bind(fun id -> Map.tryFind id state.purifierLayouts)
 
+/// Purifier dial: the toggle picked with press and turn (index into purifierToggles), set on
+/// release.
+let private purifierToggleCursor =
+    System.Collections.Generic.Dictionary<string, int>()
+
+/// The purifier's toggles a press and turn steps through: Night mode, continuous monitoring.
+let private purifierToggles(layout: Purifier.PurifierLayout) = [
+    match layout.NightId with
+    | Some id -> "Night mode", id
+    | None -> ()
+    match layout.MonitoringId with
+    | Some id -> "Monitoring", id
+    | None -> ()
+]
+
 let private purifierFor (state: PluginInnerState) (context: string) =
     state.purifierActions
     |> Map.tryFind context
@@ -1881,6 +1896,19 @@ let private purifierModel
             top = view.Top
             night = view.Night
             monitoring = view.Monitoring
+            // Press and turn: the toggles, the picked one lit.
+            picker =
+                match purifierToggleCursor.TryGetValue context with
+                | true, cursor when isEncoder ->
+                    purifierToggles layout
+                    |> List.mapi(fun i (name, id) ->
+                        box {|
+                            name = name
+                            on = SceneStatus.isOn state.characteristics (Some id) = Some true
+                            picked = i = cursor
+                        |})
+                    |> Array.ofList
+                | _ -> null
             rating = view.Rating
             ratingColor = view.RatingColor
             pm25 = view.Pm25.Text
@@ -2178,6 +2206,21 @@ let private toggleOptional (state: PluginInnerState) (context: string) (id: stri
     | None -> state
 
 /// Key press (also from a multi-action). Fan keys do nothing while the purifier is off.
+/// Purifier dial, released after press and turn: toggles the picked one (Night mode or
+/// continuous monitoring).
+let private pickPurifierToggle (state: PluginInnerState) (context: string) =
+    match purifierToggleCursor.TryGetValue context with
+    | true, cursor ->
+        purifierToggleCursor.Remove context |> ignore
+
+        match purifierFor state context with
+        | Some layout ->
+            match purifierToggles layout |> List.tryItem cursor with
+            | Some(_, id) -> toggleOptional state context (Some id)
+            | None -> state
+        | None -> state
+    | _ -> state
+
 let private pressPurifierKey (state: PluginInnerState) (context: string) (settings: obj) =
     let setting =
         Domain.tryParse<Domain.ActionSetting> settings
@@ -5812,19 +5855,35 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop state
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.Purifier ->
-                        // Turn: fan speed (while on). Press and turn: Night mode on (right) or off (left).
+                        // Turn: fan speed (while on). Press and turn: pick Night mode or continuous
+                        // monitoring; the release toggles it.
                         let context = event.context
 
                         let state =
                             match purifierFor state context with
                             | None -> state
                             | Some layout when payload.pressed ->
-                                let state = {
+                                let toggles = purifierToggles layout
+
+                                if not toggles.IsEmpty then
+                                    let cursor =
+                                        match purifierToggleCursor.TryGetValue context with
+                                        | true, c ->
+                                            ((c + payload.ticks) % toggles.Length + toggles.Length) % toggles.Length
+                                        | _ -> 0
+
+                                    purifierToggleCursor[context] <- cursor
+                                    pressedTurnCounter <- pressedTurnCounter + 1
+                                    let turn = pressedTurnCounter
+                                    lastPressedTurn[context] <- turn
+
+                                    if not(releaseSeen.Contains context) then
+                                        scheduleTimer.Value context $"purel:{turn}" releaseFallbackMs
+
+                                {
                                     state with
                                         purifierPressTurned = state.purifierPressTurned.Add context
                                 }
-
-                                setSwitch state context layout.NightId (payload.ticks > 0)
                             | Some layout when Purifier.isOn state.characteristics layout ->
                                 turnPurifierFan state context layout payload.ticks
                             | Some _ -> state
@@ -5833,11 +5892,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Purifier ->
                         return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.Purifier ->
-                        // A press without a turn: power. After press-and-turn (Night mode): nothing.
+                        // A press without a turn: power. After press and turn: the picked toggle.
                         let context = event.context
+                        releaseSeen.Add context |> ignore
 
                         let state =
                             if state.purifierPressTurned.Contains context then
+                                let state = pickPurifierToggle state context
+
                                 {
                                     state with
                                         purifierPressTurned = state.purifierPressTurned.Remove context
@@ -5849,15 +5911,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop(renderPurifierActions state)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Purifier ->
-                        // One tap: next info page (after the double-tap window). Two: continuous monitoring.
+                        // A tap: next info page. (Continuous monitoring is on press and turn.)
                         let context = event.context
 
                         let state =
                             match purifierFor state context with
-                            | Some layout when state.purifierTapPending.ContainsKey context -> {
-                                toggleOptional state context layout.MonitoringId with
-                                    purifierTapPending = state.purifierTapPending.Remove context
-                              }
+                            | Some _ when state.purifierTapPending.ContainsKey context -> state
                             | Some _ ->
                                 tapCounter.Value <- tapCounter.Value + 1
                                 let tap = tapCounter.Value
@@ -5980,6 +6039,20 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Timer(context, name) when name.StartsWith "pusync:" ->
                         let! state = syncPurifier state context (int(name.Substring 7))
                         return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "purel:" ->
+                        // No dialUp came (Dial Stack): the turning stopped, so toggle now.
+                        if
+                            not(releaseSeen.Contains context)
+                            && lastPressedTurn.TryGetValue context = (true, int(name.Substring 6))
+                        then
+                            let state = {
+                                pickPurifierToggle state context with
+                                    purifierPressTurned = state.purifierPressTurned.Remove context
+                            }
+
+                            return! loop(renderPurifierActions state)
+                        else
+                            return! loop state
                     | PluginEvent.Timer(context, name) when name.StartsWith "putap:" ->
                         let tap = int(name.Substring 6)
 

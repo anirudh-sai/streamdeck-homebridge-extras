@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.35.2.0] - 2026-12-04
+
+- Air Purifier dial: Night mode and continuous monitoring on press and turn, as the TV input picker: turning while pressed picks one (each shows ON or OFF), the release toggles it. No more double tap for continuous monitoring, and no Night mode by a stray turn
+
 ## [1.35.1.0] - 2026-12-04
 
 - Smart Panel layout key: Album art and Now Playing show the cover over the keys even while nothing plays (the last or paused track), so every layout looks different; Controls puts the scene key and Movie Mode first

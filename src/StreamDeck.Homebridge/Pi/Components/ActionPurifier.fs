@@ -80,7 +80,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
                 "Show: Dynamic pages through on a tap and brings up the air page when PM is high; a fixed page stays put."
 
             hint
-                "Dial: turn for fan speed (past the top speed comes Auto). Press for power. Press and turn right for Night mode, left to leave it. Tap the strip to cycle the info pages (fan, air quality, filter); the page stays until the next tap. Double tap for continuous monitoring."
+                "Dial: turn for fan speed (past the top speed comes Auto). Press for power. Press and turn to pick Night mode or continuous monitoring (each shows whether it is on); release to toggle the picked one. Tap the strip to cycle the info pages (fan, air quality, filter); the page stays until the next tap."
         else
             Pi.select "Key" [
                 prop.value(model.ActionSetting.AcKey |> Option.defaultValue "power")
