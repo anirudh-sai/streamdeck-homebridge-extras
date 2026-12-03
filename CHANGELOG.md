@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.22.3.0] - 2026-12-03
+
+- TV Status dial: the first (Status) screen is back to its 1.22.1.0 layout (input name, picture mode, badges, brightness with the volume under it). The input-name-only screen of 1.22.2.0 is removed. Turning the dial there still changes the volume
+
 ## [1.22.2.0] - 2026-12-03
 
 - TV Status dial: the first (Status) screen shows only the input name, large. Turning the dial there changes the volume and shows it for 2 s. Picture mode, brightness, badges and volume are on the other pages; keys are unchanged
