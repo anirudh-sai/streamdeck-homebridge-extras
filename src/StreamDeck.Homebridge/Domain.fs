@@ -66,6 +66,8 @@ type ActionSetting = {
     SensorNames: PlugRef[] option
     /// TV Status only: the helper's id of the TV (lgtv:<mac>). None: the helper's first TV.
     StatusTv: string option
+    /// TV Status only: the Homebridge fan (RotationSpeed) that is the TV's volume, as for Now Playing.
+    StatusVolumeId: string option
     /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
     StatusInputNames: PlugRef[] option
     /// TV Status only: the TV's inputs in the order to show them (by input id). None: the TV's order.
@@ -109,6 +111,7 @@ let emptyActionSetting = {
     SensorList = None
     SensorNames = None
     StatusTv = None
+    StatusVolumeId = None
     StatusInputNames = None
     StatusInputOrder = None
     StatusInputsHidden = None

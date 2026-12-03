@@ -174,6 +174,29 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
                 <| PiMsg.SelectAccessory(if value = "" then None else Some value))
         ]
 
+    if model.IsEncoder then
+        // Any Homebridge fan (RotationSpeed): the volume fan, as Now Playing uses.
+        let fans =
+            model.Accessories
+            |> Map.toArray
+            |> Array.map snd
+            |> Array.filter(fun s ->
+                s.serviceCharacteristics
+                |> Array.exists(fun c -> c.``type`` = "RotationSpeed"))
+            |> Array.sortBy(fun s -> s.serviceName.ToLower())
+
+        Pi.select "Volume from" [
+            prop.value(model.ActionSetting.StatusVolumeId |> Option.defaultValue "")
+            prop.children [
+                Html.option [ prop.value ""; prop.text "None (no Volume page)" ]
+                for s in fans do
+                    Html.option [ prop.value s.uniqueId; prop.text s.serviceName ]
+            ]
+            prop.onChange(fun (value: string) ->
+                dispatch
+                <| PiMsg.SelectStatusVolume(if value = "" then None else Some value))
+        ]
+
     hint
-        "Dial: tap to step through the pages. Status: power, input (renamed above), picture mode, brightness, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to), HGIG or DTM, SCREEN OFF. Inputs: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops). Brightness (with a bulb picked above): turn to adjust. Input: the HDMI port, its name, eARC and where the sound goes. The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. Frame rate, QMS, VRR, ALLM and the signal format cannot be read over the TV's network API."
+        "Dial: tap to step through the pages. Status: power, input (renamed above), picture mode, brightness, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to), HGIG or DTM, SCREEN OFF. Inputs: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops). Brightness (with a bulb picked above) and Volume (with a fan picked above): turn to adjust; the Status page shows both, brightness on top. Input: the HDMI port, its name, eARC and where the sound goes. The helper on the Homebridge Mac keeps a connection to the TV; the first time, accept its prompt on the TV. Frame rate, QMS, VRR, ALLM and the signal format cannot be read over the TV's network API."
 ]

@@ -2369,7 +2369,8 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
 /// background when it is stale (or forced: a press). Never waits on the network.
 /// The page a TV Status dial shows (keys always show the status).
 let private tvsPageName (action: TrackedAction) (context: string) =
-    let pages = TvStatus.pages action.Setting.AccessoryId.IsSome
+    let pages =
+        TvStatus.pages action.Setting.AccessoryId.IsSome action.Setting.StatusVolumeId.IsSome
 
     match tvsPages.TryGetValue context with
     | true, index when action.IsEncoder -> pages[index % pages.Length]
@@ -2459,6 +2460,11 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             setting.AccessoryId
             |> Option.bind(fun id -> Climate.number state.characteristics id "Brightness")
 
+        // Volume from the Homebridge fan picked for it (RotationSpeed, as Now Playing uses).
+        let volume =
+            setting.StatusVolumeId
+            |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+
         let model =
             TvStatus.model
                 title
@@ -2471,6 +2477,7 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
                 cursor
                 pending
                 brightness
+                volume
 
         let signature = TvStatus.signature model
 
@@ -2493,20 +2500,26 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
 
 let renderTvStatus = renderTvStatusWith false
 
-/// TV Status Brightness page: a turn sets the brightness accessory directly, as the Adjust dial
+/// TV Status Brightness / Volume page: a turn sets the accessory's characteristic directly, as the Adjust dial
 /// does (sent without waiting, the value held for optimisticWindow), and every dial showing it
 /// is redrawn at once.
-let private turnTvBrightness (state: PluginInnerState) (context: string) (ticks: int) =
+let private turnTvLevel
+    (accessoryOf: Domain.ActionSetting -> string option)
+    (characteristic: string)
+    (state: PluginInnerState)
+    (context: string)
+    (ticks: int)
+    =
     match state.tvStatusActions |> Map.tryFind context with
     | Some action ->
-        match action.Setting.AccessoryId with
+        match accessoryOf action.Setting with
         | Some id ->
-            let key = id, "Brightness"
+            let key = id, characteristic
 
             match state.characteristics |> Map.tryFind key with
             | Some ch ->
                 let current =
-                    Climate.number state.characteristics id "Brightness"
+                    Climate.number state.characteristics id characteristic
                     |> Option.defaultValue 0.0
 
                 let step = ch.minStep |> Option.map float |> Option.defaultValue 1.0
@@ -2520,9 +2533,9 @@ let private turnTvBrightness (state: PluginInnerState) (context: string) (ticks:
                 match state.client with
                 | Some client ->
                     async {
-                        match! client.SetAccessoryCharacteristic id "Brightness" target with
+                        match! client.SetAccessoryCharacteristic id characteristic target with
                         | Ok _ -> ()
-                        | Error e -> console.error($"TV brightness error: {e}")
+                        | Error e -> console.error($"TV {characteristic} error: {e}")
                     }
                     |> Async.StartImmediate
                 | None -> ()
@@ -2533,7 +2546,7 @@ let private turnTvBrightness (state: PluginInnerState) (context: string) (ticks:
                     |> Map.map(fun dialContext dial ->
                         if
                             dial.Setting.AccessoryId = Some id
-                            && dial.Setting.CharacteristicType = Some "Brightness"
+                            && dial.Setting.CharacteristicType = Some characteristic
                         then
                             state.replyAgent.Post
                             <| PluginCommand.SetFeedback(dialContext, adjustFeedback ch target)
@@ -2545,7 +2558,7 @@ let private turnTvBrightness (state: PluginInnerState) (context: string) (ticks:
                         else
                             dial)
 
-                {
+                let updated = {
                     state with
                         characteristics =
                             state.characteristics
@@ -2553,10 +2566,24 @@ let private turnTvBrightness (state: PluginInnerState) (context: string) (ticks:
                         optimisticUntil = state.optimisticUntil |> Map.add key (DateTime.Now + optimisticWindow)
                         dials = dials
                 }
-                |> renderTvStatus
+
+                // Now Playing strips showing the same fan follow at once.
+                let updated =
+                    if characteristic = "RotationSpeed" then
+                        showFanVolume updated id target
+                    else
+                        updated
+
+                renderTvStatus updated
             | None -> state
         | None -> state
     | None -> state
+
+let private turnTvBrightness =
+    turnTvLevel (fun setting -> setting.AccessoryId) "Brightness"
+
+let private turnTvVolume =
+    turnTvLevel (fun setting -> setting.StatusVolumeId) "RotationSpeed"
 
 /// The TV a TV Status action shows, from the last /tv answer.
 let private tvStatusTv (state: PluginInnerState) (context: string) =
@@ -3044,7 +3071,13 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // Tap: the next page (status, inputs, brightness, input info).
                         let count =
                             match state.tvStatusActions |> Map.tryFind event.context with
-                            | Some action -> (TvStatus.pages action.Setting.AccessoryId.IsSome).Length
+                            | Some action ->
+                                let pages =
+                                    TvStatus.pages
+                                        action.Setting.AccessoryId.IsSome
+                                        action.Setting.StatusVolumeId.IsSome
+
+                                pages.Length
                             | None -> 2
 
                         let page =
@@ -3075,6 +3108,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             match state.tvStatusActions |> Map.tryFind event.context with
                             | Some action when tvsPageName action event.context = "brightness" ->
                                 return! loop(turnTvBrightness state event.context payload.ticks)
+                            | Some action when tvsPageName action event.context = "volume" ->
+                                return! loop(turnTvVolume state event.context payload.ticks)
                             | _ -> return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->
                         releaseSeen.Add event.context |> ignore
@@ -3396,6 +3431,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             match Domain.tryParse<Domain.ActionSetting> payload.settings with
                             | Some {
                                        CharacteristicType = Some "Brightness"
+                                   } when event.action = Domain.ActionName.Adjust -> renderTvStatus state
+                            | Some {
+                                       CharacteristicType = Some "RotationSpeed"
                                    } when event.action = Domain.ActionName.Adjust -> renderTvStatus state
                             | _ -> state
 

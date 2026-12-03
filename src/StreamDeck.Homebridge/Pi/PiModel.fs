@@ -76,6 +76,7 @@ type PiMsg =
     | LoadTvStatuses
     | SetTvStatuses of Result<TvStatus.Tv[], string>
     | SelectStatusTv of tvId: string option
+    | SelectStatusVolume of uniqueId: string option
     | RenameStatusInput of inputId: string * name: string
     | MoveStatusInput of inputId: string * delta: int
     | ToggleStatusInput of inputId: string

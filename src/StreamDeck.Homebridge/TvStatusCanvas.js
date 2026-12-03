@@ -215,24 +215,39 @@ export function renderDial(model) {
     }
 
     if (model.page === "inputs") return inputsDial(canvas, ctx, model);
-    if (model.page === "brightness") return brightnessDial(canvas, ctx, model);
+    if (model.page === "brightness") return levelDial(canvas, ctx, model, "BRIGHTNESS", "☀", "#ffd54f");
+    if (model.page === "volume") return levelDial(canvas, ctx, model, "VOLUME", "🔊", "#4fc3f7");
     if (model.page === "info") return infoDial(canvas, ctx, model);
 
-    fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184, "#ffffff");
-    modeLine(ctx, model, 8, 60, 186, 11);
+    // Brightness on top, volume under it, stacked at the right when both are shown.
+    let right = 0;
+    let line = model;
+    if (model.brightness && model.volume) {
+        ctx.textAlign = "right";
+        const texts = [`☀ ${model.brightness}`, `🔊 ${model.volume}`];
+        ctx.font = `600 12px ${FONT}`;
+        const widest = Math.max(...texts.map((t) => ctx.measureText(t).width));
+        texts.forEach((t, i) => legibleText(ctx, t, 194, 37 + i * 15, `600 12px ${FONT}`, "#d0d0d0"));
+        ctx.textAlign = "left";
+        right = widest + 10;
+        line = { ...model, brightness: "", volume: "" };
+    }
+    fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184 - right, "#ffffff");
+    modeLine(ctx, line, 8, 60, 186 - right, 11);
     drawChipRow(ctx, model.chips, 8, 67, 186, 11);
     return canvas.toDataURL("image/png");
 }
 
-/** "Filmmaker" on the left, "☀ 80%" on the right. */
+/** "Filmmaker" on the left, "☀ 80%  🔊 25%" on the right. */
 function modeLine(ctx, model, x, y, width, size) {
     let right = 0;
-    if (model.brightness) {
+    const levels = [model.brightness && `☀ ${model.brightness}`, model.volume && `🔊 ${model.volume}`].filter(Boolean).join("  ");
+    if (levels) {
         ctx.textAlign = "right";
-        legibleText(ctx, `☀ ${model.brightness}`, x + width, y, `600 ${size}px ${FONT}`, "#d0d0d0");
+        legibleText(ctx, levels, x + width, y, `600 ${size}px ${FONT}`, "#d0d0d0");
         ctx.textAlign = "left";
         ctx.font = `600 ${size}px ${FONT}`;
-        right = ctx.measureText(`☀ ${model.brightness}`).width + 8;
+        right = ctx.measureText(levels).width + 8;
     }
     if (model.mode) fittedText(ctx, model.mode, x, y, "500", size, 9, width - right, GREY);
 }
@@ -244,14 +259,14 @@ function pageTag(ctx, text) {
     ctx.textAlign = "left";
 }
 
-/** Brightness page: the level large, a bar, and the picture mode it belongs to. */
-function brightnessDial(canvas, ctx, model) {
-    pageTag(ctx, "BRIGHTNESS");
+/** Brightness / volume page: the level large, a bar, and (brightness) the picture mode it belongs to. */
+function levelDial(canvas, ctx, model, tag, icon, color) {
+    pageTag(ctx, tag);
     if (model.message) {
         fittedText(ctx, model.message, 8, 58, "bold", 16, 10, 184, GREY);
         return canvas.toDataURL("image/png");
     }
-    legibleText(ctx, `☀ ${model.text}`, 8, 50, `bold 26px ${FONT}`, "#ffffff");
+    legibleText(ctx, `${icon} ${model.text}`, 8, 50, `bold 26px ${FONT}`, "#ffffff");
     if (model.mode) {
         ctx.textAlign = "right";
         fittedText(ctx, model.mode, 194, 50, "500", 11, 9, 90, GREY);
@@ -261,7 +276,7 @@ function brightnessDial(canvas, ctx, model) {
     const x = 8, y = 66, w = 184, h = 8;
     pill(ctx, x, y, w, h, "rgba(255,255,255,0.18)");
     const level = Math.max(0, Math.min(100, model.level || 0));
-    if (level > 0) pill(ctx, x, y, Math.max(h, (w * level) / 100), h, "#ffd54f");
+    if (level > 0) pill(ctx, x, y, Math.max(h, (w * level) / 100), h, color);
     legibleText(ctx, "Turn to adjust", 8, 92, `500 10px ${FONT}`, GREY);
     return canvas.toDataURL("image/png");
 }
@@ -352,7 +367,9 @@ export function renderKey(model) {
     fittedText(ctx, model.input || "—", 72, 60, "bold", 24, 12, 132, "#ffffff");
     ctx.textAlign = "left";
     // SCREEN OFF takes the picture mode's place on a key.
-    modeLine(ctx, model.power ? { ...model, mode: model.power } : model, 8, 80, 128, 12);
+    // With both levels shown there is no room for the picture mode.
+    const keyModel = model.power ? { ...model, mode: model.power } : model;
+    modeLine(ctx, model.brightness && model.volume && !model.power ? { ...keyModel, mode: "" } : keyModel, 8, 80, 128, 12);
     drawChips(ctx, model.chips, 8, 90, 128, 12, 4);
     return canvas.toDataURL("image/png");
 }

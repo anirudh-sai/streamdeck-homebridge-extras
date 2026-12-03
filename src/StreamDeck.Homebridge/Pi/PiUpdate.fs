@@ -574,6 +574,17 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.SelectStatusVolume uniqueId ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        StatusVolumeId = uniqueId
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.RenameStatusInput(inputId, name) ->
         let others =
             model.ActionSetting.StatusInputNames

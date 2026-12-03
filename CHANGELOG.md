@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.22.0.0] - 2026-12-03
+
+- TV Status: volume next to the brightness. New setting **Volume from** (a Homebridge fan, its RotationSpeed, the same fan Now Playing uses as the TV's volume)
+  - Status page: brightness on top, volume under it, at the right
+  - New Volume page after Brightness (tap to reach it): turning sets the volume directly, like the Brightness page; Now Playing and Adjust dials on the same fan follow at once
+
 ## [1.21.0.0] - 2026-12-03
 
 - Sensors: Tuya door sensors (and Tuya temperature / humidity sensors), next to the Tapo ones. They can be ticked together in one widget, and an open one of either kind shows the open doors

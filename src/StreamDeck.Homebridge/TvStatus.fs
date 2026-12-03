@@ -204,11 +204,13 @@ let nameOf (names: Domain.PlugRef[] option) (input: TvInput) =
     |> Option.defaultValue input.Label
 
 /// The dial's pages, in tap order. Brightness only with a brightness accessory picked.
-let pages(hasBrightness: bool) = [|
+let pages (hasBrightness: bool) (hasVolume: bool) = [|
     "status"
     "inputs"
     if hasBrightness then
         "brightness"
+    if hasVolume then
+        "volume"
     "info"
 |]
 
@@ -247,6 +249,7 @@ let model
     (cursor: int option)
     (pending: string option)
     (brightness: float option)
+    (volume: float option)
     : obj =
     let message text =
         box {|
@@ -317,6 +320,19 @@ let model
                         |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
                         |> Option.defaultValue ""
                     mode = tv.PictureMode |> Option.map pictureModeName |> Option.defaultValue ""
+                |}
+            elif page = "volume" && cursor.IsNone then
+                box {|
+                    title = title
+                    on = true
+                    page = "volume"
+                    message = if volume.IsNone then "No volume" else ""
+                    level = volume |> Option.defaultValue 0.0
+                    text =
+                        volume
+                        |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
+                        |> Option.defaultValue ""
+                    mode = ""
                 |}
             elif page = "info" && cursor.IsNone then
                 let port, name =
@@ -418,6 +434,10 @@ let model
                         brightness
                         |> Option.orElse tv.Backlight
                         |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
+                        |> Option.defaultValue ""
+                    volume =
+                        volume
+                        |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
                         |> Option.defaultValue ""
                     chips = chips
                 |}
