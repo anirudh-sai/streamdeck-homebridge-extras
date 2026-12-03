@@ -240,22 +240,22 @@ export function renderDial(model) {
     if (model.page === "volume") return levelDial(canvas, ctx, model, "VOLUME", "🔊", "#4fc3f7");
     if (model.page === "info") return infoDial(canvas, ctx, model);
 
-    // Brightness on top, volume under it, stacked at the right when both are shown.
+    // Brightness on top, volume under it, at the right.
     let right = 0;
     let line = model;
-    if (model.brightness && model.volume) {
+    if (model.brightness || model.volume) {
         ctx.textAlign = "right";
-        const texts = [`☀ ${model.brightness}`, `🔊 ${model.volume}`];
-        ctx.font = `600 12px ${FONT}`;
+        const texts = [model.brightness && `☀ ${model.brightness}`, model.volume && `🔊 ${model.volume}`].filter(Boolean);
+        ctx.font = `bold 16px ${FONT}`;
         const widest = Math.max(...texts.map((t) => ctx.measureText(t).width));
-        texts.forEach((t, i) => legibleText(ctx, t, 194, 37 + i * 15, `600 12px ${FONT}`, "#d0d0d0"));
+        texts.forEach((t, i) => legibleText(ctx, t, 194, 40 + i * 21, `bold 16px ${FONT}`, "#ffffff"));
         ctx.textAlign = "left";
         right = widest + 10;
         line = { ...model, brightness: "", volume: "" };
     }
     fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184 - right, "#ffffff");
-    modeLine(ctx, line, 8, 60, 186 - right, 11);
-    drawChipRow(ctx, model.chips, 8, 67, 186, 11);
+    modeLine(ctx, line, 8, 61, 186 - right, 12);
+    drawChipRow(ctx, model.chips, 8, 70, 186, 14);
     return canvas.toDataURL("image/png");
 }
 

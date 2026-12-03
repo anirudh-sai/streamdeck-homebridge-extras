@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.23.1.0] - 2026-12-03
+
+- TV Status Status page: larger badges, and the brightness and volume larger and bolder at the right (same layout)
+
 ## [1.23.0.0] - 2026-12-03
 
 - Sensors: Tapo hub motion sensors (T100). A press or tap switches between the climate / doors panel and a Motion panel: Detected or Clear, and when motion was last seen (as long as the helper has been polling). An open door still takes over either panel. Needs helper 1.23.0
