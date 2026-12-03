@@ -4555,8 +4555,11 @@ let private smartAssign(state: PluginInnerState) =
         | "scenekey" -> [ "scenestatus" ]
         | "scene" when isEncoder -> [ "scene"; "sensors" ]
         | "scene" -> [ "scenestatus" ]
-        // The purifier's air rating: its main key, its first info page.
-        | "purifier" when not isEncoder -> [ "airrating" ]
+        // The purifier's air rating: its main key, its first info page. A dial's home screen
+        // shows the rating and PM2.5 too (not PM10 or the filter).
+        | "purifier" when isEncoder -> [ "purifier"; "airrating"; "aqi:1" ]
+        | "airquality" when isEncoder -> [ "airquality"; "airrating"; "aqi:1" ]
+        | "purifier" -> [ "airrating" ]
         | "aqi:0" -> [ "airrating" ]
         // One total.
         | "inverter"

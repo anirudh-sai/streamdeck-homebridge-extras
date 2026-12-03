@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.33.4.0] - 2026-12-03
+
+- Smart Panel keys: nothing a dial's home screen already shows: with the purifier (or Air Quality) on a dial, no air rating or PM2.5 key (PM10 and the filter still show)
+
 ## [1.33.3.0] - 2026-12-03
 
 - Sensors: a Doors panel (Show): all closed, or which doors are open
