@@ -342,17 +342,49 @@ let processDialRotate (state: PluginInnerState) (event: Dto.Event) (payload: Dto
         console.error $"Action {event.action} is not yet supported for dial rotation"
         state
 
+/// The Homebridge poll runs in the background: the agent goes on handling presses and
+/// turns meanwhile, and the answer is applied when it arrives ("hbdata").
+let mutable private hbInFlight = false
+
+let mutable private hbPending: Result<StreamDeck.Homebridge.Client.AccessoryDetails[], string> option =
+    None
+
+let private postHomebridgeData = ref(fun () -> ())
+
 let updateAccessories(state: PluginInnerState) =
     async {
         let now = DateTime.Now
 
-        if now - state.lastCharacteristicUpdate < TimeSpan.FromSeconds 1.0 then
+        match hbPending with
+        | None ->
+            if
+                not hbInFlight
+                && now - state.lastCharacteristicUpdate >= TimeSpan.FromSeconds 0.8
+            then
+                let fetch =
+                    state.client
+                    |> Option.map(fun client -> client.GetAccessories())
+                    |> Option.defaultValue(async { return Error "Homedbridge client is not set yet" })
+
+                hbInFlight <- true
+
+                async {
+                    let! result = fetch |> Async.Catch
+
+                    let result =
+                        match result with
+                        | Choice1Of2 r -> r
+                        | Choice2Of2 e -> Error e.Message
+
+                    hbPending <- Some result
+                    hbInFlight <- false
+                    postHomebridgeData.Value()
+                }
+                |> Async.StartImmediate
+
             return state
-        else
-            let! accessories =
-                state.client
-                |> Option.map(fun client -> client.GetAccessories())
-                |> Option.defaultValue(async { return Error "Homedbridge client is not set yet" })
+        | Some accessories ->
+            hbPending <- None
 
             match accessories with
             | Error e ->
@@ -592,6 +624,9 @@ let private npVolumeFlash =
 // the volume a turn has just set (shown until the helper catches up), and the press state for
 // press-and-turn skipping.
 let private npInfos = System.Collections.Generic.Dictionary<string, obj>()
+let private npInFlight = System.Collections.Generic.HashSet<string>()
+let private postNpRedraw = ref(fun () -> ())
+let mutable private npRedrawPending = false
 
 let private npVolumeShown =
     System.Collections.Generic.Dictionary<string, float * DateTime>()
@@ -632,6 +667,26 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                 match infos.Value |> Map.tryFind url with
                 | Some info -> async { return info }
                 | None when cached && npInfos.ContainsKey url -> async { return npInfos[url] }
+                // A known answer: drawn at once; a fresh one is read in the background and
+                // redraws when it arrives (the agent does not wait on the helper).
+                | None when npInfos.ContainsKey url ->
+                    if not(npInFlight.Contains url) then
+                        npInFlight.Add url |> ignore
+
+                        async {
+                            let! info = NowPlaying.fetchInfo url |> Async.AwaitPromise |> Async.Catch
+
+                            match info with
+                            | Choice1Of2 info -> npInfos[url] <- info
+                            | Choice2Of2 _ -> ()
+
+                            npInFlight.Remove url |> ignore
+                            postNpRedraw.Value()
+                        }
+                        |> Async.StartImmediate
+
+                    infos.Value <- infos.Value |> Map.add url npInfos[url]
+                    async { return npInfos[url] }
                 | None ->
                     async {
                         let! info = NowPlaying.fetchInfo url |> Async.AwaitPromise
@@ -5482,6 +5537,16 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
     // An Apple TV app icon for TV Status has loaded: draw it.
     TvStatus.onIconLoaded(fun () -> postTvStatusRedraw.Value())
 
+    // A background Now Playing read came back: one redraw from it.
+    postNpRedraw.Value <-
+        fun () ->
+            if not npRedrawPending then
+                npRedrawPending <- true
+                agent.Value.Post(PluginEvent.Timer("", "npdata"))
+
+    // The background Homebridge poll came back: apply it and redraw.
+    postHomebridgeData.Value <- fun () -> agent.Value.Post(PluginEvent.Timer("", "hbdata"))
+
     // A background energy read came back: one redraw, however many arrive meanwhile.
     postEnergyRedraw.Value <-
         fun () ->
@@ -6650,6 +6715,19 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         if smartDirty || supplyDirty then
                             smartSave state
+
+                        if smartPanels.Count > 0 then
+                            smartApply state agent.Value.Post
+
+                        return! loop state
+                    | PluginEvent.Timer(_, "npdata") ->
+                        npRedrawPending <- false
+                        let! state = renderNowPlayingWith true state
+                        return! loop state
+                    | PluginEvent.Timer(_, "hbdata") ->
+                        // The Homebridge poll's answer: apply it, redraw what changed.
+                        let! state = updateActions state
+                        noteSupply state
 
                         if smartPanels.Count > 0 then
                             smartApply state agent.Value.Post

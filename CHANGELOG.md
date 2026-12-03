@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.36.5.0] - 2026-12-04
+
+- Faster response: the Homebridge and Now Playing reads run in the background, so presses and dial turns no longer wait behind the once-a-second refresh
+
 ## [1.36.4.0] - 2026-12-04
 
 - TV Status: "Screen Saver" as the Apple TV's app if it reports a screensaver app
