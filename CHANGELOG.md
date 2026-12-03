@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.7.0] - 2026-12-03
+
+- Scene Controller: no Stream Deck check mark over the key (pressing the scene already set, or Reset); the key's own drawing shows the state
+
 ## [1.28.6.0] - 2026-12-03
 
 - Scene Controller dial (Dynamic): once press and turn has brought up the picker, plain turns move it too, each starting the 3 s countdown again

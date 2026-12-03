@@ -2488,8 +2488,8 @@ let private sceneRetryStep (state: PluginInnerState) (context: string) (attempt:
 
 /// Scene Controller: turns a scene's switch on (the scene logic takes it from there).
 let private setScene (state: PluginInnerState) (context: string) (id: string) =
+    // Already the scene: nothing to do (the key's own drawing says so; no overlay).
     if Climate.number state.characteristics id "On" = Some 1.0 then
-        state.replyAgent.Post <| PluginCommand.ShowOk context
         state
     else
         writeAc state context id "On" 1.0
@@ -2506,9 +2506,7 @@ let private resetScene (state: PluginInnerState) (context: string) =
         track.LockSince <- None
         track.MismatchSince <- None
         let state = setSwitch state context cfg.ExecutingId false
-        let state = setSwitch state context cfg.SetId false
-        state.replyAgent.Post <| PluginCommand.ShowOk context
-        state
+        setSwitch state context cfg.SetId false
     | None ->
         state.replyAgent.Post <| PluginCommand.ShowAlert context
         state
