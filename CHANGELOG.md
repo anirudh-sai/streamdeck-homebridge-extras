@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.24.4.0] - 2026-12-03
+
+- Now Playing format badge closer to Apple Music's: a capsule with a fine, soft outline on a faint shade
+
 ## [1.24.3.0] - 2026-12-03
 
 - Now Playing Lossless badge: Apple Music's own Lossless mark
