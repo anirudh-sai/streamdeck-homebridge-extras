@@ -92,7 +92,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.25.1"
+HELPER_VERSION = "1.25.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -130,6 +130,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         # device over HDMI-CEC, and is 0 while it is muted (a mute from the Apple TV remote goes
         # to the eARC device, not the TV, so the TV does not know).
         self.atv_volume = None
+        self.last_app = None  # (name, bundle id): the last app the Apple TV reported
 
     # Connection ------------------------------------------------------------
 
@@ -155,6 +156,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
                 pass
         self.atv = None
         self.atv_volume = None
+        self.last_app = None  # (name, bundle id): the last app the Apple TV reported
         self.playing = None
         self.artwork = None
         self.artwork_id = None
@@ -184,7 +186,8 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             on = True if power == PowerState.On else False if power == PowerState.Off else None
         except Exception:  # power not readable over these protocols
             on = None
-        return {"app": self.app_name, "appId": self.app_id, "on": on}
+        name, app_id = (self.app_name, self.app_id) if self.app_name else (self.last_app or (None, None))
+        return {"app": name, "appId": app_id, "on": on, "playing": bool(self.app_name)}
 
     def atv_muted(self) -> bool:
         """The Apple TV's volume is 0: muted (or turned all the way down) on the eARC device."""
@@ -224,6 +227,10 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             app = None
         self.app_name = app.name if app else None
         self.app_id = app.identifier if app else None
+        if app and app.name:
+            # The Apple TV names only the app playing media (no foreground app over the
+            # network): TV Status keeps the last one while nothing plays.
+            self.last_app = (app.name, app.identifier)
 
     async def _fetch_artwork(self, requested) -> None:
         try:

@@ -15,6 +15,9 @@ let lockGrace = TimeSpan.FromSeconds 30.0
 let mismatchGrace = TimeSpan.FromSeconds 10.0
 /// After a retry fires the trigger: shown as retrying until the lock comes on, or this passes.
 let retryWindow = TimeSpan.FromSeconds 20.0
+/// Two scene switches on together: an error only after this (setting a scene turns the new
+/// one on before the scene logic turns the old one off).
+let multiGrace = TimeSpan.FromSeconds 5.0
 /// A failed retry is shown this long.
 let retryFailedShown = TimeSpan.FromSeconds 15.0
 /// After the scene switches change with no sign of the scene logic running (it may have run
@@ -27,6 +30,10 @@ type Tracking() =
     member val Started = false with get, set
     member val LockSince: DateTime option = None with get, set
     member val MismatchSince: DateTime option = None with get, set
+    /// Since when more than one scene switch has been on.
+    member val MultiSince: DateTime option = None with get, set
+    /// The scene switch that came on last: shown while more than one is on.
+    member val NewScene = "" with get, set
     /// When "scene is set" came on. DateTime.MinValue: it was already on when the plugin started.
     member val SetSince: DateTime option = None with get, set
     /// The scene switch that was on at the last poll: a new one restarts SetSince.
@@ -127,6 +134,7 @@ let evaluate
         track.RetryUntil <- DateTime.MinValue
 
     track.LockSince <- since track.LockSince locked
+    track.MultiSince <- since track.MultiSince (scenesOn.Length > 1)
     track.MismatchSince <- since track.MismatchSince (scenesOn.Length > 0 && not isSet && not locked)
 
     let sceneId =
@@ -150,6 +158,12 @@ let evaluate
     if track.Started && switches <> track.LastSwitches && scenesOn.Length > 0 then
         track.PendingSince <- Some now
         track.PendingRan <- false
+
+        let before = (track.LastSwitches.Split '|').[0].Split ','
+
+        match scenesOn |> Array.tryFind(fun s -> not(Array.contains s.Id before)) with
+        | Some s -> track.NewScene <- s.Id
+        | None -> ()
 
     track.LastSwitches <- switches
 
@@ -194,8 +208,14 @@ let evaluate
         | Some false -> "on"
         | None -> ""
 
+    // With two scene switches on (the new one, before the old one goes off): the new one.
+    let current =
+        scenesOn
+        |> Array.tryFind(fun s -> s.Id = track.NewScene)
+        |> Option.orElse(Array.tryHead scenesOn)
+
     let shown =
-        match movie, Array.tryHead scenesOn with
+        match movie, current with
         | Some m, _ -> Some m
         | None, Some s -> Some s
         | None, None -> None
@@ -207,7 +227,7 @@ let evaluate
 
     // Movie Mode names the scene underneath it in grey.
     let note =
-        match movie, Array.tryHead scenesOn with
+        match movie, current with
         | Some _, Some s -> "Scene: " + nameOf serviceNames powerCut s
         | _ ->
             match track.SetSince with
@@ -238,8 +258,13 @@ let evaluate
         view "fail" "FAILED" "Retry failed · tap to try again" "red"
     elif track.Clearing || track.RetryUntil > now then
         view "busy" "RETRYING" "Retrying…" "blue"
-    elif scenesOn.Length > 1 then
+    elif
+        scenesOn.Length > 1
+        && track.MultiSince |> Option.exists(fun t -> now - t > multiGrace)
+    then
         view "fail" "ERROR" $"{scenesOn.Length} scenes on · tap to retry" "red"
+    elif scenesOn.Length > 1 then
+        view "busy" "SETTING" "Setting scene…" "blue"
     elif locked then
         if lockAge > lockGrace || (isSet && lockAge > mismatchGrace) then
             view "fail" "FAILED" "Stuck setting · tap to retry" "red"

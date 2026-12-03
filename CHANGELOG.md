@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.28.2.0] - 2026-12-03
+
+- Scene Status (and Scene Controller, Sensors scene panel): two scene switches on together show as setting, and as an error only after 5 s (setting a scene turns the new switch on before the scene logic turns the old one off). Meanwhile the new scene is the one named
+- TV Status: on the Apple TV's input, the last app the Apple TV reported stays shown while nothing plays (the Apple TV names only the app playing media) (helper 1.25.2)
+
 ## [1.28.1.0] - 2026-12-03
 
 - TV Status: a TV app (webOS) shows its icon at the top right of the Status page, from the TV through the helper (helper 1.25.1)
