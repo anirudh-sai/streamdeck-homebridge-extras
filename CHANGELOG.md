@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.34.8.0] - 2026-12-04
+
+- Scene Controller (Dynamic dial): no tap for the bedroom lights (they are in the picker, by turning); a tap retries after a failure
+- Smart Panel scene dial: taps and presses go to the sensor status, which cycles its panels (sensors, motion, scene) as Sensors does; only a turn brings up the scene switcher; a tap on the switcher goes back to the sensor status
+
 ## [1.34.7.0] - 2026-12-04
 
 - Smart Panel: the layout switches on every start (after 10 s stopped) and every change of app, even over a layout picked with the layout key; before, it switched only when the layout called for changed

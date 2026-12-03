@@ -5335,6 +5335,15 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             | true, p -> smartSceneResting p
             | _ -> false
 
+        let sceneSwitcher(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p ->
+                p.IsEncoder
+                && p.Current = "scene"
+                && p.Action = Domain.ActionName.SceneController
+                && (scenePick p.Context).IsNone
+            | _ -> false
+
         let toController(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with
             | true, p ->
@@ -5402,13 +5411,15 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             match touched e with
             | Some p -> PluginEvent.KeyUp({ e with action = p.Action }, { payload with settings = p.Settings })
             | None -> skip
-        // The scene dial: the first touch brings up the scene switcher (a turn starts picking).
-        | PluginEvent.DialDown(e, _)
-        | PluginEvent.DialUp(e, _) when isSmart e && sceneResting e ->
-            toController e
-            skip
-        | PluginEvent.TouchTap(e, _) when isSmart e && sceneResting e ->
-            toController e
+        // The scene dial: the sensor status takes taps and presses as Sensors does (cycling its
+        // panels); a turn brings up the scene switcher and starts picking. On the switcher, a
+        // tap goes back to the sensor status.
+        | PluginEvent.TouchTap(e, _) when isSmart e && sceneSwitcher e ->
+            match smartPanels.TryGetValue e.context, smartSourceFor true "scene" with
+            | (true, p), Some(action, settings) when action <> Domain.ActionName.SceneController ->
+                smartSwap p action settings agent.Value.Post
+            | _ -> ()
+
             skip
         | PluginEvent.DialRotate(e, payload) when isSmart e && sceneResting e ->
             toController e
@@ -5731,9 +5742,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         let state =
                             match state.sceneActions |> Map.tryFind context, sharedScene state with
-                            | Some action, Some cfg when sceneControlOf action = "dynamic" ->
-                                // Dynamic: a tap switches the bedroom lights.
-                                toggleOptional state context cfg.BedroomOffId
+                            | Some action, Some _ when sceneControlOf action = "dynamic" ->
+                                // Dynamic: the bedroom lights only through the picker (turn); a
+                                // tap retries after a failure.
+                                retryScene state context
                             | _ ->
                                 // A long touch counts as a long press (Movie Mode).
                                 if payload.hold then
