@@ -80,6 +80,7 @@ type PiMsg =
     | RenameStatusInput of inputId: string * name: string
     | MoveStatusInput of inputId: string * delta: int
     | ToggleStatusInput of inputId: string
+    | ChangeScene of Domain.SceneConfig
     | EmitEvent of payload: int option
 
 let init isDevMode =

@@ -751,6 +751,17 @@ let update (msg: PiMsg) (model: PiModel) =
             model.ServerInfo with
                 HelperUrl = url
         }
+    | PiMsg.ChangeScene scene ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        Scene = Some scene
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.SelectMainSwitch uniqueId ->
         let model' = {
             model with

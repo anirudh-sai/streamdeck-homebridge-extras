@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.0.0] - 2026-12-03
+
+- New Scene Status action (dial or key): the scene that is set, from one stateful switch per scene, and whether setting it worked (set, setting, failed, no scene), from the scene logic's switches. Each scene can have its own name during a power cut, and a power cut is shown under the name. An optional Movie Mode switch replaces the scene's name while it is on, and an optional switch shows whether the bedroom lights are off
+- Scene Status: after a failure, a tap (or a dial press) retries: the lock and the scene-set switch go off, then the trigger switch on
+
 ## [1.25.7.0] - 2026-12-03
 
 - Now Playing keys: the Lossless tile back to its earlier size; the Dolby Atmos and Dolby Audio tiles match it 1:1 (same height, padding and lettering size), only wider

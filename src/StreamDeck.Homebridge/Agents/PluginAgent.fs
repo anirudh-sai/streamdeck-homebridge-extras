@@ -99,6 +99,8 @@ type PluginInnerState = {
     energyActions: Map<string, TrackedAction>
     /// TV Status actions (LG TV status through the helper).
     tvStatusActions: Map<string, TrackedAction>
+    /// Scene Status actions (scene dispatcher switches in Homebridge).
+    sceneActions: Map<string, TrackedAction>
     /// Where each service lives, for reading it from its bridge: "ip:port" and accessory id.
     serviceBridges: Map<string, string * int>
     /// Values just set by a dial. The poll keeps these until Homebridge has caught up,
@@ -2816,6 +2818,125 @@ let private switchTvsInput (state: PluginInnerState) (context: string) =
 
     renderTvStatus state
 
+/// Scene Status: what each action shows now. Greyed out (offline) like the readouts when
+/// Homebridge has not answered for 3 poll intervals.
+let private sceneView (state: PluginInnerState) (context: string) (setting: Domain.ActionSetting) =
+    let staleAfter = TimeSpan.FromSeconds(float(max 30 (3 * state.updateInterval)))
+    let stale = DateTime.Now - state.lastSuccessfulUpdate > staleAfter
+
+    SceneStatus.evaluate
+        state.characteristics
+        state.serviceNames
+        setting
+        (SceneStatus.tracking context)
+        stale
+        DateTime.Now
+
+/// Redraws each Scene Status dial and key whose image would change.
+let renderSceneStatus(state: PluginInnerState) =
+    let actions =
+        state.sceneActions
+        |> Map.map(fun context action ->
+            let view = sceneView state context action.Setting
+            let signature = SceneStatus.signature view
+
+            if signature = action.LastRendered then
+                action
+            else
+                if action.IsEncoder then
+                    state.replyAgent.Post
+                    <| PluginCommand.SetFeedback(
+                        context,
+                        box {|
+                            canvas = SceneStatus.renderDial view
+                        |}
+                    )
+                else
+                    let image: Dto.SetImagePayload = {
+                        image = SceneStatus.renderKey view
+                        target = None
+                        state = None
+                    }
+
+                    state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                { action with LastRendered = signature })
+
+    { state with sceneActions = actions }
+
+/// Attempts at clearing the lock and "scene is set" before a retry gives up.
+let private sceneClearAttempts = 3
+/// Wait after each clearing write before reading back (ms).
+let private sceneClearGap = 1500
+
+let private sceneLog (state: PluginInnerState) (message: string) =
+    console.warn message
+    state.replyAgent.Post <| PluginCommand.LogMessage message
+
+/// A tap on a Scene Status key or strip: after a failure, turns the lock and "scene is set"
+/// off, then (sceneRetryStep) fires the trigger. Otherwise only the alert.
+let private retryScene (state: PluginInnerState) (context: string) =
+    match state.sceneActions |> Map.tryFind context with
+    | Some action ->
+        let cfg = SceneStatus.config action.Setting
+        let view = sceneView state context action.Setting
+        let track = SceneStatus.tracking context
+
+        if not(SceneStatus.canRetry view) || cfg.TriggerId.IsNone then
+            if SceneStatus.canRetry view then
+                sceneLog state "Scene Status: pick the trigger switch to retry from the Stream Deck"
+
+            state.replyAgent.Post <| PluginCommand.ShowAlert context
+            state
+        else
+            track.Clearing <- true
+            track.RetryFailedUntil <- DateTime.MinValue
+            track.LockSince <- None
+            track.MismatchSince <- None
+            let state = setSwitch state context cfg.ExecutingId false
+            let state = setSwitch state context cfg.SetId false
+            scheduleTimer.Value context "scretry:1" sceneClearGap
+            state
+    | None -> state
+
+/// One step of a retry: reads the lock and "scene is set" back; once both are off, fires the
+/// trigger. Writes them again if not, and gives up after sceneClearAttempts.
+let private sceneRetryStep (state: PluginInnerState) (context: string) (attempt: int) =
+    async {
+        match state.sceneActions |> Map.tryFind context with
+        | Some action when (SceneStatus.tracking context).Clearing ->
+            let cfg = SceneStatus.config action.Setting
+            let track = SceneStatus.tracking context
+            let ids = List.choose id [ cfg.ExecutingId; cfg.SetId ]
+            let! state = readFresh state ids
+
+            let isOff(id: string option) =
+                id
+                |> Option.forall(fun id -> Climate.number state.characteristics id "On" <> Some 1.0)
+
+            if isOff cfg.ExecutingId && isOff cfg.SetId then
+                track.Clearing <- false
+                track.RetryUntil <- DateTime.Now + SceneStatus.retryWindow
+                track.LockSince <- None
+                track.MismatchSince <- None
+
+                match cfg.TriggerId with
+                | Some trigger -> return writeAc state context trigger "On" 1.0
+                | None -> return state
+            elif attempt >= sceneClearAttempts then
+                track.Clearing <- false
+                track.RetryFailedUntil <- DateTime.Now + SceneStatus.retryFailedShown
+                sceneLog state "Scene Status: retry gave up, the lock or the scene-set switch did not turn off"
+                state.replyAgent.Post <| PluginCommand.ShowAlert context
+                return state
+            else
+                let state = setSwitch state context cfg.ExecutingId false
+                let state = setSwitch state context cfg.SetId false
+                scheduleTimer.Value context $"scretry:{attempt + 1}" sceneClearGap
+                return state
+        | _ -> return state
+    }
+
 let updateActions(state: PluginInnerState) =
     async {
         let! state = updateAccessories state
@@ -2853,6 +2974,7 @@ let updateActions(state: PluginInnerState) =
             |> renderTvActions
             |> renderAcActions
             |> renderPurifierActions
+            |> renderSceneStatus
             |> renderNowPlaying
 
         let! state = renderEnergy state
@@ -3006,6 +3128,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             purifierTargets = Map.empty
                             energyActions = Map.empty
                             tvStatusActions = Map.empty
+                            sceneActions = Map.empty
                             serviceBridges = Map.empty
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
@@ -3157,6 +3280,28 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | _ -> state
 
                         return! loop(renderAcActions state)
+                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.SceneStatus ->
+                        return! loop(retryScene state event.context |> renderSceneStatus)
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.SceneStatus ->
+                        return! loop(retryScene state event.context |> renderSceneStatus)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.SceneStatus ->
+                        return! loop(retryScene state event.context |> renderSceneStatus)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.SceneStatus ->
+                        return! loop state
+                    | PluginEvent.DialRotate(event, _) when event.action = Domain.ActionName.SceneStatus ->
+                        return! loop state
+                    | PluginEvent.Timer(context, name) when name.StartsWith "scretry:" ->
+                        let! state = sceneRetryStep state context (int(name.Substring 8))
+                        return! loop(renderSceneStatus state)
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.SceneStatus ->
+                        let! state =
+                            {
+                                state with
+                                    sceneActions = state.sceneActions |> track event payload
+                            }
+                            |> updateActions
+
+                        return! loop state
                     | PluginEvent.KeyUp(event, payload) when event.action = Domain.ActionName.Purifier ->
                         let state =
                             pressPurifierKey state event.context payload.settings
@@ -3719,6 +3864,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.tvStatusActions |> track event payload
                                         else
                                             state.tvStatusActions
+                                    sceneActions =
+                                        if event.action = Domain.ActionName.SceneStatus then
+                                            state.sceneActions |> track event payload
+                                        else
+                                            state.sceneActions
                             }
                             |> ensureTimer
                             |> renderReadouts
@@ -3726,6 +3876,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             |> renderTvActions
                             |> renderAcActions
                             |> renderPurifierActions
+                            |> renderSceneStatus
 
                         let! state = renderNowPlaying state
                         let! state = renderEnergy state
@@ -3740,6 +3891,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let purifierActions = state.purifierActions |> Map.remove event.context
                         let energyActions = state.energyActions |> Map.remove event.context
                         let tvStatusActions = state.tvStatusActions |> Map.remove event.context
+                        let sceneActions = state.sceneActions |> Map.remove event.context
+                        SceneStatus.forget event.context
                         NowPlaying.forgetDial event.context
                         Readout.forgetAirQuality event.context
 
@@ -3755,6 +3908,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && purifierActions.IsEmpty
                                 && energyActions.IsEmpty
                                 && tvStatusActions.IsEmpty
+                                && sceneActions.IsEmpty
                                 ->
                                 stop()
                                 None
@@ -3779,6 +3933,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 purifierKeyInfo = state.purifierKeyInfo.Remove event.context
                                 energyActions = energyActions
                                 tvStatusActions = tvStatusActions
+                                sceneActions = sceneActions
                                 stopTimer = stopTimer
                         }
 

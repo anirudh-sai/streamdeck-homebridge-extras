@@ -78,6 +78,8 @@ type ActionSetting = {
     VolumeStep: int option
     /// Now Playing dial only: press and turn skips to the next / previous track.
     PressTurnSkip: bool option
+    /// Scene Status only: the scene switches and the switches the scene logic runs on.
+    Scene: SceneConfig option
 }
 
 /// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
@@ -85,6 +87,32 @@ and PlugRef = { Id: string; Name: string }
 
 /// TV Input: a name the user gave one of the TV's inputs.
 and InputName = { Id: int; Name: string }
+
+/// Scene Status: one scene, by the stateful switch that is on while it is the active scene.
+/// Name: shown while the power is on (blank: the switch's name). SaverName: shown during a
+/// power cut (blank: Name).
+and SceneEntry = {
+    Id: string
+    Name: string option
+    SaverName: string option
+}
+
+/// Scene Status: the switches the scene logic runs on. Every one is optional.
+and SceneConfig = {
+    Scenes: SceneEntry[]
+    /// Movie Mode: when on, its name replaces the scene's.
+    Movie: SceneEntry option
+    /// On once the scene has been set and checked (e.g. IsSceneSet).
+    SetId: string option
+    /// The lock held while a scene is being set; it stays on when setting failed (e.g. IsExecuting).
+    ExecutingId: string option
+    /// The momentary switch that runs the scene logic (e.g. TriggerSceneAutomation).
+    TriggerId: string option
+    /// Mains power (on) or a power cut (off).
+    SupplyId: string option
+    /// On while the bedroom lights are off.
+    BedroomOffId: string option
+}
 
 let emptyActionSetting = {
     AccessoryId = None
@@ -117,6 +145,17 @@ let emptyActionSetting = {
     StatusInputsHidden = None
     VolumeStep = None
     PressTurnSkip = None
+    Scene = None
+}
+
+let emptySceneConfig = {
+    Scenes = [||]
+    Movie = None
+    SetId = None
+    ExecutingId = None
+    TriggerId = None
+    SupplyId = None
+    BedroomOffId = None
 }
 
 module ActionName =
@@ -169,6 +208,10 @@ module ActionName =
     /// TV status: an LG TV's power, input, HDR, Game Optimizer and HGIG, through the helper.
     [<Literal>]
     let TvStatus = "com.sergeytihon.homebridge.tvstatus"
+
+    /// Scene Status: the scene that is set, whether setting it worked, power and bedroom state.
+    [<Literal>]
+    let SceneStatus = "com.sergeytihon.homebridge.scenestatus"
 
     /// Actions drawn by the energy meter code.
     let isEnergy(action: string) =

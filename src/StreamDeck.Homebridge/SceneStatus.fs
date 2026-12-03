@@ -1,0 +1,230 @@
+/// Scene Status: shows the scene that is set and whether setting it worked, from the dummy
+/// switches a scene dispatcher runs on (one stateful switch per scene, a "scene is set" switch,
+/// a lock held while a scene is being set, a trigger), plus power (energy saver names during
+/// a power cut), Movie Mode and the bedroom lights. A tap after a failure retries.
+module StreamDeck.Homebridge.SceneStatus
+
+open System
+open Fable.Core
+open StreamDeck.Homebridge
+
+/// The lock may be on this long while a scene is being set before it counts as stuck.
+let lockGrace = TimeSpan.FromSeconds 30.0
+/// The lock and "scene is set" both on, or a scene on without "scene is set": failed after this
+/// (they overlap briefly while a scene finishes).
+let mismatchGrace = TimeSpan.FromSeconds 10.0
+/// After a retry fires the trigger: shown as retrying until the lock comes on, or this passes.
+let retryWindow = TimeSpan.FromSeconds 20.0
+/// A failed retry is shown this long.
+let retryFailedShown = TimeSpan.FromSeconds 15.0
+
+/// What the plugin has seen of one action's switches over time (only it knows how long the
+/// lock has been on). Kept per action, outside the agent state.
+type Tracking() =
+    member val Started = false with get, set
+    member val LockSince: DateTime option = None with get, set
+    member val MismatchSince: DateTime option = None with get, set
+    /// When "scene is set" came on. DateTime.MinValue: it was already on when the plugin started.
+    member val SetSince: DateTime option = None with get, set
+    /// The scene switch that was on at the last poll: a new one restarts SetSince.
+    member val LastScene = "" with get, set
+    member val TriggerSeen = DateTime.MinValue with get, set
+    /// A retry is clearing the lock and "scene is set" (before firing the trigger).
+    member val Clearing = false with get, set
+    member val RetryUntil = DateTime.MinValue with get, set
+    member val RetryFailedUntil = DateTime.MinValue with get, set
+
+let private trackings = Collections.Generic.Dictionary<string, Tracking>()
+
+let tracking(context: string) =
+    match trackings.TryGetValue context with
+    | true, t -> t
+    | _ ->
+        let t = Tracking()
+        trackings[context] <- t
+        t
+
+let forget(context: string) =
+    trackings.Remove context |> ignore
+
+let config(setting: Domain.ActionSetting) =
+    setting.Scene |> Option.defaultValue Domain.emptySceneConfig
+
+let private isOn (characteristics: Climate.Characteristics) (id: string option) =
+    id
+    |> Option.bind(fun id -> Climate.number characteristics id "On" |> Option.map(fun v -> v = 1.0))
+
+let private blank(text: string option) =
+    text |> Option.forall(fun t -> t.Trim() = "")
+
+/// The name to show for a scene: its energy saver name during a power cut, else its name,
+/// else the switch's own name.
+let private nameOf (serviceNames: Map<string, string>) (powerCut: bool) (entry: Domain.SceneEntry) =
+    if powerCut && not(blank entry.SaverName) then
+        entry.SaverName.Value.Trim()
+    elif not(blank entry.Name) then
+        entry.Name.Value.Trim()
+    else
+        serviceNames |> Map.tryFind entry.Id |> Option.defaultValue "Scene"
+
+let private ago (since: DateTime) (now: DateTime) =
+    let minutes = int (now - since).TotalMinutes
+
+    if minutes < 1 then "Set just now"
+    elif minutes < 60 then $"Set {minutes} min ago"
+    elif minutes < 24 * 60 then $"Set {minutes / 60} h ago"
+    else ""
+
+type View = {
+    status: string
+    label: string
+    title: string
+    name: string
+    sub: string
+    subTone: string
+    saver: bool
+    bedroom: string
+}
+
+/// Updates the tracking from the switches and works out what to show.
+let evaluate
+    (characteristics: Climate.Characteristics)
+    (serviceNames: Map<string, string>)
+    (setting: Domain.ActionSetting)
+    (track: Tracking)
+    (stale: bool)
+    (now: DateTime)
+    =
+    let cfg = config setting
+
+    let on id =
+        isOn characteristics id
+
+    let scenesOn = cfg.Scenes |> Array.filter(fun s -> on(Some s.Id) = Some true)
+    let locked = on cfg.ExecutingId = Some true
+    // Without a "scene is set" switch, a scene that is on counts as set.
+    let isSet = on cfg.SetId |> Option.defaultValue true
+    let powerCut = on cfg.SupplyId = Some false
+    let movie = cfg.Movie |> Option.filter(fun m -> on(Some m.Id) = Some true)
+
+    let since (current: DateTime option) (condition: bool) =
+        if condition then
+            Some(current |> Option.defaultValue now)
+        else
+            None
+
+    if locked then
+        track.Clearing <- false
+        track.RetryUntil <- DateTime.MinValue
+
+    track.LockSince <- since track.LockSince locked
+    track.MismatchSince <- since track.MismatchSince (scenesOn.Length > 0 && not isSet && not locked)
+
+    let sceneId =
+        scenesOn
+        |> Array.tryHead
+        |> Option.map(fun s -> s.Id)
+        |> Option.defaultValue ""
+
+    let sameScene = sceneId = track.LastScene
+    track.LastScene <- sceneId
+
+    track.SetSince <-
+        if scenesOn.Length > 0 && isSet && not locked then
+            match track.SetSince with
+            | Some t when sameScene -> Some t
+            | _ when not track.Started -> Some DateTime.MinValue
+            | _ -> Some now
+        else
+            None
+
+    if on cfg.TriggerId = Some true then
+        track.TriggerSeen <- now
+
+    track.Started <- true
+
+    let title =
+        setting.Label
+        |> Option.filter(fun l -> l.Trim() <> "")
+        |> Option.defaultValue "Scene"
+
+    let bedroom =
+        match on cfg.BedroomOffId with
+        | Some true -> "off"
+        | Some false -> "on"
+        | None -> ""
+
+    let shown =
+        match movie, Array.tryHead scenesOn with
+        | Some m, _ -> Some m
+        | None, Some s -> Some s
+        | None, None -> None
+
+    let name =
+        shown
+        |> Option.map(nameOf serviceNames powerCut)
+        |> Option.defaultValue ""
+
+    // Movie Mode names the scene underneath it in grey.
+    let note =
+        match movie, Array.tryHead scenesOn with
+        | Some _, Some s -> "Scene: " + nameOf serviceNames powerCut s
+        | _ ->
+            match track.SetSince with
+            | Some t when t > DateTime.MinValue -> ago t now
+            | _ -> ""
+
+    let view status label sub tone = {
+        status = status
+        label = label
+        title = title
+        name = name
+        sub = sub
+        subTone = tone
+        saver = powerCut
+        bedroom = bedroom
+    }
+
+    let lockAge =
+        track.LockSince
+        |> Option.map(fun t -> now - t)
+        |> Option.defaultValue TimeSpan.Zero
+
+    if cfg.Scenes.Length = 0 then
+        view "setup" "" "Pick the scene switches" "grey"
+    elif stale then
+        view "off" "OFFLINE" "Homebridge not answering" "grey"
+    elif track.RetryFailedUntil > now then
+        view "fail" "FAILED" "Retry failed · tap to try again" "red"
+    elif track.Clearing || track.RetryUntil > now then
+        view "busy" "RETRYING" "Retrying…" "blue"
+    elif scenesOn.Length > 1 then
+        view "fail" "ERROR" $"{scenesOn.Length} scenes on · tap to retry" "red"
+    elif locked then
+        if lockAge > lockGrace || (isSet && lockAge > mismatchGrace) then
+            view "fail" "FAILED" "Stuck setting · tap to retry" "red"
+        else
+            view "busy" "SETTING" "Setting scene…" "blue"
+    elif now - track.TriggerSeen < TimeSpan.FromSeconds 5.0 then
+        view "busy" "SETTING" "Setting scene…" "blue"
+    elif scenesOn.Length = 1 && not isSet then
+        match track.MismatchSince with
+        | Some t when now - t > mismatchGrace -> view "fail" "FAILED" "Not confirmed · tap to retry" "red"
+        | _ -> view "busy" "SETTING" "Setting scene…" "blue"
+    elif scenesOn.Length = 0 then
+        view "warn" "NO SCENE" "No scene switch is on" "grey"
+    else
+        view "set" "SET" note "grey"
+
+/// A tap retries only after a failure (not while offline).
+let canRetry(view: View) =
+    view.status = "fail"
+
+[<Import("signature", "./SceneStatusCanvas.js")>]
+let signature(model: View) : string = jsNative
+
+[<Import("renderDial", "./SceneStatusCanvas.js")>]
+let renderDial(model: View) : string = jsNative
+
+[<Import("renderKey", "./SceneStatusCanvas.js")>]
+let renderKey(model: View) : string = jsNative
