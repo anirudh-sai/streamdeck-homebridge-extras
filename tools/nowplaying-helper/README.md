@@ -186,6 +186,18 @@ helper uses the cloud project already in Homebridge's `config.json` (`TuyaDoorCl
 It asks every 90 s (each call counts against the project's quota); an offline sensor keeps
 its last state and is reported `online: false`.
 
+Aqara sensors (door / window sensors, temperature and humidity sensors, on the account
+the Aqara app shows) come from Aqara's open cloud API. One-time setup, in Terminal:
+
+```
+~/.homebridge/appletv-enhanced/.venv/bin/python3 ~/nowplaying-helper/set_aqara.py
+```
+
+First create a project at https://developer.aqara.com (sign in with the Aqara app's account)
+to get an App ID, Key ID and App Key. The script asks for them and the account, has Aqara send a
+verification code, and keeps the tokens in `~/.nowplaying-helper/aqara.json` (mode 600; the
+helper renews them). It then lists what it can read. The helper asks every 60 s.
+
 Answers `{"sensors": [{id, name, kind: "climate" | "contact", temp, unit, humidity, open, online, lowBattery}], "hubs": n}`.
 `?fresh=1` reads the hub now instead of from the 5 s cache.
 
