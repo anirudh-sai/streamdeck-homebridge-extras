@@ -429,8 +429,8 @@ let controlModel
                 bedroom = bedroom
                 hint =
                     match bedroom with
-                    | "on" -> "Tap: lights off"
-                    | "off" -> "Tap: lights on"
+                    | "on" -> "Lights are on"
+                    | "off" -> "Lights are off"
                     | _ -> "Pick Bedroom off"
         }
     else
@@ -458,9 +458,9 @@ let pickModel
     let name =
         if item = "bedroom" then
             match isOn characteristics cfg.BedroomOffId with
-            // The Bedroom Off switch is on while the lights are off.
-            | Some true -> "Bedroom off"
-            | _ -> "Bedroom on"
+            // What setting it does (the Bedroom Off switch is on while the lights are off).
+            | Some true -> "Bedroom on"
+            | _ -> "Bedroom off"
         else
             cfg.Scenes
             |> Array.tryFind(fun s -> "scene:" + s.Id = item)

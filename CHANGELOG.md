@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.10.0] - 2026-12-03
+
+- Scene Controller bedroom key / dial and the picker's bedroom entry name what a press will do ("Bedroom off" while the lights are on); the bulb and the line under it show the lights' state
+
 ## [1.28.9.0] - 2026-12-03
 
 - Bedroom shown as "Bedroom on" / "Bedroom off" everywhere (Scene Status, Scene Controller, Sensors scene panel)
