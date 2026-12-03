@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.28.11.0] - 2026-12-03
+
+- Air Purifier keys restyled like the Scene Controller and Sensors keys: transparent, a status dot and title at the top left, the value large in the centre, one line at the bottom, a ring when on
+- Scene Controller: picking the scene that is already set sends nothing and goes straight back to the scene status
+
 ## [1.28.10.0] - 2026-12-03
 
 - Scene Controller bedroom key / dial and the picker's bedroom entry name what a press will do ("Bedroom off" while the lights are on); the bulb and the line under it show the lights' state

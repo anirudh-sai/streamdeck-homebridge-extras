@@ -269,13 +269,65 @@ function chevron(ctx, cx, cy, size, up, color) {
     ctx.restore();
 }
 
-/** Key background: a lit tile when the key's setting is on. */
-function keyTile(ctx, lit, color) {
-    roundedPath(ctx, 6, 6, 132, 132, 20);
-    ctx.fillStyle = lit ? color : "rgba(255,255,255,0.06)";
-    ctx.globalAlpha = lit ? 0.28 : 1;
-    ctx.fill();
-    ctx.globalAlpha = 1;
+/** Text that reads on any wallpaper (keys are transparent): a dark outline and shadow. */
+function strongText(ctx, text, x, y, font, color) {
+    ctx.font = font;
+    ctx.lineJoin = "round";
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.strokeText(text, x, y);
+    ctx.restore();
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+}
+
+/** strongText shrunk from max to min px to fit, then cut short with "…". */
+function strongFitted(ctx, text, x, y, weight, max, min, maxWidth, color) {
+    let size = max;
+    for (; size > min; size--) {
+        ctx.font = `${weight} ${size}px ${FONT}`;
+        if (ctx.measureText(text).width <= maxWidth) break;
+    }
+    const font = `${weight} ${size}px ${FONT}`;
+    ctx.font = font;
+    strongText(ctx, ellipsis(ctx, text, maxWidth), x, y, font, color);
+}
+
+function shadowed(ctx, draw) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 6;
+    draw();
+    ctx.restore();
+}
+
+/** Ring around a key whose setting is on (as on the Scene Controller keys). */
+function ring(ctx, color) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 3;
+    roundedPath(ctx, 4, 4, 136, 136, 22);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
+}
+
+/** Header: a status dot and a small title at the top left. */
+function header(ctx, title, dotColor, maxWidth) {
+    dot(ctx, 16, 20, 5, dotColor);
+    ctx.textAlign = "left";
+    strongFitted(ctx, title, 28, 25, "600", 15, 10, maxWidth || 98, "#ffffff");
+    ctx.textAlign = "center";
+}
+
+/** The small line at the bottom. */
+function footer(ctx, text, color) {
+    ctx.textAlign = "center";
+    strongFitted(ctx, text, 72, 128, "600", 14, 10, 130, color || "#e0e0e0");
 }
 
 function fanText(model) {
@@ -310,57 +362,64 @@ function infoContent(model) {
  */
 export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
-    ctx.textAlign = "center";
+    const title = model.title || "Purifier";
+    const [fan, fanColor] = fanText(model);
 
     if (model.message) {
-        keyTile(ctx, false, ACCENT);
-        fittedText(ctx, model.title || "Purifier", 72, 52, "600", 18, 11, 124, "#d0d0d0");
-        fittedText(ctx, model.message, 72, 88, "bold", 18, 11, 124, GREY);
+        header(ctx, title, GREY);
+        strongFitted(ctx, model.message, 72, 82, "bold", 18, 11, 128, "#e0e0e0");
         return canvas.toDataURL("image/png");
     }
 
     switch (model.kind) {
         case "power": {
-            keyTile(ctx, model.on, "#4caf50");
-            powerGlyph(ctx, 72, 36, 15, model.on ? "#4caf50" : GREY);
-            const [text, color] = fanText(model);
-            fittedText(ctx, text, 72, 92, "bold", 38, 20, 124, color);
-            dot(ctx, 30, 117, 5, model.ratingColor);
-            ctx.textAlign = "left";
-            fittedText(ctx, model.pm25 === "--" ? model.rating : `PM2.5 ${model.pm25}`, 42, 123, "600", 16, 10, 92, "#e0e0e0");
+            if (model.on) ring(ctx, "#4caf50");
+            header(ctx, title, model.on ? "#4caf50" : GREY, 84);
+            shadowed(ctx, () => powerGlyph(ctx, 122, 21, 7, model.on ? "#4caf50" : GREY));
+            strongFitted(ctx, fan, 72, 84, "bold", 36, 18, 128, fanColor);
+            if (model.on) {
+                const text = model.pm25 === "--" ? model.rating : `${model.rating} · ${model.pm25}`;
+                ctx.font = `600 14px ${FONT}`;
+                const w = Math.min(ctx.measureText(text).width, 112);
+                dot(ctx, 72 - w / 2 - 8, 123, 4, model.ratingColor);
+                strongFitted(ctx, text, 72 + 5, 128, "600", 14, 10, 112, "#e0e0e0");
+            } else footer(ctx, "Tap to turn on", "#e0e0e0");
             break;
         }
         case "fan": {
-            keyTile(ctx, false, ACCENT);
-            legibleText(ctx, "Fan", 72, 34, `600 18px ${FONT}`, GREY);
-            const [text, color] = fanText(model);
-            fittedText(ctx, text, 72, 84, "bold", 40, 20, 124, color);
-            if (model.on && !model.auto) fanBars(ctx, 22, 100, 24, model.level, model.top, ACCENT, 100);
+            header(ctx, "Fan", model.on ? ACCENT : GREY);
+            ctx.textAlign = "center";
+            strongFitted(ctx, fan, 72, 78, "bold", 36, 18, 128, fanColor);
+            if (model.on && !model.auto)
+                shadowed(ctx, () => fanBars(ctx, 30, 90, 18, model.level, model.top, ACCENT, 84));
+            footer(ctx, model.on ? "Tap for next speed" : "Purifier off", "#e0e0e0");
             break;
         }
         case "fan_up":
         case "fan_down": {
-            keyTile(ctx, false, ACCENT);
             const up = model.kind === "fan_up";
-            chevron(ctx, 72, up ? 42 : 46, 22, up, "#ffffff");
-            const [text, color] = fanText(model);
-            fittedText(ctx, text, 72, 112, "bold", 32, 18, 124, color);
+            header(ctx, up ? "Fan up" : "Fan down", model.on ? ACCENT : GREY);
+            ctx.textAlign = "center";
+            shadowed(ctx, () => chevron(ctx, 72, up ? 66 : 70, 18, up, "#ffffff"));
+            footer(ctx, `Fan ${fan}`, fanColor === GREY ? "#e0e0e0" : fanColor);
             break;
         }
         case "info": {
-            keyTile(ctx, false, ACCENT);
             const [label, value, color, unit] = infoContent(model);
-            legibleText(ctx, label, 72, 36, `600 18px ${FONT}`, GREY);
-            fittedText(ctx, value, 72, 88, "bold", 40, 16, 128, color);
-            if (unit) fittedText(ctx, unit, 72, 118, "600", 16, 10, 124, "#cfcfcf");
+            header(ctx, label, color || GREY);
+            ctx.textAlign = "center";
+            strongFitted(ctx, value, 72, 84, "bold", 36, 16, 128, color);
+            footer(ctx, unit || "Tap for next", "#e0e0e0");
             break;
         }
         default: {
             // toggle: Night, Monitoring, Auto
             const color = model.label === "Night" ? NIGHT : ACCENT;
-            keyTile(ctx, model.lit, color);
-            fittedText(ctx, model.label, 72, 62, "bold", 26, 14, 124, model.lit ? "#ffffff" : "#d0d0d0");
-            fittedText(ctx, model.lit ? "On" : "Off", 72, 104, "bold", 24, 14, 124, model.lit ? color : GREY);
+            if (model.lit) ring(ctx, color);
+            header(ctx, title, model.lit ? color : GREY);
+            ctx.textAlign = "center";
+            strongFitted(ctx, model.label, 72, 82, "bold", 28, 14, 128, "#ffffff");
+            footer(ctx, model.lit ? "On · tap to turn off" : "Off · tap to turn on", model.lit ? color : "#e0e0e0");
         }
     }
     return canvas.toDataURL("image/png");

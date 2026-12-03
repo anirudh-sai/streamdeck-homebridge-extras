@@ -2595,12 +2595,21 @@ let private setScenePick (state: PluginInnerState) (context: string) =
         let items = SceneStatus.pickItems cfg
         let index = index % items.Length
         scenePicks.Remove context |> ignore
-        sceneConfirmed[context] <- (index, DateTime.Now.AddSeconds 2.0)
-        scheduleTimer.Value context "scconfirm" 2100
+
+        let confirm() =
+            sceneConfirmed[context] <- (index, DateTime.Now.AddSeconds 2.0)
+            scheduleTimer.Value context "scconfirm" 2100
 
         match items[index] with
-        | "bedroom" -> toggleOptional state context cfg.BedroomOffId
-        | item -> setScene state context (item.Substring 6)
+        | "bedroom" ->
+            confirm()
+            toggleOptional state context cfg.BedroomOffId
+        | item when Climate.number state.characteristics (item.Substring 6) "On" = Some 1.0 ->
+            // Already the scene: no command, straight back to the scene status (SET).
+            state
+        | item ->
+            confirm()
+            setScene state context (item.Substring 6)
     | _ -> state
 
 /// Draws an energy action's model on its dial strip or key.
