@@ -340,8 +340,8 @@
       "Encoder": {
         "layout": "layouts/scenestatus.json",
         "TriggerDescription": {
-          "Rotate": "Pick a scene",
-          "Push": "Set the picked scene",
+          "Rotate": "Press and turn: pick a scene (set after 3 s)",
+          "Push": "After a failure: reset",
           "Touch": "Bedroom lights (Dynamic)"
         }
       },

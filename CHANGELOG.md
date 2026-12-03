@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.5.0] - 2026-12-03
+
+- Scene Controller dial (Dynamic): press and turn picks a scene, and it is set when a 3 s countdown ends (shown on the strip; every move starts it again). A plain turn does nothing; a plain press resets after a failure. Once set, the scene shows as set for a moment
+
 ## [1.28.4.0] - 2026-12-03
 
 - Scene Controller keys: transparent again, with the text and icons outlined in black and shadowed so they read on any wallpaper; the active scene has a ring in its status colour. Status pills (here and on Scene Status) have a darker backing

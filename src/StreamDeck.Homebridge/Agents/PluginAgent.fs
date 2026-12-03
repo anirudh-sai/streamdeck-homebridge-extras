@@ -2256,6 +2256,18 @@ let mutable private scenePickVersion = 0
 /// What a Scene Controller key sets this long after its last press (Dynamic).
 let private scenePickKeyMs = 2000
 
+/// Scene Controller dials (Dynamic): press and turn picks; the pick is set when this
+/// countdown ends, and every move starts it again.
+let private scenePickDialSeconds = 3
+
+/// Scene Controller dials: when the countdown ends.
+let private scenePickDeadline =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// Scene Controllers that have just set a scene: shown as set for a moment (index, until).
+let private sceneConfirmed =
+    System.Collections.Generic.Dictionary<string, int * DateTime>()
+
 let private sceneControlOf(action: TrackedAction) =
     match action.Setting.Control with
     | Some c when c.Trim() <> "" -> c
@@ -2277,9 +2289,26 @@ let private sceneControlModel (state: PluginInnerState) (context: string) (actio
 
     match sharedScene state, sceneView state context with
     | Some cfg, Some view ->
+        let confirmed =
+            match sceneConfirmed.TryGetValue context with
+            | true, (index, until) when until > DateTime.Now -> Some index
+            | true, _ ->
+                sceneConfirmed.Remove context |> ignore
+                None
+            | _ -> None
+
         match control, scenePick context with
+        | "dynamic", _ when confirmed.IsSome ->
+            Some(SceneStatus.pickModel state.characteristics state.serviceNames cfg confirmed.Value "Setting ✓")
         | "dynamic", Some index ->
-            let hint = if action.IsEncoder then "Press to set" else "Sets in 2 s"
+            let hint =
+                match scenePickDeadline.TryGetValue context with
+                | true, deadline when action.IsEncoder ->
+                    let left = max 1 (int(ceil (deadline - DateTime.Now).TotalSeconds))
+                    $"Sets in {left} s · turn to change"
+                | _ when action.IsEncoder -> "Press and turn to pick"
+                | _ -> "Sets in 2 s"
+
             Some(SceneStatus.pickModel state.characteristics state.serviceNames cfg index hint)
         | "dynamic", None -> None
         | _ ->
@@ -2515,11 +2544,16 @@ let private moveScenePick (state: PluginInnerState) (context: string) (steps: in
         scenePicks[context] <- (index, DateTime.Now.AddMilliseconds(float forMs))
     | None -> ()
 
-/// Scene Controller (Dynamic): sets the scene being picked, if any.
+/// Scene Controller (Dynamic): sets the scene being picked, if any, and shows it as set for
+/// a moment.
 let private setScenePick (state: PluginInnerState) (context: string) =
+    scenePickDeadline.Remove context |> ignore
+
     match scenePick context, sharedScene state with
     | Some index, Some cfg ->
         scenePicks.Remove context |> ignore
+        sceneConfirmed[context] <- (index % cfg.Scenes.Length, DateTime.Now.AddSeconds 2.0)
+        scheduleTimer.Value context "scconfirm" 2100
         setScene state context cfg.Scenes[index % cfg.Scenes.Length].Id
     | _ -> state
 
@@ -3798,10 +3832,34 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop(renderSceneStatus state)
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.SceneController ->
                         match state.sceneActions |> Map.tryFind event.context with
-                        | Some action when sceneControlOf action = "dynamic" ->
-                            moveScenePick state event.context payload.ticks 8000
+                        | Some action when sceneControlOf action = "dynamic" && payload.pressed ->
+                            // Press and turn picks; the countdown starts again on every move.
+                            let context = event.context
+                            let seconds = scenePickDialSeconds
+                            moveScenePick state context payload.ticks (seconds * 1000 + 1500)
+                            sceneConfirmed.Remove context |> ignore
+                            scenePickDeadline[context] <- DateTime.Now.AddSeconds(float seconds)
+                            scenePickVersion <- scenePickVersion + 1
+
+                            for second in 1..seconds do
+                                scheduleTimer.Value context $"scdial:{scenePickVersion}:{second}" (second * 1000)
+
                             return! loop(renderSceneStatus state)
                         | _ -> return! loop state
+                    | PluginEvent.Timer(context, name) when name.StartsWith "scdial:" ->
+                        // Countdown: redraw each second; at the end, set the pick.
+                        let parts = name.Split ':'
+
+                        let state =
+                            if int parts[1] <> scenePickVersion then
+                                state
+                            elif int parts[2] >= scenePickDialSeconds then
+                                setScenePick state context
+                            else
+                                state
+
+                        return! loop(renderSceneStatus state)
+                    | PluginEvent.Timer(_, "scconfirm") -> return! loop(renderSceneStatus state)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.SceneController ->
                         return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.SceneController ->
@@ -3810,14 +3868,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let state =
                             match state.sceneActions |> Map.tryFind context with
                             | Some action when sceneControlOf action = "dynamic" ->
-                                // A press sets the scene picked; with none picked, after a
-                                // failure it resets (lock and scene-set off).
-                                if (scenePick context).IsSome then
-                                    setScenePick state context
-                                elif sceneFailed state context then
-                                    resetScene state context
-                                else
-                                    state
+                                // Picking (press and turn): the countdown sets it. A plain press,
+                                // after a failure, resets (lock and scene-set off).
+                                if (scenePick context).IsSome then state
+                                elif sceneFailed state context then resetScene state context
+                                else state
                             | _ -> sceneControlPress state context
 
                         return! loop(renderSceneStatus state)
@@ -4505,6 +4560,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         SceneStatus.forget event.context
                         sceneControllers.Remove event.context |> ignore
                         scenePicks.Remove event.context |> ignore
+                        scenePickDeadline.Remove event.context |> ignore
+                        sceneConfirmed.Remove event.context |> ignore
                         NowPlaying.forgetDial event.context
                         Readout.forgetAirQuality event.context
 
