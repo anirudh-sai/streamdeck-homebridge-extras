@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.22.1.0] - 2026-12-03
+
+- TV Status home (Status) page: turning the dial changes the volume (when Volume from is set), like the Volume page
+- Sensors redesigned in the style of the Air Purifier and AC strips:
+  - Dial: status dot with the name on top and the state in colour at the right (comfort: Comfortable, Warm, Hot, Cold, Humid, Dry; Door open; All closed); one sensor shows Temp large with a Humidity column and bar, name and LOW BATT chip below; several sensors list a row each with a comfort dot, with page dots
+  - Open doors: the name large with an OPEN chip and how many others are shut; all shut shows Closed in green
+  - Keys: tinted tiles; a door open lights the tile red with the door icon, all shut lights it green
+
 ## [1.22.0.0] - 2026-12-03
 
 - TV Status: volume next to the brightness. New setting **Volume from** (a Homebridge fan, its RotationSpeed, the same fan Now Playing uses as the TV's volume)

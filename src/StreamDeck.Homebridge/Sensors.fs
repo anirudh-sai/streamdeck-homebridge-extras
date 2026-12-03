@@ -82,6 +82,23 @@ let private oneDecimal(value: float) : string = jsNative
 /// Seconds each page of a long list of sensors stays on screen.
 let pageSeconds = 5.0
 
+/// How the air feels, from temperature (°C, or °F when fahrenheit) and relative humidity:
+/// a label and its colour, in the style of the air quality ratings.
+let comfort (fahrenheit: bool) (temp: float) (humidity: float option) =
+    let c = if fahrenheit then (temp - 32.0) * 5.0 / 9.0 else temp
+
+    if c >= 30.0 then
+        "Hot", "#ef5350"
+    elif c >= 27.0 then
+        "Warm", "#ffb300"
+    elif c < 18.0 then
+        "Cold", "#4fc3f7"
+    else
+        match humidity with
+        | Some h when h >= 70.0 -> "Humid", "#4fc3f7"
+        | Some h when h < 30.0 -> "Dry", "#ffb300"
+        | _ -> "Comfortable", "#66bb6a"
+
 /// What to draw (the model for SensorsCanvas.js). picked: the sensors chosen in the settings,
 /// in order. A picked door that is open takes the whole display; otherwise the climate
 /// sensors are listed, perPage at a time, paging by the clock.
@@ -133,6 +150,8 @@ let model
                     |> Array.filter(fun s -> s.Kind = "contact" && s.Open = Some true)
 
                 let climates = chosen |> Array.filter(fun s -> s.Kind = "climate")
+                let doors = chosen |> Array.filter(fun s -> s.Kind = "contact")
+                let shut = doors.Length - openDoors.Length
 
                 if openDoors.Length > 0 then
                     let pages, page, shown = page openDoors
@@ -141,7 +160,11 @@ let model
                         mode = "open"
                         title = title
                         message = ""
-                        rows = shown |> Array.map(fun s -> box {| name = s.Name |})
+                        rows =
+                            shown
+                            |> Array.map(fun s -> box {| name = s.Name; low = s.LowBattery |})
+                        openCount = openDoors.Length
+                        shut = shut
                         page = page
                         pages = pages
                     |}
@@ -151,6 +174,8 @@ let model
                         title = title
                         message = ""
                         rows = [||]
+                        shut = shut
+                        low = doors |> Array.exists(fun s -> s.LowBattery)
                         page = 0
                         pages = 1
                     |}
@@ -160,21 +185,26 @@ let model
                     let row(s: Sensor) =
                         let fahrenheit = s.Unit = "fahrenheit"
 
+                        let label, color =
+                            match s.Temp with
+                            | Some t when s.Online -> comfort fahrenheit t s.Humidity
+                            | _ -> "Offline", "#757575"
+
                         box {|
                             name = s.Name
                             temp =
                                 match s.Temp with
-                                | Some t -> oneDecimal t + "°"
-                                | None -> "–"
+                                | Some t -> oneDecimal t
+                                | None -> "--"
+                            tempUnit = if fahrenheit then "°F" else "°C"
                             humidity =
                                 match s.Humidity with
                                 | Some h -> string(int(Math.Round h)) + "%"
                                 | None -> ""
+                            humidityPct = s.Humidity |> Option.defaultValue 0.0
                             stale = not s.Online || s.Temp.IsNone
-                            hot =
-                                match s.Temp with
-                                | Some t -> (if fahrenheit then t >= 86.0 else t >= 30.0)
-                                | None -> false
+                            comfort = label
+                            comfortColor = color
                             low = s.LowBattery
                         |}
 
@@ -183,6 +213,8 @@ let model
                         title = title
                         message = ""
                         rows = shown |> Array.map row
+                        total = climates.Length
+                        shut = shut
                         page = page
                         pages = pages
                     |}

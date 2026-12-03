@@ -3110,6 +3110,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 return! loop(turnTvBrightness state event.context payload.ticks)
                             | Some action when tvsPageName action event.context = "volume" ->
                                 return! loop(turnTvVolume state event.context payload.ticks)
+                            // The home (Status) page: a plain turn is the volume.
+                            | Some action when
+                                tvsPageName action event.context = "status"
+                                && action.Setting.StatusVolumeId.IsSome
+                                ->
+                                return! loop(turnTvVolume state event.context payload.ticks)
                             | _ -> return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->
                         releaseSeen.Add event.context |> ignore

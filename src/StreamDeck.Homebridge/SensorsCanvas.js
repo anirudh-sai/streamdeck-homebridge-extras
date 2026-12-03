@@ -1,14 +1,19 @@
-// Sensors: fetches the helper's /sensors (Tapo hub temperature / humidity and door sensors)
-// and draws the dial strip (200 x 100) and key (144 x 144).
+// Sensors: fetches the helper's /sensors (Tapo hub and Tuya temperature / humidity and door
+// sensors) and draws the dial strip (200 x 100) and key (144 x 144).
+//
+// Drawn like the air purifier and AC strips: a status dot and the name on top with the state
+// at the right in colour, a grey caption over a large value, coloured values on the right, a
+// bar and chips at the bottom, page dots under a long list; keys are tinted tiles.
 
 import { helperFetch } from "./HelperAuth.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
 const GREY = "#9e9e9e";
-const DIM = "#6b6b6b";
 const ALERT = "#ff5252";
-const WARM = "#ffb74d";
 const HUMID = "#4fc3f7";
+const ACCENT = "#80deea";
+const GOOD = "#66bb6a";
+const OFFLINE = "#757575";
 
 /**
  * The sensors the helper reads: { sensors: [{ id, name, kind, temp, unit, humidity, open,
@@ -68,7 +73,7 @@ function ellipsis(ctx, text, maxWidth) {
     return t + "…";
 }
 
-/** Text shrunk from max to min to fit maxWidth, then cut with "…". Returns its width. */
+/** Text shrunk from max to min px to fit maxWidth, then cut with "…". Returns its width. */
 function fittedText(ctx, text, x, y, weight, max, min, maxWidth, color) {
     let size = max;
     for (; size > min; size--) {
@@ -81,6 +86,189 @@ function fittedText(ctx, text, x, y, weight, max, min, maxWidth, color) {
     legibleText(ctx, shown, x, y, font, color);
     ctx.font = font;
     return ctx.measureText(shown).width;
+}
+
+function roundedPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+}
+
+function dot(ctx, x, y, r, color) {
+    ctx.beginPath();
+    ctx.arc(x, y, r + 1, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+}
+
+/** Small rounded label (right edge at `right`), lit when `on`. Returns the next chip's right edge. */
+function chip(ctx, text, right, y, on, color) {
+    ctx.font = `bold 10px ${FONT}`;
+    const w = ctx.measureText(text).width + 10;
+    const x = right - w;
+    roundedPath(ctx, x, y, w, 16, 5);
+    ctx.fillStyle = on ? color : "rgba(255,255,255,0.12)";
+    ctx.fill();
+    ctx.fillStyle = on ? "#000000" : "#bdbdbd";
+    ctx.textAlign = "left";
+    ctx.fillText(text, x + 5, y + 12);
+    return x - 4;
+}
+
+/** The same chip, left edge at x. Returns the next chip's left edge. */
+function chipLeft(ctx, text, x, y, on, color) {
+    ctx.font = `bold 10px ${FONT}`;
+    const w = ctx.measureText(text).width + 10;
+    chip(ctx, text, x + w, y, on, color);
+    return x + w + 4;
+}
+
+function pageDots(ctx, page, count) {
+    if (!(count > 1)) return;
+    const x0 = 100 - (count - 1) * 4;
+    for (let i = 0; i < count; i++) {
+        ctx.beginPath();
+        ctx.arc(x0 + i * 8, 97, 1.6, 0, Math.PI * 2);
+        ctx.fillStyle = i === page ? "#ffffff" : "rgba(255,255,255,0.3)";
+        ctx.fill();
+    }
+}
+
+function bar(ctx, x, y, w, h, fraction, color) {
+    roundedPath(ctx, x, y, w, h, h / 2);
+    ctx.fillStyle = "rgba(255,255,255,0.15)";
+    ctx.fill();
+    if (fraction > 0) {
+        roundedPath(ctx, x, y, Math.max(h, w * Math.min(1, fraction)), h, h / 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+    }
+}
+
+/** Top row: status dot, the name, and on the right the state in colour. */
+function topRow(ctx, title, dotColor, right, rightColor) {
+    dot(ctx, 12, 15, 4, dotColor);
+    ctx.textAlign = "right";
+    ctx.font = `bold 13px ${FONT}`;
+    const w = right ? ctx.measureText(right).width : 0;
+    if (right) legibleText(ctx, right, 194, 20, `bold 13px ${FONT}`, rightColor);
+    ctx.textAlign = "left";
+    fittedText(ctx, title, 22, 19, "500", 12, 10, 164 - w, "#d0d0d0");
+}
+
+/** The first sensor that is not comfortable sets the dot; else green (grey when all are offline). */
+function worstColor(rows) {
+    const odd = rows.find((r) => !r.stale && r.comfort !== "Comfortable");
+    return odd ? odd.comfortColor : rows.every((r) => r.stale) ? OFFLINE : GOOD;
+}
+
+// Dial strip ---------------------------------------------------------------
+
+/** One sensor: temperature large, humidity at the right with its bar, name and battery below. */
+function climateOne(ctx, model, row) {
+    topRow(ctx, model.title, row.comfortColor, row.comfort, row.comfortColor);
+    legibleText(ctx, "Temp", 8, 38, `600 11px ${FONT}`, GREY);
+    const w = fittedText(ctx, row.temp, 8, 72, "bold", 38, 24, 78, row.stale ? OFFLINE : "#ffffff");
+    legibleText(ctx, row.tempUnit, 8 + w + 3, 56, `600 14px ${FONT}`, GREY);
+
+    ctx.textAlign = "right";
+    legibleText(ctx, "Humidity", 194, 38, `600 11px ${FONT}`, GREY);
+    if (row.humidity) fittedText(ctx, row.humidity, 194, 72, "bold", 30, 20, 84, row.stale ? OFFLINE : HUMID);
+    ctx.textAlign = "left";
+
+    bar(ctx, 8, 78, 186, 7, row.stale ? 0 : row.humidityPct / 100, HUMID);
+    fittedText(ctx, row.name, 8, 96, "500", 11, 9, row.low ? 120 : 184, GREY);
+    if (row.low) chip(ctx, "LOW BATT", 194, 85, true, ALERT);
+}
+
+/** Several sensors: a row each (dot in the comfort colour, name, temperature, humidity). */
+function climateMany(ctx, model) {
+    const rows = model.rows;
+    topRow(ctx, model.title, worstColor(rows), `${model.total} sensors`, GREY);
+    const ys = rows.length === 2 ? [54, 84] : [45, 67, 89];
+    const size = rows.length === 2 ? 24 : 18;
+    rows.forEach((r, i) => {
+        const y = ys[i];
+        dot(ctx, 12, y - size * 0.35, 3.5, r.comfortColor);
+        ctx.font = `bold ${size}px ${FONT}`;
+        const t = r.stale ? "--" : `${r.temp}°`;
+        const tw = ctx.measureText(t).width;
+        const hw = r.humidity && !r.stale ? ctx.measureText(r.humidity).width + 8 : 0;
+        ctx.textAlign = "left";
+        fittedText(ctx, r.name, 22, y, "500", rows.length === 2 ? 14 : 12, 9, Math.max(36, 168 - tw - hw), r.low ? ALERT : "#d0d0d0");
+        ctx.textAlign = "right";
+        if (hw) legibleText(ctx, r.humidity, 194, y, `bold ${size}px ${FONT}`, HUMID);
+        legibleText(ctx, t, 194 - hw, y, `bold ${size}px ${FONT}`, r.stale ? OFFLINE : "#ffffff");
+        ctx.textAlign = "left";
+    });
+    pageDots(ctx, model.page, model.pages);
+}
+
+/** An open door (or several): the names in white, OPEN in red. */
+function doorsOpen(ctx, model) {
+    const rows = model.rows;
+    topRow(ctx, model.title, ALERT, model.openCount > 1 ? `${model.openCount} open` : "Door open", ALERT);
+    if (rows.length === 1) {
+        legibleText(ctx, "Open door", 8, 38, `600 11px ${FONT}`, GREY);
+        fittedText(ctx, rows[0].name, 8, 68, "bold", 30, 14, 184, "#ffffff");
+        const next = chipLeft(ctx, "OPEN", 8, 78, true, ALERT);
+        if (model.shut > 0) chipLeft(ctx, `${model.shut} shut`, next, 78, false, GOOD);
+        if (rows[0].low) chip(ctx, "LOW BATT", 194, 78, true, ALERT);
+    } else {
+        const ys = rows.length === 2 ? [54, 84] : [46, 68, 90];
+        const size = rows.length === 2 ? 22 : 17;
+        rows.forEach((r, i) => {
+            dot(ctx, 12, ys[i] - size * 0.32, 3.5, ALERT);
+            fittedText(ctx, r.name, 22, ys[i], "bold", size, 12, 172, "#ffffff");
+        });
+    }
+    pageDots(ctx, model.page, model.pages);
+}
+
+/** Only doors picked, all shut. */
+function doorsClosed(ctx, model) {
+    topRow(ctx, model.title, GOOD, "All closed", GOOD);
+    legibleText(ctx, "Doors", 8, 38, `600 11px ${FONT}`, GREY);
+    fittedText(ctx, "Closed", 8, 72, "bold", 38, 24, 120, GOOD);
+    ctx.textAlign = "right";
+    legibleText(ctx, "Sensors", 194, 38, `600 11px ${FONT}`, GREY);
+    legibleText(ctx, String(model.shut), 194, 72, `bold 30px ${FONT}`, "#ffffff");
+    ctx.textAlign = "left";
+    if (model.low) chip(ctx, "LOW BATT", 194, 80, true, ALERT);
+}
+
+/**
+ * model: { mode: "climate" | "open" | "closed" | "message", title, message, rows, total, page,
+ *          pages, openCount, shut, low }
+ * climate rows: { name, temp, tempUnit, humidity, humidityPct, stale, comfort, comfortColor, low };
+ * open rows: { name, low }.
+ */
+export function renderDial(model) {
+    const [canvas, ctx] = newCanvas(200, 100);
+    ctx.textAlign = "left";
+    if (model.mode === "message") {
+        topRow(ctx, model.title || "Sensors", OFFLINE, "", GREY);
+        fittedText(ctx, model.message, 8, 60, "bold", 20, 13, 184, GREY);
+    } else if (model.mode === "open") doorsOpen(ctx, model);
+    else if (model.mode === "closed") doorsClosed(ctx, model);
+    else if (model.rows.length === 1) climateOne(ctx, model, model.rows[0]);
+    else climateMany(ctx, model);
+    return canvas.toDataURL("image/png");
+}
+
+// Keys ---------------------------------------------------------------------
+
+/** Key background: a lit tile when the key has something to flag. */
+function keyTile(ctx, lit, color) {
+    roundedPath(ctx, 6, 6, 132, 132, 20);
+    ctx.fillStyle = lit ? color : "rgba(255,255,255,0.06)";
+    ctx.globalAlpha = lit ? 0.28 : 1;
+    ctx.fill();
+    ctx.globalAlpha = 1;
 }
 
 /** Door (frame, leaf, handle), open: the leaf swung aside. Size s, top left (x, y). */
@@ -108,177 +296,84 @@ function doorIcon(ctx, x, y, s, color, open) {
     ctx.restore();
 }
 
-/** Thermometer, size s, top left (x, y). */
-function thermometer(ctx, x, y, s, color) {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineWidth = Math.max(1.5, s / 9);
-    ctx.lineCap = "round";
-    const cx = x + s * 0.5;
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.14, y + s * 0.62);
-    ctx.lineTo(cx - s * 0.14, y + s * 0.14);
-    ctx.arc(cx, y + s * 0.14, s * 0.14, Math.PI, 0);
-    ctx.lineTo(cx + s * 0.14, y + s * 0.62);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, y + s * 0.78, s * 0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-}
-
-/** Page dots, right edge at x. */
-function pageDots(ctx, model, x, y) {
+function keyDots(ctx, model) {
     if (!(model.pages > 1)) return;
+    const x0 = 72 - (model.pages - 1) * 4;
     for (let i = 0; i < model.pages; i++) {
         ctx.beginPath();
-        ctx.arc(x - (model.pages - 1 - i) * 9, y, 2.5, 0, Math.PI * 2);
+        ctx.arc(x0 + i * 8, 133, 1.8, 0, Math.PI * 2);
         ctx.fillStyle = i === model.page ? "#ffffff" : "rgba(255,255,255,0.3)";
         ctx.fill();
     }
 }
 
-/** The colour of a temperature text (cool to hot). */
-function tempColor(row) {
-    if (row.stale) return DIM;
-    return row.hot ? WARM : "#ffffff";
-}
-
-/** "26.5°" large, then "68%" in blue, as a pair centred or left-aligned at x. Returns nothing. */
-function pair(ctx, row, x, y, size, maxWidth, align) {
-    const temp = row.stale ? "–" : row.temp;
-    const humidity = row.stale || row.humidity === "" ? "" : row.humidity;
-    const gap = Math.round(size * 0.4);
-    let s = size;
-    let tw;
-    let hw;
-    for (; s > 10; s--) {
-        ctx.font = `bold ${s}px ${FONT}`;
-        tw = ctx.measureText(temp).width;
-        hw = humidity ? ctx.measureText(humidity).width : 0;
-        if (tw + (humidity ? gap + hw : 0) <= maxWidth) break;
-    }
-    const total = tw + (humidity ? gap + hw : 0);
-    const left = align === "center" ? x - total / 2 : align === "right" ? x - total : x;
-    ctx.textAlign = "left";
-    legibleText(ctx, temp, left, y, `bold ${s}px ${FONT}`, tempColor(row));
-    if (humidity) legibleText(ctx, humidity, left + tw + gap, y, `bold ${s}px ${FONT}`, HUMID);
-}
-
-function lowBattery(ctx, x, y, size) {
-    legibleText(ctx, "LOW BATT", x, y, `bold ${size}px ${FONT}`, ALERT);
-}
-
-/**
- * model: { mode: "climate" | "open" | "closed" | "message", title, message, rows, page, pages }
- * climate rows: { name, temp, humidity, stale, hot, low }; open rows: { name }.
- * "closed": only door sensors were picked and every door is shut.
- */
-export function renderDial(model) {
-    const [canvas, ctx] = newCanvas(200, 100);
-    ctx.textAlign = "left";
-    const open = model.mode === "open";
-    const headColor = open ? ALERT : "#d0d0d0";
-    if (open) doorIcon(ctx, 5, 5, 17, ALERT, true);
-    else if (model.mode === "closed") doorIcon(ctx, 5, 5, 17, "#81c784", false);
-    else thermometer(ctx, 5, 5, 17, WARM);
-    const title = open ? (model.rows.length > 1 ? "DOORS OPEN" : "DOOR OPEN") : model.title;
-    fittedText(ctx, title, 26, 19, open ? "bold" : "500", 12, 10, 140, headColor);
-    pageDots(ctx, model, 194, 14);
-
-    if (model.mode === "message") {
-        fittedText(ctx, model.message, 8, 62, "bold", 18, 11, 184, GREY);
-        return canvas.toDataURL("image/png");
-    }
-    if (model.mode === "closed") {
-        ctx.textAlign = "center";
-        fittedText(ctx, "All closed", 100, 68, "bold", 30, 14, 184, "#81c784");
-        return canvas.toDataURL("image/png");
-    }
-
-    const rows = model.rows;
-    if (open) {
-        if (rows.length === 1) {
-            ctx.textAlign = "center";
-            fittedText(ctx, rows[0].name, 100, 68, "bold", 30, 13, 188, "#ffffff");
-        } else {
-            const ys = rows.length === 2 ? [52, 82] : [46, 68, 90];
-            rows.forEach((r, i) => fittedText(ctx, r.name, 10, ys[i], "bold", rows.length === 2 ? 22 : 17, 12, 182, "#ffffff"));
-        }
-        return canvas.toDataURL("image/png");
-    }
-
-    if (rows.length === 1) {
-        const r = rows[0];
-        ctx.textAlign = "left";
-        ctx.font = `500 11px ${FONT}`;
-        pair(ctx, r, 100, 74, 40, 188, "center");
-        ctx.textAlign = "left";
-        if (r.low) lowBattery(ctx, 8, 94, 9);
-        else if (r.name && r.name !== model.title) {
-            ctx.textAlign = "center";
-            fittedText(ctx, r.name, 100, 94, "500", 11, 9, 184, GREY);
-        }
-        return canvas.toDataURL("image/png");
-    }
-
-    const ys = rows.length === 2 ? [50, 84] : [44, 67, 90];
-    const size = rows.length === 2 ? 26 : 19;
-    rows.forEach((r, i) => {
-        ctx.textAlign = "left";
-        const labelWidth = rows.length === 2 ? 74 : 70;
-        fittedText(ctx, r.name, 8, ys[i], "500", rows.length === 2 ? 14 : 12, 9, labelWidth, r.low ? ALERT : "#d0d0d0");
-        pair(ctx, r, 194, ys[i], size, 188 - labelWidth - 6, "right");
-    });
-    return canvas.toDataURL("image/png");
-}
-
 export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
-    ctx.textAlign = "left";
-    const open = model.mode === "open";
-    if (open) doorIcon(ctx, 9, 9, 22, ALERT, true);
-    else if (model.mode === "closed") doorIcon(ctx, 9, 9, 22, "#81c784", false);
-    else thermometer(ctx, 9, 9, 22, WARM);
-    const title = open ? (model.rows.length > 1 ? "DOORS OPEN" : "DOOR OPEN") : model.title;
-    fittedText(ctx, title, 38, 27, open ? "bold" : "600", 15, 10, model.pages > 1 ? 70 : 100, open ? ALERT : "#d0d0d0");
-    pageDots(ctx, model, 136, 22);
+    ctx.textAlign = "center";
 
     if (model.mode === "message") {
-        ctx.textAlign = "center";
-        fittedText(ctx, model.message, 72, 84, "bold", 18, 10, 128, GREY);
+        keyTile(ctx, false, ACCENT);
+        fittedText(ctx, model.title || "Sensors", 72, 52, "600", 18, 11, 124, "#d0d0d0");
+        fittedText(ctx, model.message, 72, 88, "bold", 18, 11, 124, GREY);
         return canvas.toDataURL("image/png");
     }
+
+    if (model.mode === "open") {
+        keyTile(ctx, true, ALERT);
+        doorIcon(ctx, 52, 12, 40, ALERT, true);
+        const rows = model.rows;
+        if (rows.length === 1) {
+            fittedText(ctx, rows[0].name, 72, 88, "bold", 28, 12, 124, "#ffffff");
+            fittedText(ctx, "OPEN", 72, 118, "bold", 20, 12, 124, ALERT);
+        } else {
+            const ys = rows.length === 2 ? [88, 114] : [82, 99, 116];
+            rows.forEach((r, i) => fittedText(ctx, r.name, 72, ys[i], "bold", rows.length === 2 ? 20 : 15, 10, 124, "#ffffff"));
+        }
+        keyDots(ctx, model);
+        return canvas.toDataURL("image/png");
+    }
+
     if (model.mode === "closed") {
-        ctx.textAlign = "center";
-        fittedText(ctx, "All closed", 72, 88, "bold", 26, 12, 130, "#81c784");
+        keyTile(ctx, true, GOOD);
+        doorIcon(ctx, 52, 12, 40, GOOD, false);
+        fittedText(ctx, "Closed", 72, 88, "bold", 32, 14, 124, GOOD);
+        fittedText(ctx, model.shut === 1 ? "1 door" : `${model.shut} doors`, 72, 118, "600", 16, 10, 124, "#cfcfcf");
         return canvas.toDataURL("image/png");
     }
 
     const rows = model.rows;
-    ctx.textAlign = "center";
-    if (open) {
-        const ys = rows.length === 1 ? [88] : rows.length === 2 ? [74, 114] : [62, 92, 122];
-        const size = rows.length === 1 ? 28 : rows.length === 2 ? 22 : 18;
-        rows.forEach((r, i) => fittedText(ctx, r.name, 72, ys[i], "bold", size, 11, 132, "#ffffff"));
-        return canvas.toDataURL("image/png");
-    }
-
+    keyTile(ctx, false, ACCENT);
     if (rows.length === 1) {
         const r = rows[0];
-        pair(ctx, r, 72, 92, 36, 132, "center");
-        ctx.textAlign = "center";
-        if (r.low) lowBattery(ctx, 72, 138, 10);
-        else if (r.name && r.name !== model.title) fittedText(ctx, r.name, 72, 128, "500", 14, 9, 130, GREY);
+        fittedText(ctx, r.name, 72, 34, "600", 17, 10, 124, r.low ? ALERT : GREY);
+        // Temperature and unit centred together.
+        ctx.font = `bold 44px ${FONT}`;
+        const tw = ctx.measureText(r.temp).width;
+        ctx.font = `600 16px ${FONT}`;
+        const uw = ctx.measureText(r.tempUnit).width;
+        const left = 72 - (tw + 3 + uw) / 2;
+        ctx.textAlign = "left";
+        legibleText(ctx, r.temp, left, 88, `bold 44px ${FONT}`, r.stale ? OFFLINE : "#ffffff");
+        legibleText(ctx, r.tempUnit, left + tw + 3, 66, `600 16px ${FONT}`, GREY);
+        dot(ctx, 28, 117, 5, r.comfortColor);
+        fittedText(ctx, r.humidity ? `${r.humidity}  ${r.comfort}` : r.comfort, 40, 123, "600", 16, 10, 94, "#e0e0e0");
         return canvas.toDataURL("image/png");
     }
-
-    const ys = [74, 126];
     rows.slice(0, 2).forEach((r, i) => {
-        ctx.textAlign = "center";
-        fittedText(ctx, r.name, 72, ys[i] - 25, "500", 13, 9, 132, r.low ? ALERT : GREY);
-        pair(ctx, r, 72, ys[i], 26, 132, "center");
+        const y = 48 + i * 54;
+        ctx.textAlign = "left";
+        dot(ctx, 20, y - 4, 3.5, r.comfortColor);
+        fittedText(ctx, r.name, 28, y, "600", 13, 9, 106, r.low ? ALERT : GREY);
+        const t = r.stale ? "--" : `${r.temp}°`;
+        ctx.font = `bold 26px ${FONT}`;
+        const hw = r.humidity && !r.stale ? ctx.measureText(r.humidity).width + 10 : 0;
+        const tw = ctx.measureText(t).width;
+        const left = 72 - (tw + hw) / 2;
+        legibleText(ctx, t, left, y + 28, `bold 26px ${FONT}`, r.stale ? OFFLINE : "#ffffff");
+        if (hw) legibleText(ctx, r.humidity, left + tw + 10, y + 28, `bold 26px ${FONT}`, HUMID);
     });
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.fillRect(24, 74, 96, 1);
+    keyDots(ctx, model);
     return canvas.toDataURL("image/png");
 }
