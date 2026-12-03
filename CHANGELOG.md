@@ -1,8 +1,9 @@
 # Changelog
 
-## [1.33.0.0] - 2026-12-03
+## [1.33.1.0] - 2026-12-03
 
-- Smart Panel: a hot room (the AC's room temperature above 28 °C, until below 27 °C) with the AC off brings the AC controls to a dial; works without an AC action set up (the first AC in Homebridge)
+- Smart Panel: a room the Sensors panel rates Warm or Hot, with the AC off, brings the AC controls to a dial; works without an AC action set up (the first AC in Homebridge). The AC is no longer an idle filler (off, it shows its main-power warning)
+- Smart Panel keys: the purifier's air rating and the scene key as fillers; an empty key just says there is nothing else to show
 - Smart Panel: one total, the Inverter Circuit unless the Power Circuit draws more
 - Smart Panel keys: the purifier's filter life only when it is below 15 %
 

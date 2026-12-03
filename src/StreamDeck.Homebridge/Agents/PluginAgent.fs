@@ -3658,7 +3658,7 @@ let mutable private smartInverterUntil = DateTime.MinValue
 /// The first AC in Homebridge (accessory id), for a Smart Panel with no AC action seen.
 let mutable private smartFirstAc = ""
 
-/// The room is hot (above 28 °C, until below 27 °C) and the AC is off: the AC on a dial.
+/// The Sensors panel rates a room Warm or Hot (and the AC is off): the AC on a dial.
 let mutable private smartHot = false
 let mutable private smartAcUntil = DateTime.MinValue
 let mutable private smartSupplyOffSince = DateTime.MinValue
@@ -4177,6 +4177,16 @@ let private smartLive(state: PluginInnerState) =
                         smartSensorsUntil <- now.AddSeconds smartEventSeconds
 
                 smartSensorsSeen <- seen
+
+                // Warm or hot, as the Sensors panel rates it: suggest the AC.
+                smartHot <-
+                    mine
+                    |> Array.exists(fun s ->
+                        match s.Temp with
+                        | Some t ->
+                            let label, _ = Sensors.comfort (s.Unit = "fahrenheit") t s.Humidity
+                            label = "Warm" || label = "Hot"
+                        | None -> false)
             | _ -> ()
 
             now < smartSensorsUntil
@@ -4193,7 +4203,7 @@ let private smartLive(state: PluginInnerState) =
                 | Error _ -> ()
             })
 
-    // Hot room, AC off: suggest the AC (kept 30 s after, e.g. once it is turned on).
+    // Warm room, AC off: suggest the AC (kept 30 s after, e.g. once it is turned on).
     if smartFirstAc = "" then
         match state.acLayouts |> Map.toList |> List.tryHead with
         | Some(id, _) -> smartFirstAc <- id
@@ -4207,11 +4217,6 @@ let private smartLive(state: PluginInnerState) =
     match acSetting |> Option.bind(acLayoutFor state) with
     | Some layout ->
         let view = Climate.view state.characteristics layout
-
-        match view.Room with
-        | Some room when room > 28.0 -> smartHot <- true
-        | Some room when room < 27.0 -> smartHot <- false
-        | _ -> ()
 
         if smartHot && not view.IsOn then
             smartAcUntil <- now.AddSeconds smartEventSeconds
@@ -4401,7 +4406,6 @@ let private smartDialKinds =
 let private smartKeySuits(kind: string) =
     match kind with
     | "scene"
-    | "ac"
     | "airquality"
     | "nowplaying" -> false
     | _ -> true
@@ -4448,11 +4452,11 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     let controls = [ "scenekey"; "movie" ]
 
     if isEncoder then
-        [ "scene"; "purifier"; "ac"; "airquality"; "sensors"; smartTotalKind ]
+        // The AC only when suggested (live): off, it shows its main-power warning.
+        [ "scene"; "purifier"; "airquality"; smartTotalKind ]
     else
-        // Keys: readings (plugs only while they draw power), then the scene controls; in the
-        // Controls layout the scene controls first.
-        // The Inverter Circuit only during a power cut (live).
+        // Keys: readings (one total; plugs only over 200 W or their own mark), then the scene
+        // controls; in the Controls layout the scene controls first.
         let readings = [
             smartTotalKind
             yield! smartReadouts()
@@ -4460,6 +4464,7 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             "scenepanel"
             "motion"
             "purifier"
+            "aqi:0"
             "aqi:1"
             "aqi:2"
             "aqi:3"
@@ -4555,8 +4560,7 @@ let private smartAssign(state: PluginInnerState) =
                 purifierLayoutFor state (smartSetting "purifier")
                 |> Option.bind(fun layout -> (Purifier.view state.characteristics layout).FilterLife)
                 |> Option.exists(fun life -> life < 15.0)
-            // Not while a dial shows the scene switcher.
-            | "scenekey" -> cfg.IsSome && not(used.Contains "scene")
+            | "scenekey" -> cfg.IsSome
             | k when k.StartsWith "scene:" -> cfg.IsSome
             | _ -> true)
 
@@ -4576,9 +4580,13 @@ let private smartAssign(state: PluginInnerState) =
         result[p.Context] <- kind
         used.Add kind |> ignore
 
-        // The scene dial shows the sensor status while it is not touched.
+        // The scene dial shows the sensor status while it is not touched: no sensors key too.
+        // The purifier's main key shows its air rating: no rating key too.
         if kind = "scene" && p.IsEncoder then
             used.Add "sensors" |> ignore
+
+        if kind = "purifier" && not p.IsEncoder then
+            used.Add "aqi:0" |> ignore
 
     for p in switches do
         result[p.Context] <- "switch"
@@ -4694,20 +4702,34 @@ let private smartAssign(state: PluginInnerState) =
 
     // Keys in groups, in reading order: power, then sensors and air, then the scene controls.
     let groupOf(kind: string) =
-        if kind = "inverter" then 0
-        elif kind = "power" then 1
-        elif kind.StartsWith "meter:" then 2
-        elif kind = "sensors" then 10
-        elif kind = "scenepanel" then 11
-        elif kind = "motion" then 12
-        elif kind = "purifier" then 13
-        elif kind.StartsWith "aqi:" then 14
-        elif kind.StartsWith "readout:" then 15
-        elif kind = "tvstatus" then 20
-        elif kind = "scenekey" then 30
-        elif kind = "movie" then 31
-        elif kind = "" then 99
-        else 40
+        if kind = "inverter" then
+            0
+        elif kind = "power" then
+            1
+        elif kind.StartsWith "meter:" then
+            2
+        elif kind = "sensors" then
+            10
+        elif kind = "scenepanel" then
+            11
+        elif kind = "motion" then
+            12
+        elif kind = "purifier" then
+            13
+        elif kind.StartsWith "aqi:" then
+            14 + int(kind.Substring 4) / 10
+        elif kind.StartsWith "readout:" then
+            15
+        elif kind = "tvstatus" then
+            20
+        elif kind = "scenekey" then
+            30
+        elif kind = "movie" then
+            31
+        elif kind = "" then
+            99
+        else
+            40
 
     let movable =
         panels
@@ -4747,7 +4769,7 @@ let private smartPayload (p: SmartPanelInfo) (settings: obj) : Dto.ActionPayload
 }
 
 let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
-    let text = "Open the pages with\nyour Energy meters\nand AC once"
+    let text = "Nothing else\nto show now"
 
     if p.Placeholder <> text then
         p.Placeholder <- text
