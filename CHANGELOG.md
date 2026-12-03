@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.25.4.0] - 2026-12-03
+
+- Now Playing Dolby Atmos badge drawn from Dolby's own artwork: the horizontal lockup where it fits, the stacked lockup (Dolby over ATMOS) on keys, and the double-D with "Atmos" on the dial strip
+- Now Playing dial: the app name is never shortened to make room for the format badge
+
 ## [1.25.3.0] - 2026-12-03
 
 - TV Status: the Dolby Vision mark drawn from Dolby's own artwork (bold "Dolby", light "Vision"), in white
