@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.6.0] - 2026-12-03
+
+- Scene Controller dial (Dynamic): once press and turn has brought up the picker, plain turns move it too, each starting the 3 s countdown again
+
 ## [1.28.5.0] - 2026-12-03
 
 - Scene Controller dial (Dynamic): press and turn picks a scene, and it is set when a 3 s countdown ends (shown on the strip; every move starts it again). A plain turn does nothing; a plain press resets after a failure. Once set, the scene shows as set for a moment

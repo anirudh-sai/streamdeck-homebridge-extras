@@ -3832,8 +3832,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop(renderSceneStatus state)
                     | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.SceneController ->
                         match state.sceneActions |> Map.tryFind event.context with
-                        | Some action when sceneControlOf action = "dynamic" && payload.pressed ->
-                            // Press and turn picks; the countdown starts again on every move.
+                        | Some action when
+                            sceneControlOf action = "dynamic"
+                            && (payload.pressed || (scenePick event.context).IsSome)
+                            ->
+                            // Press and turn starts picking; once the picker shows, plain turns
+                            // move it too. The countdown starts again on every move.
                             let context = event.context
                             let seconds = scenePickDialSeconds
                             moveScenePick state context payload.ticks (seconds * 1000 + 1500)

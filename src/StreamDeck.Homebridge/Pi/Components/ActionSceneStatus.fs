@@ -283,7 +283,7 @@ let controllerView (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Dynamic shows the scene status, as Scene Status does. Dial: press and turn to pick a scene; it is set 3 s after the last move (the countdown shows). After a failure, a plain press resets. Tap for the bedroom lights. Key: each press shows the next scene, which is set 2 s after the last press."
+        "Dynamic shows the scene status, as Scene Status does. Dial: press and turn to pick a scene (once the picker shows, plain turns move it too); it is set 3 s after the last move (the countdown shows). After a failure, a plain press resets. Tap for the bedroom lights. Key: each press shows the next scene, which is set 2 s after the last press."
 
     hint
         "One scene per button: a press turns that scene's switch on. Bedroom: a press switches the bedroom lights. Reset: a press turns Executing and Scene is set off (no trigger)."
