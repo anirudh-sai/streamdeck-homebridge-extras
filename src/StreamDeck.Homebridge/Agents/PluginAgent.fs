@@ -2324,6 +2324,119 @@ let private postEnergy (state: PluginInnerState) (context: string) (isEncoder: b
 
 /// Reads each energy action's plug through the helper and redraws what changed.
 /// fresh: actions just pressed, whose plug the helper reads now rather than from its cache.
+/// Sensors: a panel shown for a while because something happened on it (motion, a door
+/// opening, the scene changing or failing), then back to the panel the taps picked.
+let private sensorAutoPanel =
+    System.Collections.Generic.Dictionary<string, string * DateTime>()
+
+/// What each Sensors action last saw on each panel, to spot what changed ("motion", "door",
+/// "scene" per context).
+let private sensorLastSeen =
+    System.Collections.Generic.Dictionary<string * string, string>()
+
+let private sensorAutoSeconds = 30.0
+
+/// The panel a Sensors action picked with taps: "main", "motion" or "scene".
+let private sensorChosenPanel(context: string) =
+    if sensorScenePanel.Contains context then "scene"
+    elif sensorMotionPanel.Contains context then "motion"
+    else "main"
+
+/// The panel a Sensors action shows now: one with news, for a while, else the picked one.
+let private sensorPanel(context: string) =
+    match sensorAutoPanel.TryGetValue context with
+    | true, (panel, until) when until > DateTime.Now -> panel
+    | true, _ ->
+        sensorAutoPanel.Remove context |> ignore
+        sensorChosenPanel context
+    | _ -> sensorChosenPanel context
+
+/// Notes what a Sensors action sees on one panel; when it changed (not the first look) and
+/// changed: true, shows that panel for a while unless it is the picked one.
+let private sensorNews
+    (context: string)
+    (panel: string)
+    (kind: string)
+    (seen: string)
+    (news: string -> string -> bool)
+    =
+    match sensorLastSeen.TryGetValue((context, kind)) with
+    | true, before when before <> seen ->
+        sensorLastSeen[(context, kind)] <- seen
+
+        if news before seen && sensorChosenPanel context <> panel then
+            sensorAutoPanel[context] <- (panel, DateTime.Now.AddSeconds sensorAutoSeconds)
+    | true, _ -> ()
+    | _ -> sensorLastSeen[(context, kind)] <- seen
+
+/// Looks for news for a Sensors action: motion starting (or a later last motion), a door
+/// opening, the scene switches changing or the scene failing.
+let private sensorWatch
+    (state: PluginInnerState)
+    (context: string)
+    (picked: Domain.PlugRef[])
+    (sensors: Sensors.Sensor[] option)
+    =
+    match sensors with
+    | Some sensors ->
+        let ids = picked |> Array.map(fun p -> p.Id) |> set
+        let mine = sensors |> Array.filter(fun s -> ids.Contains s.Id && s.Online)
+
+        // Motion: the sensors detecting now, and the latest last motion.
+        let motions = mine |> Array.filter(fun s -> s.Kind = "motion")
+
+        if motions.Length > 0 then
+            let active =
+                motions
+                |> Array.filter(fun s -> s.Motion = Some true)
+                |> Array.map(fun s -> s.Id)
+                |> Array.sort
+
+            let latest = motions |> Array.choose(fun s -> s.LastMotion) |> Array.fold max 0.0
+
+            let seen = String.Join(",", active) + "|" + string(int latest)
+
+            sensorNews context "motion" "motion" seen (fun before now ->
+                let activeOf(text: string) =
+                    (text.Split '|').[0].Split ',' |> Array.filter(fun a -> a <> "")
+
+                let latestOf(text: string) =
+                    match Double.TryParse((text.Split '|').[1]) with
+                    | true, v -> v
+                    | _ -> 0.0
+
+                let wasActive = activeOf before |> set
+
+                (activeOf now |> Array.exists(fun a -> not(wasActive.Contains a)))
+                || latestOf now > latestOf before)
+
+        // Doors: the ones open.
+        let doors = mine |> Array.filter(fun s -> s.Kind = "contact")
+
+        if doors.Length > 0 then
+            let opened =
+                doors
+                |> Array.filter(fun s -> s.Open = Some true)
+                |> Array.map(fun s -> s.Id)
+                |> Array.sort
+
+            sensorNews context "main" "door" (String.Join(",", opened)) (fun before now ->
+                let was = before.Split ',' |> set
+                now.Split ',' |> Array.exists(fun d -> d <> "" && not(was.Contains d)))
+    | None -> ()
+
+    // Scene: the scene switches (shared setup), and whether it failed.
+    if (sharedScene state).IsSome then
+        let switches = (SceneStatus.tracking "shared").LastSwitches
+        let failed = sceneFailed state context
+
+        sensorNews context "scene" "scene" (switches + (if failed then "|fail" else "")) (fun before now ->
+            let switchesOf(text: string) =
+                (text.Split '|').[0]
+
+            (switchesOf now <> switchesOf before && switchesOf now <> "")
+            || now.EndsWith "|fail" && not(before.EndsWith "|fail"))
+
 let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
     async {
         let actions = ref state.energyActions
@@ -2460,12 +2573,19 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                             else
                                 cached |> Option.map fst
 
+                        sensorWatch
+                            state
+                            context
+                            picked
+                            (match fetched with
+                             | Some(Ok sensors) -> Some sensors
+                             | _ -> None)
+
                         return
                             Sensors.model
-                                (if sensorMotionPanel.Contains context then
-                                     "motion"
-                                 else
-                                     "main")
+                                (match sensorPanel context with
+                                 | "motion" -> "motion"
+                                 | _ -> "main")
                                 title
                                 picked
                                 (setting.SensorNames |> Option.defaultValue [||])
@@ -2575,7 +2695,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
             // Sensors: the scene panel draws the shared scene setup instead.
             let scene =
-                if isSensors && sensorScenePanel.Contains context then
+                if isSensors && sensorPanel context = "scene" then
                     sceneView state context
                 else
                     None
@@ -3632,7 +3752,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.KeyUp(event, _) when
                         event.action = Domain.ActionName.Sensors
-                        && sensorScenePanel.Contains event.context
+                        && sensorPanel event.context = "scene"
                         && sceneFailed state event.context
                         ->
                         // Sensors scene panel after a failure: a key press retries the scene.
@@ -3641,7 +3761,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.DialUp(event, _) when
                         event.action = Domain.ActionName.Sensors
-                        && sensorScenePanel.Contains event.context
+                        && sensorPanel event.context = "scene"
                         ->
                         // Sensors scene panel: a dial press retries after a failure (else the alert).
                         let state = retryScene state event.context
@@ -3653,7 +3773,17 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // then the scene (when a Scene Status setup exists).
                         let context = event.context
 
-                        if sensorScenePanel.Remove context then
+                        // Showing a panel because of news: a tap goes back to the picked one.
+                        let auto =
+                            match sensorAutoPanel.TryGetValue context with
+                            | true, (_, until) -> until > DateTime.Now
+                            | _ -> false
+
+                        sensorAutoPanel.Remove context |> ignore
+
+                        if auto then
+                            ()
+                        elif sensorScenePanel.Remove context then
                             ()
                         elif sensorMotionPanel.Remove context then
                             if (sharedScene state).IsSome then

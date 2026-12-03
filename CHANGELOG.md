@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.7.0] - 2026-12-03
+
+- Sensors: switches by itself, for 30 s, to the panel with news: motion panel when motion starts, sensors panel when a door opens, scene panel when the scene changes or fails. Then back to the panel picked with taps (a tap goes back at once)
+
 ## [1.26.6.0] - 2026-12-03
 
 - TV Status and Now Playing: Muted also shows for a mute from the Apple TV remote with the sound on an eARC device (the TV does not hear of that mute; the Apple TV's volume drops to 0) (helper 1.24.4)
