@@ -600,8 +600,16 @@ let private npPressed = System.Collections.Generic.HashSet<string>()
 let private npPressTurned = System.Collections.Generic.HashSet<string>()
 let private npLastSkip = System.Collections.Generic.Dictionary<string, DateTime>()
 
-[<Emit("Object.assign({}, $0, { volume: $1, muted: false })")>]
+/// The volume from elsewhere (a Homebridge fan, the TV): the TV's mute still shows.
+[<Emit("Object.assign({}, $0, { volume: $1 })")>]
 let private withVolume (info: obj) (volume: float) : obj = jsNative
+
+/// A dial turn's volume estimate: turning unmutes.
+[<Emit("Object.assign({}, $0, { volume: $1, muted: false })")>]
+let private withTurnedVolume (info: obj) (volume: float) : obj = jsNative
+
+[<Emit("(($0 || {}).muted === true)")>]
+let private mutedOf(info: obj) : bool = jsNative
 
 [<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
 let private appOf(info: obj) : string = jsNative
@@ -656,12 +664,12 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                 | Some volume, _ -> withVolume info volume
                 | None, Some tv when tvSpeakers && tv.Volume.IsSome ->
                     match npVolumeShown.TryGetValue context with
-                    | true, (volume, until) when until > DateTime.Now -> withVolume info volume
+                    | true, (volume, until) when until > DateTime.Now -> withTurnedVolume info volume
                     | _ -> withVolume info tv.Volume.Value
                 | None, _ ->
                     match npVolumeShown.TryGetValue context with
                     | true, (volume, until) when until > DateTime.Now && volumeOf info |> Option.isSome ->
-                        withVolume info volume
+                        withTurnedVolume info volume
                     | true, _ ->
                         npVolumeShown.Remove context |> ignore
                         info
@@ -697,7 +705,7 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         | "" -> "Now Playing"
                         | app -> app
 
-                    Some(TvStatus.volumeScreen title (volumeOf info) earc sound)
+                    Some(TvStatus.volumeScreen title (volumeOf info) (mutedOf info) earc sound)
                 | _ -> None
 
             let signature =

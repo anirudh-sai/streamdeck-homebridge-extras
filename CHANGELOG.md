@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.4.0] - 2026-12-03
+
+- TV Status: shows Muted (a crossed-out speaker) while the TV is muted, on the status and volume screens
+- Now Playing: Muted shows while the TV is muted when the volume comes from a Homebridge accessory too (it was always shown as unmuted)
+
 ## [1.26.3.0] - 2026-12-03
 
 - Sensors: a motion sensor's last motion comes from the sensor's trigger log on the Tapo hub, so motion that starts and ends between two reads is no longer missed (helper 1.24.3)

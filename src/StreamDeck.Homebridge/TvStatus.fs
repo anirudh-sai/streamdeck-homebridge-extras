@@ -41,6 +41,8 @@ type Tv = {
     SoundOutput: string option
     /// The TV's own volume, 0-100.
     Volume: float option
+    /// Muted (with the sound on eARC too: the TV passes the mute on).
+    Muted: bool
 }
 
 [<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
@@ -96,6 +98,10 @@ let private parse(o: obj) : Tv =
             match o?volume: obj with
             | :? float as f -> Some f
             | _ -> None
+        Muted =
+            match o?muted: obj with
+            | :? bool as b -> b
+            | _ -> false
     }
 
 /// Every TV the helper reads, or why there is no answer.
@@ -270,18 +276,24 @@ let onTvSpeakers(tv: Tv) =
 let soundOf (names: Domain.PlugRef[] option) (tv: Tv) =
     earcState tv, soundName names tv
 
+/// "48%", or "Muted" (the canvas draws the speaker crossed out for it).
+let volumeText (muted: bool) (volume: float option) =
+    if muted then
+        "Muted"
+    else
+        volume
+        |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
+        |> Option.defaultValue ""
+
 /// The Volume screen alone, for Now Playing's flash on a turn.
-let volumeScreen (title: string) (volume: float option) (earc: string) (sound: string) : obj =
+let volumeScreen (title: string) (volume: float option) (muted: bool) (earc: string) (sound: string) : obj =
     box {|
         title = title
         on = true
         page = "volume"
-        message = if volume.IsNone then "No volume" else ""
+        message = if volume.IsNone && not muted then "No volume" else ""
         level = volume |> Option.defaultValue 0.0
-        text =
-            volume
-            |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
-            |> Option.defaultValue ""
+        text = volumeText muted volume
         mode = ""
         earc = earc
         sound = sound
@@ -379,12 +391,9 @@ let model
                     title = title
                     on = true
                     page = "volume"
-                    message = if volume.IsNone then "No volume" else ""
+                    message = if volume.IsNone && not tv.Muted then "No volume" else ""
                     level = volume |> Option.defaultValue 0.0
-                    text =
-                        volume
-                        |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
-                        |> Option.defaultValue ""
+                    text = volumeText tv.Muted volume
                     mode = ""
                     // Where the sound goes, as on the Input page.
                     earc = earcState tv
@@ -475,10 +484,7 @@ let model
                         |> Option.orElse tv.Backlight
                         |> Option.map(fun b -> string(int(System.Math.Round b)) + "%")
                         |> Option.defaultValue ""
-                    volume =
-                        volume
-                        |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
-                        |> Option.defaultValue ""
+                    volume = volumeText tv.Muted volume
                     chips = chips
                 |}
 

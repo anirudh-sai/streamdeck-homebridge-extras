@@ -274,7 +274,7 @@ export function renderDial(model) {
         let widest = 0;
         levels.forEach(([icon, text], i) => {
             const y = 40 + i * 21;
-            legibleText(ctx, text, 194, y, `bold 16px ${FONT}`, "#ffffff");
+            legibleText(ctx, text, 194, y, `bold 16px ${FONT}`, text === "Muted" ? MUTED : "#ffffff");
             ctx.font = `bold 16px ${FONT}`;
             const tw = ctx.measureText(text).width;
             const gw = levelGlyph(ctx, icon, 194 - tw - 4 - 15, y - 6, 15, "#ffffff", text);
@@ -290,9 +290,12 @@ export function renderDial(model) {
     return canvas.toDataURL("image/png");
 }
 
-/** The sun or speaker glyph for a level ("80%": the speaker shows waves to match). */
+const MUTED = "#ff8a80";
+
+/** The sun or speaker glyph for a level ("80%": the speaker shows waves to match; "Muted": crossed out). */
 function levelGlyph(ctx, icon, x, cy, size, color, text) {
     if (icon === "sun") return sunGlyph(ctx, x, cy, size, color);
+    if (text === "Muted") return speakerGlyph(ctx, x, cy, size, MUTED, 3, true);
     return speakerGlyph(ctx, x, cy, size, color, wavesFor(parseFloat(text)));
 }
 
@@ -316,7 +319,7 @@ function levelDial(canvas, ctx, model, tag, icon, color) {
         return canvas.toDataURL("image/png");
     }
     const gw = levelGlyph(ctx, icon, 8, 41, 24, "#ffffff", model.text);
-    legibleText(ctx, model.text, 8 + gw + 6, 50, `bold 26px ${FONT}`, "#ffffff");
+    legibleText(ctx, model.text, 8 + gw + 6, 50, `bold 26px ${FONT}`, model.text === "Muted" ? MUTED : "#ffffff");
     // Room left of the large level, for the sound output at the right.
     ctx.font = `bold 26px ${FONT}`;
     const room = Math.max(40, 186 - (8 + gw + 6 + ctx.measureText(model.text).width + 6));
@@ -342,7 +345,7 @@ function levelDial(canvas, ctx, model, tag, icon, color) {
     const x = 8, y = 66, w = 184, h = 8;
     pill(ctx, x, y, w, h, "rgba(255,255,255,0.18)");
     const level = Math.max(0, Math.min(100, model.level || 0));
-    if (level > 0) pill(ctx, x, y, Math.max(h, (w * level) / 100), h, color);
+    if (level > 0) pill(ctx, x, y, Math.max(h, (w * level) / 100), h, model.text === "Muted" ? "rgba(255,255,255,0.35)" : color);
     legibleText(ctx, "Turn to adjust", 8, 92, `500 10px ${FONT}`, GREY);
     return canvas.toDataURL("image/png");
 }
