@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.26.6.0] - 2026-12-03
+
+- TV Status and Now Playing: Muted also shows for a mute from the Apple TV remote with the sound on an eARC device (the TV does not hear of that mute; the Apple TV's volume drops to 0) (helper 1.24.4)
+
 ## [1.26.5.0] - 2026-12-03
 
 - Sensors: a motion sensor's last motion time was off by the time zone's offset from UTC (e.g. "5h ago" for motion a minute ago in UTC+5:30)

@@ -87,12 +87,12 @@ from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pyatv.const import DeviceState, Protocol
-from pyatv.interface import DeviceListener, PushListener
+from pyatv.interface import AudioListener, DeviceListener, PushListener
 
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.24.3"
+HELPER_VERSION = "1.24.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -112,7 +112,7 @@ ICON_ALIASES = {
 }
 
 
-class NowPlaying(PushListener, DeviceListener):
+class NowPlaying(PushListener, DeviceListener, AudioListener):
     """Latest state pushed by the Apple TV, plus artwork and app icons."""
 
     def __init__(self) -> None:
@@ -126,6 +126,10 @@ class NowPlaying(PushListener, DeviceListener):
         self.artwork_requested = None
         self.app_icons = {}  # bundle id -> (icon or None, retry-after monotonic time or None)
         self.lost = asyncio.Event()
+        # The Apple TV's own volume (0-100). With the sound on an eARC device it follows that
+        # device over HDMI-CEC, and is 0 while it is muted (a mute from the Apple TV remote goes
+        # to the eARC device, not the TV, so the TV does not know).
+        self.atv_volume = None
 
     # Connection ------------------------------------------------------------
 
@@ -135,6 +139,12 @@ class NowPlaying(PushListener, DeviceListener):
         atv.listener = self
         atv.push_updater.listener = self
         atv.push_updater.start()
+        try:
+            atv.audio.listener = self
+            self.atv_volume = atv.audio.volume
+        except Exception as exc:  # no volume over these protocols
+            LOG.info("Apple TV volume not readable: %s", exc)
+            self.atv_volume = None
         self._refresh_app()
 
     def detach(self) -> None:
@@ -144,10 +154,27 @@ class NowPlaying(PushListener, DeviceListener):
             except Exception:  # already closed
                 pass
         self.atv = None
+        self.atv_volume = None
         self.playing = None
         self.artwork = None
         self.artwork_id = None
         self.artwork_requested = None
+
+    # AudioListener ---------------------------------------------------------
+
+    def volume_update(self, old_level: float, new_level: float) -> None:
+        LOG.debug("Apple TV volume %s -> %s", old_level, new_level)
+        self.atv_volume = new_level
+
+    def volume_device_update(self, output_device, old_level: float, new_level: float) -> None:
+        pass
+
+    def outputdevices_update(self, old_devices, new_devices) -> None:
+        pass
+
+    def atv_muted(self) -> bool:
+        """The Apple TV's volume is 0: muted (or turned all the way down) on the eARC device."""
+        return self.atv_volume is not None and self.atv_volume <= 0
 
     # PushListener ----------------------------------------------------------
 
@@ -1578,6 +1605,12 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def tv_muted(tv) -> bool:
+        """The TV's own mute, or (sound on an eARC device) the Apple TV's volume at 0: a mute
+        from the Apple TV remote goes to the eARC device, which the TV never hears about."""
+        on_speakers = str(tv.sound.get("soundOutput") or "").startswith("tv_speaker")
+        return bool(tv.muted) or (not on_speakers and tv.power not in TV_OFF_STATES and state.atv_muted())
+
     async def nowplaying(_request):
         info = state.to_json()
         # The Apple TV's volume buttons drive the TV over HDMI-CEC, so the volume heard is
@@ -1585,7 +1618,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         tv = next((t for t in tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
         if tv is not None:
             info["volume"] = tv.volume
-            info["muted"] = tv.muted
+            info["muted"] = tv_muted(tv)
         info["helperVersion"] = HELPER_VERSION
         return web.json_response(info)
 
@@ -1645,7 +1678,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
 
     async def tv_status(request):
         wanted = request.query.get("tv")
-        listed = [tv.status() for tv in tvs if not wanted or tv.id == wanted]
+        listed = [{**tv.status(), "muted": tv_muted(tv)} for tv in tvs if not wanted or tv.id == wanted]
         return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
     async def tv_input(request):
