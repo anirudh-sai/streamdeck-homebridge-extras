@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.29.4.0] - 2026-12-03
+
+- Smart Panel: with more panels than readings, the rest show the scene controls (bedroom on / off, Movie Mode, one button per scene) and the Sensors motion panel instead of nothing; "When idle" offers these too
+- Smart Panel: logs what each panel shows when that changes (for testing)
+
 ## [1.29.0.0] - 2026-12-03
 
 - New Smart Panel action (key or dial): shows whatever matters now, drawn and controlled as the action it shows. Each gets a slot (1 to 12, keys and dials together); slot 1 gets the most important thing:

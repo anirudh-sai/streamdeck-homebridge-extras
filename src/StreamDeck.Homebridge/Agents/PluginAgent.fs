@@ -3782,6 +3782,21 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
 let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) option =
     if kind = "scene" then
         Some(Domain.ActionName.SceneStatus, emptyObj())
+    // Scene Controller buttons from the shared scene setup: bedroom, Movie Mode, one scene.
+    elif kind = "bedroom" || kind = "movie" || kind.StartsWith "scene:" then
+        Some(Domain.ActionName.SceneController, box {| Control = kind |})
+    // The Sensors motion panel.
+    elif kind = "motion" then
+        let found =
+            match smartSources.TryGetValue("sensors:" + (if isEncoder then "Encoder" else "Keypad")) with
+            | true, v -> Some v
+            | _ ->
+                match smartSources.TryGetValue("sensors:" + (if isEncoder then "Keypad" else "Encoder")) with
+                | true, v -> Some v
+                | _ -> None
+
+        found
+        |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "motion" |}))
     else
         let mine = kind + ":" + (if isEncoder then "Encoder" else "Keypad")
         let other = kind + ":" + (if isEncoder then "Keypad" else "Encoder")
@@ -4017,7 +4032,23 @@ let private smartLive(state: PluginInnerState) =
 
 /// What an idle Smart Panel falls back to ("Automatic"), in order. Now Playing and TV Status
 /// only when picked: they give up their slot when nothing plays or the TV is off.
-let private smartFallback = [ "scene"; "purifier"; "sensors"; "power"; "ac"; "airquality"; "inverter" ]
+let private smartFallback(state: PluginInnerState) = [
+    "scene"
+    "purifier"
+    "sensors"
+    "power"
+    "ac"
+    "airquality"
+    "inverter"
+    "motion"
+    "bedroom"
+    "movie"
+    match sharedScene state with
+    | Some cfg ->
+        for entry in cfg.Scenes do
+            "scene:" + entry.Id
+    | None -> ()
+]
 
 /// What each Smart Panel should show ("" for nothing). The most important things go to the
 /// lowest slots; a panel already showing one of them keeps it (no shuffling); a panel touched
@@ -4030,9 +4061,17 @@ let private smartAssign(state: PluginInnerState) =
         |> Seq.sortBy(fun p -> p.Slot, p.Context)
         |> List.ofSeq
 
-    let available (p: SmartPanelInfo) kind =
-        (kind <> "scene" || (sharedScene state).IsSome)
-        && (smartSourceFor p.IsEncoder kind).IsSome
+    let cfg = sharedScene state
+    let fallback = smartFallback state
+
+    let available (p: SmartPanelInfo) (kind: string) =
+        (smartSourceFor p.IsEncoder kind).IsSome
+        && (match kind with
+            | "scene" -> cfg.IsSome
+            | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
+            | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
+            | k when k.StartsWith "scene:" -> cfg.IsSome
+            | _ -> true)
 
     let live = smartLive state
 
@@ -4080,31 +4119,37 @@ let private smartAssign(state: PluginInnerState) =
             | Some p -> give p kind
             | None -> ()
 
+    // Idle: a panel's own choice first; then the most useful readings and controls, with
+    // panels already showing one of those keeping it (no shuffling).
     for p in free() do
-        let preferred =
-            if p.Idle <> "auto" && not(used.Contains p.Idle) && available p p.Idle then
-                Some p.Idle
-            else
-                None
+        if p.Idle <> "auto" && not(used.Contains p.Idle) && available p p.Idle then
+            give p p.Idle
 
-        let keep =
-            if
-                p.Current <> ""
-                && List.contains p.Current smartFallback
-                && not(used.Contains p.Current)
-                && available p p.Current
-            then
-                Some p.Current
-            else
-                None
+    let desired =
+        let open' = free()
 
+        fallback
+        |> List.filter(fun k -> not(used.Contains k) && open' |> List.exists(fun p -> available p k))
+        |> List.truncate open'.Length
+
+    for p in free() do
+        if
+            List.contains p.Current desired
+            && not(used.Contains p.Current)
+            && available p p.Current
+        then
+            give p p.Current
+
+    for kind in desired do
+        if not(used.Contains kind) then
+            match free() |> List.tryFind(fun p -> available p kind) with
+            | Some p -> give p kind
+            | None -> ()
+
+    for p in free() do
         match
-            preferred
-            |> Option.orElse keep
-            |> Option.orElse(
-                smartFallback
-                |> List.tryFind(fun k -> not(used.Contains k) && available p k)
-            )
+            fallback
+            |> List.tryFind(fun k -> not(used.Contains k) && available p k)
         with
         | Some kind -> give p kind
         | None -> result[p.Context] <- ""
@@ -4128,7 +4173,7 @@ let private smartPayload (p: SmartPanelInfo) (settings: obj) : Dto.ActionPayload
 }
 
 let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
-    let text = "Nothing to show\nyet"
+    let text = "Nothing to show:\nopen your other\npages once"
 
     if p.Placeholder <> text then
         p.Placeholder <- text
@@ -4154,8 +4199,26 @@ let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
 
 /// Moves each Smart Panel to what it should show: the old action goes away and the new one
 /// appears on the panel (through post, as Stream Deck events).
+let mutable private smartLogged = ""
+
 let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
-    for p, kind in smartAssign state do
+    let assigned = smartAssign state
+
+    // Logged when it changes: what each panel shows, and the setups known.
+    let summary =
+        let panels =
+            assigned
+            |> List.map(fun (p, kind) ->
+                $"""{p.Slot}{(if p.IsEncoder then "d" else "k")}={(if kind = "" then "-" else kind)}""")
+            |> String.concat " "
+
+        $"""Smart Panels: {panels} | live: {String.concat "," (smartLive state)} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome}"""
+
+    if summary <> smartLogged then
+        smartLogged <- summary
+        state.replyAgent.Post <| PluginCommand.LogMessage summary
+
+    for p, kind in assigned do
         if kind <> p.Current then
             if p.Current <> "" && p.Action <> "" then
                 post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))

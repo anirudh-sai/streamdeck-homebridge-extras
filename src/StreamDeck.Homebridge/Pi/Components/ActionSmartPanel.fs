@@ -31,6 +31,9 @@ let private idleChoices = [
     "airquality", "Air Quality (dial)"
     "tvstatus", "TV Status"
     "nowplaying", "Now Playing"
+    "motion", "Sensors: motion"
+    "bedroom", "Bedroom on / off"
+    "movie", "Movie Mode"
 ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) = [
@@ -55,7 +58,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Otherwise each shows its When idle choice; no two show the same thing."
+        "Give each Smart Panel on the page its own slot (keys and dials share 1 to 12). Slot 1 gets the most important thing: the Inverter Circuit total during a power cut, then Now Playing (while something plays), then TV Status (while the TV is on). With three or more Smart Panels the rest show what just changed: the scene, high PM2.5, motion or a door, for 30 s. Otherwise each shows its When idle choice, or (Automatic) the next free reading, then the scene controls: bedroom, Movie Mode and one button per scene. No two show the same thing."
 
     hint
         "A Smart Panel works like the action it shows (a tap, press or turn does the same), and stays put for 10 s after you touch it. It uses the setups of your other actions: set up Now Playing, TV Status, Air Purifier, AC, Sensors and the Energy Totals (labelled Inverter Circuit and Power Circuit) once, on any page."
