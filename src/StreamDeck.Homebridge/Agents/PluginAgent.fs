@@ -3654,6 +3654,13 @@ let private smartTouchSeconds = 10.0
 let private smartPausedMinutes = 10.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
+
+/// The first AC in Homebridge (accessory id), for a Smart Panel with no AC action seen.
+let mutable private smartFirstAc = ""
+
+/// The room is hot (above 28 °C, until below 27 °C) and the AC is off: the AC on a dial.
+let mutable private smartHot = false
+let mutable private smartAcUntil = DateTime.MinValue
 let mutable private smartSupplyOffSince = DateTime.MinValue
 let mutable private smartSceneSeen = ""
 let mutable private smartSceneUntil = DateTime.MinValue
@@ -3942,9 +3949,12 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
                 | _ when kind = "tvstatus" -> Some(Domain.ActionName.TvStatus, emptyObj())
                 | _ -> None
 
-        // A plug the helper reads, with no Energy meter action seen for it.
+        // A plug the helper reads, with no Energy meter action seen for it; the first AC in
+        // Homebridge, with no AC action seen.
         let found =
             match found with
+            | None when kind = "ac" && smartFirstAc <> "" ->
+                Some(Domain.ActionName.Ac, box {| AccessoryId = smartFirstAc |})
             | None when kind.StartsWith "meter:" ->
                 smartPlugs
                 |> Array.tryFind(fun (id, _) -> "meter:" + id = kind)
@@ -4183,6 +4193,30 @@ let private smartLive(state: PluginInnerState) =
                 | Error _ -> ()
             })
 
+    // Hot room, AC off: suggest the AC (kept 30 s after, e.g. once it is turned on).
+    if smartFirstAc = "" then
+        match state.acLayouts |> Map.toList |> List.tryHead with
+        | Some(id, _) -> smartFirstAc <- id
+        | None -> ()
+
+    let acSetting =
+        match smartSourceFor true "ac" with
+        | Some(_, settings) -> Domain.tryParse<Domain.ActionSetting> settings
+        | None -> None
+
+    match acSetting |> Option.bind(acLayoutFor state) with
+    | Some layout ->
+        let view = Climate.view state.characteristics layout
+
+        match view.Room with
+        | Some room when room > 28.0 -> smartHot <- true
+        | Some room when room < 27.0 -> smartHot <- false
+        | _ -> ()
+
+        if smartHot && not view.IsOn then
+            smartAcUntil <- now.AddSeconds smartEventSeconds
+    | None -> ()
+
     // The plugs in the circuit totals: which draw power (read in the background, like the
     // Energy meters' own reads).
     let meterUrl = Domain.helperBase state.globals Domain.emptyActionSetting
@@ -4328,6 +4362,8 @@ let private smartLive(state: PluginInnerState) =
         match meterLive with
         | Some kind -> kind
         | None -> ()
+        if now < smartAcUntil then
+            "ac"
     ]
 
 /// The layouts the layout key steps through: Now Playing on a dial strip (Auto), as cover art
@@ -4382,6 +4418,7 @@ let private smartPrefersDial(kind: string) =
     || kind = "tvstatus"
     || kind = "purifier"
     || kind = "scene"
+    || kind = "ac"
 
 /// The Sensor Readouts and Energy meters known, as kinds: the actions seen, then every plug
 /// the helper reads.
@@ -4506,6 +4543,9 @@ let private smartAssign(state: PluginInnerState) =
         && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
             | "scene" -> cfg.IsSome
+            // One total at a time.
+            | "power" -> not(used.Contains "inverter")
+            | "inverter" -> not(used.Contains "power")
             // The scene dial shows the sensor status: no second sensors dial.
             | "sensors" when p.IsEncoder -> cfg.IsNone
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
@@ -4609,8 +4649,15 @@ let private smartAssign(state: PluginInnerState) =
     // Idle: a panel's own choice first; then the most useful things for a key or a dial, with
     // panels already showing one of those keeping it.
     for p in free() do
-        if p.Idle <> "auto" && not(used.Contains p.Idle) && available p p.Idle then
-            give p p.Idle
+        // A total picked on a panel: the one shown (Inverter Circuit unless Power Circuit is more).
+        let idle =
+            if p.Idle = "power" || p.Idle = "inverter" then
+                smartTotalKind
+            else
+                p.Idle
+
+        if idle <> "auto" && not(used.Contains idle) && available p idle then
+            give p idle
 
     for isEncoder in [ true; false ] do
         let open' = free() |> List.filter(fun p -> p.IsEncoder = isEncoder)
