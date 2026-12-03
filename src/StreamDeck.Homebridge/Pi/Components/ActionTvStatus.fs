@@ -151,6 +151,37 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
     yield! inputNames model dispatch
 
+    match TvStatus.pick (tvs model) model.ActionSetting.StatusTv with
+    | Some tv when tv.Inputs.Length > 0 ->
+        Pi.select "Apple TV on" [
+            prop.value(model.ActionSetting.StatusAtvInput |> Option.defaultValue "")
+            prop.children [
+                Html.option [ prop.value ""; prop.text "Auto (the input named Apple TV)" ]
+                Html.option [ prop.value "none"; prop.text "None" ]
+                for input in tv.Inputs do
+                    Html.option [
+                        prop.value input.Id
+                        prop.text(TvStatus.nameOf model.ActionSetting.StatusInputNames input)
+                    ]
+            ]
+            prop.onChange(fun (value: string) ->
+                dispatch
+                <| PiMsg.SelectStatusAtvInput(if value = "" then None else Some value))
+        ]
+
+        hint
+            "On the Apple TV's input, the Status page shows the Apple TV's current app (with its icon) instead of the input's name. HDMI inputs show an HDMI icon."
+    | _ -> ()
+
+    if model.IsEncoder then
+        PiActionNowPlaying.showSelect model dispatch [
+            "status", "Status page"
+            "inputs", "Inputs page"
+            "brightness", "Brightness page"
+            "volume", "Volume page"
+            "info", "Input info page"
+        ]
+
     if model.IsEncoder then
         // Any Homebridge accessory with a brightness (the webOS TV plugin's backlight bulb).
         let bulbs =

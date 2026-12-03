@@ -375,6 +375,17 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ChangeControl control ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        Control = control
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ToggleTvInput identifier ->
         // Ticking every input again stores None, so inputs added to the TV later appear too.
         let all =
@@ -571,6 +582,17 @@ let update (msg: PiMsg) (model: PiModel) =
                 ActionSetting = {
                     model.ActionSetting with
                         StatusTv = tvId
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
+    | PiMsg.SelectStatusAtvInput inputId ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        StatusAtvInput = inputId
                 }
         }
 

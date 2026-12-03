@@ -262,6 +262,181 @@ let evaluate
 let canRetry(view: View) =
     view.status = "fail"
 
+// Scene Controller -----------------------------------------------------------------------
+
+/// What one Scene Controller button shows (drawn by renderControlKey / renderControlDial).
+type ControlModel = {
+    kind: string
+    title: string
+    name: string
+    active: bool
+    status: string
+    label: string
+    saver: bool
+    bedroom: string
+    locked: bool
+    isSet: bool
+    index: int
+    count: int
+    hint: string
+}
+
+let private emptyControl = {
+    kind = "setup"
+    title = ""
+    name = ""
+    active = false
+    status = "off"
+    label = ""
+    saver = false
+    bedroom = ""
+    locked = false
+    isSet = false
+    index = 0
+    count = 0
+    hint = ""
+}
+
+let private titleOr (label: string option) (fallback: string) =
+    label
+    |> Option.filter(fun l -> l.Trim() <> "")
+    |> Option.defaultValue fallback
+
+/// The name shown for a scene now (its energy saver name during a power cut).
+let sceneName
+    (characteristics: Climate.Characteristics)
+    (serviceNames: Map<string, string>)
+    (cfg: Domain.SceneConfig)
+    (entry: Domain.SceneEntry)
+    =
+    nameOf serviceNames (isOn characteristics cfg.SupplyId = Some false) entry
+
+/// The scene switch that is on, as an index into the scene list.
+let currentIndex (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
+    cfg.Scenes
+    |> Array.tryFindIndex(fun s -> isOn characteristics (Some s.Id) = Some true)
+
+/// A Scene Controller button doing one thing: control is scene:<id>, movie, bedroom or reset.
+let controlModel
+    (characteristics: Climate.Characteristics)
+    (serviceNames: Map<string, string>)
+    (cfg: Domain.SceneConfig)
+    (view: View)
+    (label: string option)
+    (control: string)
+    =
+    let on id =
+        isOn characteristics id
+
+    let powerCut = on cfg.SupplyId = Some false
+
+    let sceneButton (kind: string) (entry: Domain.SceneEntry) (fallback: string) =
+        let active = on(Some entry.Id) = Some true
+
+        {
+            emptyControl with
+                kind = kind
+                title = titleOr label fallback
+                name = nameOf serviceNames powerCut entry
+                active = active
+                status = if active then view.status else "off"
+                label =
+                    if active then
+                        (if kind = "movie" then "ON" else view.label)
+                    else
+                        ""
+                saver = powerCut
+                hint =
+                    if kind = "movie" then
+                        (if active then "Tap to turn off" else "Tap to turn on")
+                    elif active then
+                        ""
+                    else
+                        "Tap to set"
+        }
+
+    if cfg.Scenes.Length = 0 then
+        {
+            emptyControl with
+                title = titleOr label "Scene"
+                hint = "Set up the scenes"
+        }
+    elif control.StartsWith "scene:" then
+        let id = control.Substring 6
+
+        match cfg.Scenes |> Array.tryFind(fun s -> s.Id = id) with
+        | Some entry -> sceneButton "scene" entry "Scene"
+        | None -> {
+            emptyControl with
+                title = titleOr label "Scene"
+                hint = "Scene not in the setup"
+          }
+    elif control = "movie" then
+        match cfg.Movie with
+        | Some entry -> sceneButton "movie" entry "Movie"
+        | None -> {
+            emptyControl with
+                title = titleOr label "Movie"
+                hint = "No Movie Mode switch"
+          }
+    elif control = "bedroom" then
+        let bedroom =
+            match on cfg.BedroomOffId with
+            | Some true -> "off"
+            | Some false -> "on"
+            | None -> ""
+
+        {
+            emptyControl with
+                kind = "bedroom"
+                title = titleOr label "Bedroom"
+                bedroom = bedroom
+                hint =
+                    match bedroom with
+                    | "on" -> "Tap: lights off"
+                    | "off" -> "Tap: lights on"
+                    | _ -> "Pick Bedroom off"
+        }
+    else
+        {
+            emptyControl with
+                kind = "reset"
+                title = titleOr label "Reset"
+                locked = on cfg.ExecutingId = Some true
+                isSet = on cfg.SetId = Some true
+                status = view.status
+                hint = "Tap to clear the lock"
+        }
+
+/// A Scene Controller picking a scene (a dial turned, or a Dynamic key pressed).
+let pickModel
+    (characteristics: Climate.Characteristics)
+    (serviceNames: Map<string, string>)
+    (cfg: Domain.SceneConfig)
+    (index: int)
+    (hint: string)
+    =
+    let entry = cfg.Scenes[index % cfg.Scenes.Length]
+
+    {
+        emptyControl with
+            kind = "pick"
+            title = "Pick a scene"
+            name = sceneName characteristics serviceNames cfg entry
+            index = index % cfg.Scenes.Length
+            count = cfg.Scenes.Length
+            hint = hint
+    }
+
+[<Import("controlSignature", "./SceneStatusCanvas.js")>]
+let controlSignature(model: ControlModel) : string = jsNative
+
+[<Import("renderControlDial", "./SceneStatusCanvas.js")>]
+let renderControlDial(model: ControlModel) : string = jsNative
+
+[<Import("renderControlKey", "./SceneStatusCanvas.js")>]
+let renderControlKey(model: ControlModel) : string = jsNative
+
 [<Import("signature", "./SceneStatusCanvas.js")>]
 let signature(model: View) : string = jsNative
 

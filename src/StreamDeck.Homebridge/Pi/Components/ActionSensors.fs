@@ -163,6 +163,12 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
 
     yield! refreshButton model dispatch
 
+    PiActionNowPlaying.showSelect model dispatch [
+        "main", "Sensors panel"
+        "motion", "Motion panel"
+        "scene", "Scene panel"
+    ]
+
     Pi.input "Label" [
         prop.placeholder "Sensors"
         prop.value(model.ActionSetting.Label |> Option.defaultValue "")

@@ -1802,8 +1802,23 @@ let private purifierFor (state: PluginInnerState) (context: string) =
     |> Map.tryFind context
     |> Option.bind(fun action -> purifierLayoutFor state action.Setting)
 
+/// A purifier dial set to one page (Show: page:0 main, page:1 air, page:2 filter).
+let private purifierFixedPage(setting: Domain.ActionSetting) =
+    match setting.Control with
+    | Some c when c.StartsWith "page:" ->
+        match Int32.TryParse(c.Substring 5) with
+        | true, page when page >= 0 && page < Purifier.pageCount -> Some page
+        | _ -> None
+    | _ -> None
+
 let private purifierPage (state: PluginInnerState) (context: string) =
-    state.purifierPages |> Map.tryFind context |> Option.defaultValue 0
+    match
+        state.purifierActions
+        |> Map.tryFind context
+        |> Option.bind(fun a -> purifierFixedPage a.Setting)
+    with
+    | Some page -> page
+    | None -> state.purifierPages |> Map.tryFind context |> Option.defaultValue 0
 
 let private purifierModel
     (state: PluginInnerState)
@@ -1892,7 +1907,7 @@ let private purifierAirWatch(state: PluginInnerState) =
         |> Map.fold
             (fun (pages: Map<string, int>) context action ->
                 match
-                    (if action.IsEncoder then
+                    (if action.IsEncoder && (purifierFixedPage action.Setting).IsNone then
                          purifierLayoutFor state action.Setting
                      else
                          None)
@@ -2228,6 +2243,62 @@ let private sceneView (state: PluginInnerState) (context: string) =
             stale
             DateTime.Now)
 
+/// Scene Controller actions (tracked with the Scene Status ones, in sceneActions).
+let private sceneControllers = System.Collections.Generic.HashSet<string>()
+
+/// Scene Controllers picking a scene: the index picked, shown until then.
+let private scenePicks =
+    System.Collections.Generic.Dictionary<string, int * DateTime>()
+
+/// Dynamic Scene Controller keys: each press restarts the wait before the pick is set.
+let mutable private scenePickVersion = 0
+
+/// What a Scene Controller key sets this long after its last press (Dynamic).
+let private scenePickKeyMs = 2000
+
+let private sceneControlOf(action: TrackedAction) =
+    match action.Setting.Control with
+    | Some c when c.Trim() <> "" -> c
+    | _ -> "dynamic"
+
+/// The scene a Scene Controller is picking, if it is.
+let private scenePick(context: string) =
+    match scenePicks.TryGetValue context with
+    | true, (index, until) when until > DateTime.Now -> Some index
+    | true, _ ->
+        scenePicks.Remove context |> ignore
+        None
+    | _ -> None
+
+/// What a Scene Controller button shows: a control (one thing), the scene being picked, or
+/// (Dynamic, not picking) None: the scene status, as on Scene Status.
+let private sceneControlModel (state: PluginInnerState) (context: string) (action: TrackedAction) =
+    let control = sceneControlOf action
+
+    match sharedScene state, sceneView state context with
+    | Some cfg, Some view ->
+        match control, scenePick context with
+        | "dynamic", Some index ->
+            let hint = if action.IsEncoder then "Press to set" else "Sets in 2 s"
+            Some(SceneStatus.pickModel state.characteristics state.serviceNames cfg index hint)
+        | "dynamic", None -> None
+        | _ ->
+            Some(
+                SceneStatus.controlModel state.characteristics state.serviceNames cfg view action.Setting.Label control
+            )
+    | _ when control = "dynamic" -> None
+    | _, Some view ->
+        Some(
+            SceneStatus.controlModel
+                state.characteristics
+                state.serviceNames
+                Domain.emptySceneConfig
+                view
+                action.Setting.Label
+                control
+        )
+    | _ -> None
+
 /// Redraws each Scene Status dial and key whose image would change. The shared setup is
 /// evaluated on every poll, shown or not, so its timers (how long the lock has been on) hold.
 let renderSceneStatus(state: PluginInnerState) =
@@ -2249,10 +2320,14 @@ let renderSceneStatus(state: PluginInnerState) =
     let actions =
         state.sceneActions
         |> Map.map(fun context action ->
-            match sceneView state context with
-            | None -> action
-            | Some view ->
-                let signature = SceneStatus.signature view
+            match
+                (if sceneControllers.Contains context then
+                     sceneControlModel state context action
+                 else
+                     None)
+            with
+            | Some model ->
+                let signature = SceneStatus.controlSignature model
 
                 if signature = action.LastRendered then
                     action
@@ -2262,19 +2337,46 @@ let renderSceneStatus(state: PluginInnerState) =
                         <| PluginCommand.SetFeedback(
                             context,
                             box {|
-                                canvas = SceneStatus.renderDial view
+                                canvas = SceneStatus.renderControlDial model
                             |}
                         )
                     else
                         let image: Dto.SetImagePayload = {
-                            image = SceneStatus.renderKey view
+                            image = SceneStatus.renderControlKey model
                             target = None
                             state = None
                         }
 
                         state.replyAgent.Post <| PluginCommand.SetImage(context, image)
 
-                    { action with LastRendered = signature })
+                    { action with LastRendered = signature }
+            | None ->
+                match sceneView state context with
+                | None -> action
+                | Some view ->
+                    let signature = SceneStatus.signature view
+
+                    if signature = action.LastRendered then
+                        action
+                    else
+                        if action.IsEncoder then
+                            state.replyAgent.Post
+                            <| PluginCommand.SetFeedback(
+                                context,
+                                box {|
+                                    canvas = SceneStatus.renderDial view
+                                |}
+                            )
+                        else
+                            let image: Dto.SetImagePayload = {
+                                image = SceneStatus.renderKey view
+                                target = None
+                                state = None
+                            }
+
+                            state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+                        { action with LastRendered = signature })
 
     { state with sceneActions = actions }
 
@@ -2355,6 +2457,72 @@ let private sceneRetryStep (state: PluginInnerState) (context: string) (attempt:
         | _ -> return state
     }
 
+/// Scene Controller: turns a scene's switch on (the scene logic takes it from there).
+let private setScene (state: PluginInnerState) (context: string) (id: string) =
+    if Climate.number state.characteristics id "On" = Some 1.0 then
+        state.replyAgent.Post <| PluginCommand.ShowOk context
+        state
+    else
+        writeAc state context id "On" 1.0
+
+/// Scene Controller reset: the lock and "scene is set" off (no trigger), so the next scene
+/// set starts clean.
+let private resetScene (state: PluginInnerState) (context: string) =
+    match sharedScene state with
+    | Some cfg ->
+        let track = SceneStatus.tracking "shared"
+        track.Clearing <- false
+        track.RetryUntil <- DateTime.MinValue
+        track.RetryFailedUntil <- DateTime.MinValue
+        track.LockSince <- None
+        track.MismatchSince <- None
+        let state = setSwitch state context cfg.ExecutingId false
+        let state = setSwitch state context cfg.SetId false
+        state.replyAgent.Post <| PluginCommand.ShowOk context
+        state
+    | None ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+/// Scene Controller: what one button does when pressed or tapped (not Dynamic).
+let private sceneControlPress (state: PluginInnerState) (context: string) =
+    match state.sceneActions |> Map.tryFind context, sharedScene state with
+    | Some action, Some cfg ->
+        match sceneControlOf action with
+        | c when c.StartsWith "scene:" -> setScene state context (c.Substring 6)
+        | "movie" -> toggleOptional state context (cfg.Movie |> Option.map(fun m -> m.Id))
+        | "bedroom" -> toggleOptional state context cfg.BedroomOffId
+        | "reset" -> resetScene state context
+        | _ -> state
+    | _ ->
+        state.replyAgent.Post <| PluginCommand.ShowAlert context
+        state
+
+/// Scene Controller (Dynamic): moves the pick by steps, starting from the scene that is on.
+let private moveScenePick (state: PluginInnerState) (context: string) (steps: int) (forMs: int) =
+    match sharedScene state with
+    | Some cfg ->
+        let count = cfg.Scenes.Length
+
+        let start =
+            match scenePick context with
+            | Some index -> index
+            | None ->
+                SceneStatus.currentIndex state.characteristics cfg
+                |> Option.defaultValue(if steps > 0 then -1 else 0)
+
+        let index = ((start + steps) % count + count) % count
+        scenePicks[context] <- (index, DateTime.Now.AddMilliseconds(float forMs))
+    | None -> ()
+
+/// Scene Controller (Dynamic): sets the scene being picked, if any.
+let private setScenePick (state: PluginInnerState) (context: string) =
+    match scenePick context, sharedScene state with
+    | Some index, Some cfg ->
+        scenePicks.Remove context |> ignore
+        setScene state context cfg.Scenes[index % cfg.Scenes.Length].Id
+    | _ -> state
+
 /// Draws an energy action's model on its dial strip or key.
 let private postEnergy (state: PluginInnerState) (context: string) (isEncoder: bool) (model: obj) =
     if isEncoder then
@@ -2383,15 +2551,26 @@ let private sensorLastSeen =
 
 let private sensorAutoSeconds = 30.0
 
-/// The panel a Sensors action picked with taps: "main", "motion" or "scene".
+/// Sensors buttons set to one panel (Show: main, motion or scene), not Dynamic.
+let private sensorFixed = System.Collections.Generic.Dictionary<string, string>()
+
+let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
+    match setting.Control with
+    | Some("main" | "motion" | "scene" as panel) -> sensorFixed[context] <- panel
+    | _ -> sensorFixed.Remove context |> ignore
+
+/// The panel a Sensors action picked with taps: "main", "motion" or "scene" (or its Show).
 let private sensorChosenPanel(context: string) =
-    if sensorScenePanel.Contains context then "scene"
-    elif sensorMotionPanel.Contains context then "motion"
-    else "main"
+    match sensorFixed.TryGetValue context with
+    | true, panel -> panel
+    | _ when sensorScenePanel.Contains context -> "scene"
+    | _ when sensorMotionPanel.Contains context -> "motion"
+    | _ -> "main"
 
 /// The panel a Sensors action shows now: one with news, for a while, else the picked one.
 let private sensorPanel(context: string) =
     match sensorAutoPanel.TryGetValue context with
+    | _ when sensorFixed.ContainsKey context -> sensorFixed[context]
     | true, (panel, until) when until > DateTime.Now -> panel
     | true, _ ->
         sensorAutoPanel.Remove context |> ignore
@@ -2411,7 +2590,11 @@ let private sensorNews
     | true, before when before <> seen ->
         sensorLastSeen[(context, kind)] <- seen
 
-        if news before seen && sensorChosenPanel context <> panel then
+        if
+            news before seen
+            && not(sensorFixed.ContainsKey context)
+            && sensorChosenPanel context <> panel
+        then
             sensorAutoPanel[context] <- (panel, DateTime.Now.AddSeconds sensorAutoSeconds)
     | true, _ -> ()
     | _ -> sensorLastSeen[(context, kind)] <- seen
@@ -2600,6 +2783,8 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                 | Some picked, _ ->
                     // Sensors: the picked Tapo hub sensors, one /sensors read for all of them.
                     async {
+                        sensorNoteFixed context setting
+
                         let key = $"sensors|{url}"
                         keys.Add key
 
@@ -2909,6 +3094,13 @@ let private tvsPageName (action: TrackedAction) (context: string) =
         TvStatus.pages action.Setting.AccessoryId.IsSome action.Setting.StatusVolumeId.IsSome
 
     match tvsPages.TryGetValue context with
+    // Set to one page (Show).
+    | _ when
+        action.IsEncoder
+        && action.Setting.Control
+           |> Option.exists(fun c -> Array.contains c pages)
+        ->
+        action.Setting.Control.Value
     | true, index when action.IsEncoder -> pages[index % pages.Length]
     | _ -> "status"
 
@@ -3033,6 +3225,8 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
                 pending
                 brightness
                 volume
+                url
+                setting.StatusAtvInput
 
         let signature = TvStatus.signature model
 
@@ -3302,6 +3496,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             if not tvStatusRedrawPending then
                 tvStatusRedrawPending <- true
                 agent.Value.Post(PluginEvent.Timer("", "tvstatus"))
+
+    // An Apple TV app icon for TV Status has loaded: draw it.
+    TvStatus.onIconLoaded(fun () -> postTvStatusRedraw.Value())
 
     // A background energy read came back: one redraw, however many arrive meanwhile.
     postEnergyRedraw.Value <-
@@ -3577,6 +3774,64 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | _ -> state
 
                         return! loop(renderAcActions state)
+                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.SceneController ->
+                        let context = event.context
+
+                        let state =
+                            match state.sceneActions |> Map.tryFind context with
+                            | Some action when sceneControlOf action = "dynamic" ->
+                                // Each press shows the next scene; it is set once the presses stop.
+                                moveScenePick state context 1 (scenePickKeyMs + 1500)
+                                scenePickVersion <- scenePickVersion + 1
+                                scheduleTimer.Value context $"scpick:{scenePickVersion}" scenePickKeyMs
+                                state
+                            | _ -> sceneControlPress state context
+
+                        return! loop(renderSceneStatus state)
+                    | PluginEvent.Timer(context, name) when name.StartsWith "scpick:" ->
+                        let state =
+                            if int(name.Substring 7) = scenePickVersion then
+                                setScenePick state context
+                            else
+                                state
+
+                        return! loop(renderSceneStatus state)
+                    | PluginEvent.DialRotate(event, payload) when event.action = Domain.ActionName.SceneController ->
+                        match state.sceneActions |> Map.tryFind event.context with
+                        | Some action when sceneControlOf action = "dynamic" ->
+                            moveScenePick state event.context payload.ticks 8000
+                            return! loop(renderSceneStatus state)
+                        | _ -> return! loop state
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.SceneController ->
+                        return! loop state
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.SceneController ->
+                        let context = event.context
+
+                        let state =
+                            match state.sceneActions |> Map.tryFind context with
+                            | Some action when sceneControlOf action = "dynamic" ->
+                                // A press sets the scene picked; with none picked, after a
+                                // failure it resets (lock and scene-set off).
+                                if (scenePick context).IsSome then
+                                    setScenePick state context
+                                elif sceneFailed state context then
+                                    resetScene state context
+                                else
+                                    state
+                            | _ -> sceneControlPress state context
+
+                        return! loop(renderSceneStatus state)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.SceneController ->
+                        let context = event.context
+
+                        let state =
+                            match state.sceneActions |> Map.tryFind context, sharedScene state with
+                            | Some action, Some cfg when sceneControlOf action = "dynamic" ->
+                                // Dynamic: a tap switches the bedroom lights.
+                                toggleOptional state context cfg.BedroomOffId
+                            | _ -> sceneControlPress state context
+
+                        return! loop(renderSceneStatus state)
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.SceneStatus ->
                         return! loop(retryScene state event.context |> renderSceneStatus)
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.SceneStatus ->
@@ -3592,7 +3847,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let state = renderSceneStatus state
                         let! state = renderEnergy state
                         return! loop state
-                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.SceneStatus ->
+                    | PluginEvent.DidReceiveSettings(event, payload) when Domain.ActionName.isScene event.action ->
+                        if event.action = Domain.ActionName.SceneController then
+                            sceneControllers.Add event.context |> ignore
+
+                        scenePicks.Remove event.context |> ignore
+
                         let! state =
                             {
                                 state with
@@ -3894,6 +4154,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // then the scene (when a Scene Status setup exists).
                         let context = event.context
 
+                        // Set to one panel (Show): a tap only reads the sensors again.
+                        let fixedPanel = sensorFixed.ContainsKey context
+
                         // Showing a panel because of news: a tap goes back to the picked one.
                         let auto =
                             match sensorAutoPanel.TryGetValue context with
@@ -3902,7 +4165,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         sensorAutoPanel.Remove context |> ignore
 
-                        if auto then
+                        if auto || fixedPanel then
                             ()
                         elif sensorScenePanel.Remove context then
                             ()
@@ -4156,6 +4419,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let! state = updateActions(checkTickDelay state)
                         return! loop state
                     | PluginEvent.WillAppear(event, payload) ->
+                        if event.action = Domain.ActionName.SceneController then
+                            sceneControllers.Add event.context |> ignore
+
                         let! state = updateActions state
                         let actionSetting = Domain.tryParse<Domain.ActionSetting> payload.settings
 
@@ -4209,7 +4475,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                         else
                                             state.tvStatusActions
                                     sceneActions =
-                                        if event.action = Domain.ActionName.SceneStatus then
+                                        if Domain.ActionName.isScene event.action then
                                             state.sceneActions |> track event payload
                                         else
                                             state.sceneActions
@@ -4237,6 +4503,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let tvStatusActions = state.tvStatusActions |> Map.remove event.context
                         let sceneActions = state.sceneActions |> Map.remove event.context
                         SceneStatus.forget event.context
+                        sceneControllers.Remove event.context |> ignore
+                        scenePicks.Remove event.context |> ignore
                         NowPlaying.forgetDial event.context
                         Readout.forgetAirQuality event.context
 

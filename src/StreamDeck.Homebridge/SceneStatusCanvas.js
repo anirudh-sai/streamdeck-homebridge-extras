@@ -196,3 +196,181 @@ export function renderKey(model) {
     bedroomLine(ctx, model, 8, 133, 13, false);
     return canvas.toDataURL("image/png");
 }
+
+// Scene Controller --------------------------------------------------------------------------
+// One button of the controller. The plugin builds the model (SceneControl in SceneStatus.fs):
+//   kind     "scene" | "movie" | "bedroom" | "reset" | "pick" | "setup"
+//   title    top line (the action's label, or what the button does)
+//   name     scene: its name (energy saver name during a power cut); pick: the scene picked
+//   active   scene / movie: its switch is on
+//   status   the shared scene status ("set", "busy", "fail"...), label its pill text
+//   saver    power cut
+//   bedroom  "on" | "off" | "" (lights; bedroom button)
+//   locked   reset: the lock (executing) is on; isSet: the scene-set switch is on
+//   index, count  pick: position in the scene list
+//   hint     the line at the bottom ("Tap to set", "Sets in 2 s"...)
+
+const TILE_ON = "rgba(52,199,89,0.20)";
+const TILE_OFF = "rgba(255,255,255,0.07)";
+
+function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+    }
+    if (stroke) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+    }
+}
+
+/** Circular arrow (reset). */
+function resetGlyph(ctx, cx, cy, r, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(2, r * 0.22);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, Math.PI * 0.15, Math.PI * 1.75);
+    ctx.stroke();
+    // Arrow head at the end of the arc.
+    const a = Math.PI * 1.75;
+    const ex = cx + r * Math.cos(a);
+    const ey = cy + r * Math.sin(a);
+    ctx.beginPath();
+    ctx.moveTo(ex + r * 0.55, ey - r * 0.05);
+    ctx.lineTo(ex - r * 0.1, ey - r * 0.5);
+    ctx.lineTo(ex - r * 0.05, ey + r * 0.45);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
+/** Page dots (pick): the current one white. */
+function dots(ctx, cx, y, index, count) {
+    const n = Math.min(count, 12);
+    const gap = 9;
+    const start = cx - ((n - 1) * gap) / 2;
+    for (let i = 0; i < n; i++) {
+        ctx.beginPath();
+        ctx.arc(start + i * gap, y, i === index % n ? 3 : 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = i === index % n ? "#ffffff" : "rgba(255,255,255,0.3)";
+        ctx.fill();
+    }
+}
+
+function controlTone(model) {
+    if (model.kind === "scene" || model.kind === "movie") return model.active ? TONE[model.status] || TONE.set : "#757575";
+    if (model.kind === "reset") return model.locked ? TONE.fail : "#757575";
+    if (model.kind === "bedroom") return model.bedroom === "on" ? "#ffd60a" : "#757575";
+    return "#757575";
+}
+
+export function controlSignature(model) {
+    return "control:" + JSON.stringify(model);
+}
+
+export function renderControlKey(model) {
+    const [canvas, ctx] = newCanvas(144, 144);
+    const tone = controlTone(model);
+    const active = (model.kind === "scene" || model.kind === "movie") && model.active;
+    roundRect(ctx, 3, 3, 138, 138, 18, active ? TILE_ON : TILE_OFF, active ? tone + "aa" : null);
+    dot(ctx, 16, 20, tone, 5);
+    fittedText(ctx, model.title || "", 28, 25, "600", 14, 10, 98, "#d0d0d0");
+    if (model.saver && (model.kind === "scene" || model.kind === "movie")) battery(ctx, 120, 20, 14);
+
+    if (model.kind === "setup") {
+        ctx.textAlign = "center";
+        fittedText(ctx, model.hint || "Set up scenes", 72, 80, "bold", 14, 9, 128, GREY);
+        return canvas.toDataURL("image/png");
+    }
+
+    if (model.kind === "bedroom") {
+        const lit = model.bedroom === "on";
+        bulb(ctx, 50, 66, 44, lit);
+        ctx.textAlign = "center";
+        legibleText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : GREY);
+        legibleText(ctx, model.hint || "", 72, 131, `12px ${FONT}`, GREY);
+        return canvas.toDataURL("image/png");
+    }
+
+    if (model.kind === "reset") {
+        resetGlyph(ctx, 72, 64, 20, model.locked ? TONE.fail : "#d0d0d0");
+        ctx.textAlign = "center";
+        legibleText(ctx, model.locked ? "Locked" : model.isSet ? "Scene set" : "Clear", 72, 112, `bold 15px ${FONT}`, model.locked ? SUB.red : "#ffffff");
+        legibleText(ctx, model.hint || "", 72, 131, `12px ${FONT}`, GREY);
+        return canvas.toDataURL("image/png");
+    }
+
+    if (model.kind === "pick") {
+        ctx.textAlign = "center";
+        fittedText(ctx, model.name || "—", 72, 74, "bold", 24, 12, 128, "#ffffff");
+        dots(ctx, 72, 96, model.index || 0, model.count || 1);
+        legibleText(ctx, model.hint || "", 72, 126, `600 12px ${FONT}`, SUB.blue);
+        return canvas.toDataURL("image/png");
+    }
+
+    // Scene or Movie Mode.
+    ctx.textAlign = "center";
+    fittedText(ctx, model.name || "—", 72, 76, "bold", 24, 12, 128, active ? "#ffffff" : "#cfcfcf");
+    ctx.textAlign = "left";
+    if (active && model.label) {
+        ctx.font = `bold 12px ${FONT}`;
+        const w = Math.ceil(ctx.measureText(model.label).width) + 14;
+        statusPill(ctx, model.label, 72 - w / 2, 92, 12, tone, false);
+    }
+    ctx.textAlign = "center";
+    legibleText(ctx, model.hint || "", 72, 132, `12px ${FONT}`, GREY);
+    return canvas.toDataURL("image/png");
+}
+
+export function renderControlDial(model) {
+    const [canvas, ctx] = newCanvas(200, 100);
+    const tone = controlTone(model);
+    const active = (model.kind === "scene" || model.kind === "movie") && model.active;
+    dot(ctx, 12, 15, tone, 4);
+
+    if (model.kind === "pick") {
+        fittedText(ctx, model.title || "Pick a scene", 22, 19, "500", 12, 10, 120, "#d0d0d0");
+        ctx.textAlign = "right";
+        legibleText(ctx, `${(model.index || 0) + 1}/${model.count || 1}`, 194, 19, `600 11px ${FONT}`, GREY);
+        ctx.textAlign = "left";
+        fittedText(ctx, model.name || "—", 8, 52, "bold", 26, 14, 184, "#ffffff");
+        legibleText(ctx, model.hint || "", 8, 74, `600 12px ${FONT}`, SUB.blue);
+        dots(ctx, 100, 91, model.index || 0, model.count || 1);
+        return canvas.toDataURL("image/png");
+    }
+
+    const pillW = active && model.label ? statusPill(ctx, model.label, 194, 6, 11, tone, true) : 0;
+    fittedText(ctx, model.title || "", 22, 19, "500", 12, 10, 166 - pillW, "#d0d0d0");
+
+    if (model.kind === "setup") {
+        fittedText(ctx, model.hint || "Set up scenes", 8, 58, "bold", 15, 10, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    if (model.kind === "bedroom") {
+        const lit = model.bedroom === "on";
+        bulb(ctx, 8, 52, 34, lit);
+        fittedText(ctx, model.bedroom ? (lit ? "Lights on" : "Lights off") : "Not set up", 50, 58, "bold", 22, 13, 142, lit ? "#ffffff" : GREY);
+        legibleText(ctx, model.hint || "", 8, 90, `12px ${FONT}`, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    if (model.kind === "reset") {
+        resetGlyph(ctx, 24, 50, 14, model.locked ? TONE.fail : "#d0d0d0");
+        fittedText(ctx, model.locked ? "Locked" : model.isSet ? "Scene set" : "Clear", 50, 58, "bold", 22, 13, 142, model.locked ? SUB.red : "#ffffff");
+        legibleText(ctx, model.hint || "", 8, 90, `12px ${FONT}`, GREY);
+        return canvas.toDataURL("image/png");
+    }
+
+    fittedText(ctx, model.name || "—", 8, 52, "bold", 26, 14, 184, active ? "#ffffff" : "#cfcfcf");
+    if (model.saver) {
+        battery(ctx, 9, 68, 12);
+        fittedText(ctx, "Power cut · energy saver", 24, 72, "600", 12, 10, 168, ORANGE);
+    }
+    legibleText(ctx, model.hint || "", 8, 92, `12px ${FONT}`, GREY);
+    return canvas.toDataURL("image/png");
+}

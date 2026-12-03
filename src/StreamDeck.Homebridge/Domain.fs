@@ -83,6 +83,14 @@ and ActionSetting = {
     PressTurnSkip: bool option
     /// Scene Status only: the scene switches and the switches the scene logic runs on.
     Scene: SceneConfig option
+    /// What this one button shows and does. None or "dynamic": the action's usual behaviour
+    /// (paging, switching by itself). Scene Controller: scene:<switch id>, movie, bedroom or
+    /// reset. Sensors: main, motion or scene. TV Status dial: a page (status, inputs,
+    /// brightness, volume, info). Air Purifier dial: page:0 (main), page:1 (air), page:2 (filter).
+    Control: string option
+    /// TV Status only: the TV input the Apple TV is on (e.g. HDMI_2); its current app is shown
+    /// instead of the input's name. None: the input named "Apple TV"; "none": never.
+    StatusAtvInput: string option
 }
 
 /// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
@@ -149,6 +157,8 @@ let emptyActionSetting = {
     VolumeStep = None
     PressTurnSkip = None
     Scene = None
+    Control = None
+    StatusAtvInput = None
 }
 
 let emptySceneConfig = {
@@ -215,6 +225,15 @@ module ActionName =
     /// Scene Status: the scene that is set, whether setting it worked, power and bedroom state.
     [<Literal>]
     let SceneStatus = "com.sergeytihon.homebridge.scenestatus"
+
+    /// Scene Controller: sets scenes, the bedroom lights and resets the scene logic, from the
+    /// shared Scene Status setup. A dial picks; a key does one thing (or picks, Dynamic).
+    [<Literal>]
+    let SceneController = "com.sergeytihon.homebridge.scenecontroller"
+
+    /// Scene Status and Scene Controller: drawn from the shared scene setup.
+    let isScene(action: string) =
+        action = SceneStatus || action = SceneController
 
     /// Actions drawn by the energy meter code.
     let isEnergy(action: string) =

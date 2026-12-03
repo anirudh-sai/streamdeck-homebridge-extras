@@ -92,7 +92,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.24.4"
+HELPER_VERSION = "1.25.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -171,6 +171,20 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
 
     def outputdevices_update(self, old_devices, new_devices) -> None:
         pass
+
+    def brief(self):
+        """The Apple TV's app and power, for TV Status (which shows the app on its input)."""
+        if self.atv is None:
+            return None
+        on = None
+        try:
+            from pyatv.const import PowerState
+
+            power = self.atv.power.power_state
+            on = True if power == PowerState.On else False if power == PowerState.Off else None
+        except Exception:  # power not readable over these protocols
+            on = None
+        return {"app": self.app_name, "appId": self.app_id, "on": on}
 
     def atv_muted(self) -> bool:
         """The Apple TV's volume is 0: muted (or turned all the way down) on the eARC device."""
@@ -1678,7 +1692,12 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
 
     async def tv_status(request):
         wanted = request.query.get("tv")
-        listed = [{**tv.status(), "muted": tv_muted(tv)} for tv in tvs if not wanted or tv.id == wanted]
+        apple_tv = state.brief()
+        listed = [
+            {**tv.status(), "muted": tv_muted(tv), "appleTv": apple_tv}
+            for tv in tvs
+            if not wanted or tv.id == wanted
+        ]
         return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
     async def tv_input(request):

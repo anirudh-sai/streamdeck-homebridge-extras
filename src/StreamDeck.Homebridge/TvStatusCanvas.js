@@ -83,8 +83,84 @@ export async function setTvVolume(helperUrl, tvId, level) {
 }
 
 /** Changes whenever the drawing would change. */
+// Status page icon at the top right: the Apple TV app's icon (loaded from the helper, kept
+// here; the plugin redraws once it arrives) or a drawn HDMI plug.
+const appIcons = new Map(); // url -> { image, failedAt }
+let iconRedraw = () => {};
+
+/** The plugin's redraw, called when an app icon has loaded. */
+export function onIconLoaded(redraw) {
+    iconRedraw = redraw;
+}
+
+function appIcon(url) {
+    const entry = appIcons.get(url);
+    if (entry) {
+        if (entry.failedAt && Date.now() - entry.failedAt > 60000) appIcons.delete(url);
+        else return entry.image;
+    }
+    if (appIcons.size > 40) appIcons.clear();
+    const fresh = { image: null, failedAt: 0 };
+    appIcons.set(url, fresh);
+    helperFetch(url, { cache: "no-store" })
+        .then((response) => (response.ok ? response.blob() : null))
+        .then((blob) => (blob ? createImageBitmap(blob) : null))
+        .catch(() => null)
+        .then((image) => {
+            if (image) {
+                fresh.image = image;
+                iconRedraw();
+            } else fresh.failedAt = Date.now();
+        });
+    return null;
+}
+
+/** The icon model.icon names: "app:<url>" or "hdmi". Returns its width (0: none). */
+function statusIcon(ctx, model, right, top, size) {
+    const icon = model.icon || "";
+    if (icon.startsWith("app:")) {
+        const image = appIcon(icon.substring(4));
+        if (!image) return 0;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(right - size, top, size, size, size * 0.22);
+        ctx.clip();
+        ctx.drawImage(image, right - size, top, size, size);
+        ctx.restore();
+        return size;
+    }
+    if (icon === "hdmi") {
+        // HDMI plug face: the wide-top, chamfered-bottom outline with the contact bar.
+        const w = size * 1.25;
+        const h = size * 0.62;
+        const x = right - w;
+        const y = top + (size - h) / 2;
+        const c = h * 0.38;
+        ctx.save();
+        ctx.lineWidth = Math.max(1.4, size * 0.08);
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "#d0d0d0";
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + w, y);
+        ctx.lineTo(x + w, y + h - c);
+        ctx.lineTo(x + w - c, y + h);
+        ctx.lineTo(x + c, y + h);
+        ctx.lineTo(x, y + h - c);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fillStyle = "#d0d0d0";
+        ctx.fillRect(x + w * 0.2, y + h * 0.34, w * 0.6, h * 0.22);
+        ctx.restore();
+        return w;
+    }
+    return 0;
+}
+
 export function signature(model) {
-    return JSON.stringify(model);
+    const icon = model.icon || "";
+    const ready = icon.startsWith("app:") ? !!(appIcons.get(icon.substring(4)) || {}).image : true;
+    return JSON.stringify(model) + (ready ? "" : "|loading");
 }
 
 function newCanvas(width, height) {
@@ -246,7 +322,8 @@ export function renderDial(model) {
     const [canvas, ctx] = newCanvas(200, 100);
     statusDot(ctx, 12, 15, model.on);
     const tag = powerTag(ctx, model.power, 194, 19, 11);
-    fittedText(ctx, model.title, 22, 19, "500", 12, 10, 172 - tag, "#d0d0d0");
+    const iconW = !model.page || model.page === "status" ? statusIcon(ctx, model, 194 - tag, 5, 18) : 0;
+    fittedText(ctx, model.title, 22, 19, "500", 12, 10, 172 - tag - (iconW ? iconW + 6 : 0), "#d0d0d0");
 
     if (model.message) {
         fittedText(ctx, model.message, 8, 58, "bold", 16, 10, 184, GREY);
@@ -422,7 +499,8 @@ function inputsDial(canvas, ctx, model) {
 export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     statusDot(ctx, 14, 20, model.on);
-    fittedText(ctx, model.title, 26, 25, "600", 15, 10, 110, "#d0d0d0");
+    const iconW = model.on && !model.message ? statusIcon(ctx, model, 136, 8, 24) : 0;
+    fittedText(ctx, model.title, 26, 25, "600", 15, 10, 110 - (iconW ? iconW + 4 : 0), "#d0d0d0");
 
     if (model.message) {
         ctx.textAlign = "center";

@@ -54,6 +54,8 @@ type PiMsg =
     | ChangeTargetValue of targetValue: float option
     | ChangeSpeed of speed: int option
     | ChangeLabel of label: string option
+    /// What one button shows and does (ActionSetting.Control). None: Dynamic.
+    | ChangeControl of control: string option
     | ChangeHelperUrl of url: string option
     | ChangeHelperLogin of user: string option * password: string option
     | SelectAcKey of acKey: string option
@@ -77,6 +79,8 @@ type PiMsg =
     | SetTvStatuses of Result<TvStatus.Tv[], string>
     | SelectStatusTv of tvId: string option
     | SelectStatusVolume of uniqueId: string option
+    /// TV Status: the input the Apple TV is on (None: auto, "none": off).
+    | SelectStatusAtvInput of inputId: string option
     | RenameStatusInput of inputId: string * name: string
     | MoveStatusInput of inputId: string * delta: int
     | ToggleStatusInput of inputId: string

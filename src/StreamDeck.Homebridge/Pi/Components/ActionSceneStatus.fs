@@ -105,12 +105,14 @@ let private nameInputs (placeholder: string) (entry: Domain.SceneEntry) (onChang
         ]
     ]
 
-let view (model: PiModel) (dispatch: PiMsg -> unit) = [
-    // The shared setup; settings from 1.26.0.0 kept it in the action, and move over on the first edit.
-    let cfg =
-        match model.ServerInfo.Scene with
-        | Some cfg when cfg.Scenes.Length > 0 -> cfg
-        | _ -> SceneStatus.config model.ActionSetting
+/// The shared setup; settings from 1.26.0.0 kept it in the action, and move over on the first edit.
+let private sharedConfig(model: PiModel) =
+    match model.ServerInfo.Scene with
+    | Some cfg when cfg.Scenes.Length > 0 -> cfg
+    | _ -> SceneStatus.config model.ActionSetting
+
+let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = [
+    let cfg = sharedConfig model
 
     let all = switches model
 
@@ -123,13 +125,14 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     let change(cfg: Domain.SceneConfig) =
         dispatch <| PiMsg.ChangeScene cfg
 
-    Pi.input "Label" [
-        prop.placeholder "Scene"
-        prop.value(model.ActionSetting.Label |> Option.defaultValue "")
-        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeLabel(optionText value))
-    ]
+    if showLabel then
+        Pi.input "Label" [
+            prop.placeholder "Scene"
+            prop.value(model.ActionSetting.Label |> Option.defaultValue "")
+            prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeLabel(optionText value))
+        ]
 
-    hint "The setup below is shared: every Scene Status action and the Sensors scene panel use it."
+    hint "The setup below is shared: every Scene Status and Scene Controller action and the Sensors scene panel use it."
 
     heading "Scenes"
 
@@ -238,4 +241,54 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     switchSelect all "Bedroom off" cfg.BedroomOffId (fun id -> change { cfg with BedroomOffId = id })
 
     hint "Power: on with mains power, off during a power cut. Bedroom off: on while the bedroom lights are off."
+]
+
+let view (model: PiModel) (dispatch: PiMsg -> unit) =
+    body true model dispatch
+
+/// Scene Controller: what this button does, then the shared scene setup.
+let controllerView (model: PiModel) (dispatch: PiMsg -> unit) = [
+    let cfg = sharedConfig model
+    let all = switches model
+
+    let nameOf(entry: Domain.SceneEntry) =
+        match entry.Name with
+        | Some n when n.Trim() <> "" -> n
+        | _ ->
+            all
+            |> Array.tryFind(fun (i, _) -> i = entry.Id)
+            |> Option.map snd
+            |> Option.defaultValue entry.Id
+
+    Pi.select "Button" [
+        prop.value(model.ActionSetting.Control |> Option.defaultValue "dynamic")
+        prop.children [
+            Html.option [ prop.value "dynamic"; prop.text "Dynamic: scene status, pick a scene" ]
+            for entry in cfg.Scenes do
+                Html.option [ prop.value("scene:" + entry.Id); prop.text("Set " + nameOf entry) ]
+            if cfg.Movie.IsSome then
+                Html.option [ prop.value "movie"; prop.text "Movie Mode on / off" ]
+            Html.option [ prop.value "bedroom"; prop.text "Bedroom lights on / off" ]
+            Html.option [ prop.value "reset"; prop.text "Reset (clear the lock)" ]
+        ]
+        prop.onChange(fun (value: string) ->
+            dispatch
+            <| PiMsg.ChangeControl(if value = "dynamic" then None else Some value))
+    ]
+
+    Pi.input "Label" [
+        prop.placeholder "Scene"
+        prop.value(model.ActionSetting.Label |> Option.defaultValue "")
+        prop.onChange(fun (value: string) -> dispatch <| PiMsg.ChangeLabel(optionText value))
+    ]
+
+    hint
+        "Dynamic shows the scene status, as Scene Status does. Dial: turn to pick a scene, press to set it (after a failure, a press with nothing picked resets); tap for the bedroom lights. Key: each press shows the next scene, which is set 2 s after the last press."
+
+    hint
+        "One scene per button: a press turns that scene's switch on. Bedroom: a press switches the bedroom lights. Reset: a press turns Executing and Scene is set off (no trigger)."
+
+    heading "Scene setup (shared)"
+
+    yield! body false model dispatch
 ]

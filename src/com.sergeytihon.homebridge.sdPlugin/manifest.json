@@ -329,6 +329,31 @@
       "SupportedInMultiActions": false,
       "Tooltip": "The scene that is set and whether setting it worked, from your scene switches in Homebridge, with power (energy saver names) and the bedroom lights. After a failure, a tap retries.",
       "UUID": "com.sergeytihon.homebridge.scenestatus"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Scene Controller",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/scenestatus.json",
+        "TriggerDescription": {
+          "Rotate": "Pick a scene",
+          "Push": "Set the picked scene",
+          "Touch": "Bedroom lights (Dynamic)"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Set scenes, the bedroom lights and reset the scene logic, from the shared Scene Status setup. One button per scene, or a dial that picks.",
+      "UUID": "com.sergeytihon.homebridge.scenecontroller"
     }
   ],
   "Category": "Homebridge",

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.28.0.0] - 2026-12-03
+
+- New Scene Controller action (dial or key), from the shared Scene Status setup. Each button can be set to one thing: set one scene (its switch on), Movie Mode on / off, bedroom lights on / off, or reset (the lock and scene-set switch off). Dynamic: shows the scene status; a dial turns to pick a scene and a press sets it (after a failure, a press with nothing picked resets), a tap switches the bedroom lights; a key steps through the scenes, setting the one shown 2 s after the last press
+- Sensors, TV Status (dial) and Air Purifier (dial): a Show setting. Dynamic (default) keeps the paging and switching by itself; or one fixed panel / page per button, so several buttons can each show one
+- TV Status: on the Apple TV's input (the input named Apple TV, or the one picked in Apple TV on), the Status page shows the Apple TV's current app, with its icon at the top right; HDMI inputs show an HDMI icon (helper 1.25.0)
+
 ## [1.27.1.0] - 2026-12-03
 
 - TV Status dial: goes back to the Status page only when what it shows changes while the dial has been left alone for 10 s. A change while it is in use leaves the page as it is (it no longer goes back later)

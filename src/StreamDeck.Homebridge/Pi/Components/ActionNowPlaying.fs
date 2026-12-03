@@ -247,3 +247,18 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     else
         yield! keySettings model dispatch
 ]
+
+/// "Show": Dynamic (the action's usual paging and switching by itself) or one fixed screen
+/// for this button, so several buttons can each show one.
+let showSelect (model: PiModel) (dispatch: PiMsg -> unit) (choices: (string * string) list) =
+    Pi.select "Show" [
+        prop.value(model.ActionSetting.Control |> Option.defaultValue "dynamic")
+        prop.children [
+            Html.option [ prop.value "dynamic"; prop.text "Dynamic (as now)" ]
+            for value, text in choices do
+                Html.option [ prop.value value; prop.text text ]
+        ]
+        prop.onChange(fun (value: string) ->
+            dispatch
+            <| PiMsg.ChangeControl(if value = "dynamic" then None else Some value))
+    ]

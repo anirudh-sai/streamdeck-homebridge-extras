@@ -43,6 +43,11 @@ type Tv = {
     Volume: float option
     /// Muted (with the sound on eARC too: the TV passes the mute on).
     Muted: bool
+    /// The Apple TV (from the helper's Now Playing connection): its app, and whether it is on
+    /// (None: not known).
+    AtvApp: string option
+    AtvAppId: string option
+    AtvOn: bool option
 }
 
 [<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
@@ -102,6 +107,18 @@ let private parse(o: obj) : Tv =
             match o?muted: obj with
             | :? bool as b -> b
             | _ -> false
+        AtvApp =
+            match o?appleTv: obj with
+            | null -> None
+            | atv -> text atv "app"
+        AtvAppId =
+            match o?appleTv: obj with
+            | null -> None
+            | atv -> text atv "appId"
+        AtvOn =
+            match o?appleTv: obj with
+            | null -> None
+            | atv -> flag atv "on"
     }
 
 /// Every TV the helper reads, or why there is no answer.
@@ -315,6 +332,8 @@ let model
     (pending: string option)
     (brightness: float option)
     (volume: float option)
+    (helperUrl: string)
+    (atvInput: string option)
     : obj =
     let message text =
         box {|
@@ -470,13 +489,47 @@ let model
                     | _ -> ()
                 |]
 
+                // The Apple TV's input: its current app instead of the input's name.
+                let atvOnInput =
+                    match atvInput with
+                    | Some "none" -> None
+                    | Some id -> Some id
+                    | None ->
+                        tv.Inputs
+                        |> Array.tryFind(fun i ->
+                            (nameOf names i).ToLower().Contains "apple tv"
+                            || i.Label.ToLower().Contains "apple tv")
+                        |> Option.map(fun i -> i.Id)
+
+                let atvApp =
+                    match tv.AtvApp with
+                    | Some app when
+                        tv.Input.IsSome
+                        && tv.Input = atvOnInput
+                        && tv.AtvOn <> Some false
+                        && app.Trim() <> ""
+                        ->
+                        Some app
+                    | _ -> None
+
+                let icon =
+                    match atvApp, tv.AtvAppId with
+                    | Some _, Some appId when helperUrl <> "" -> "app:" + helperUrl.TrimEnd('/') + "/appicon?v=" + appId
+                    | _ when
+                        not tv.IsApp
+                        && tv.Input |> Option.exists(fun i -> i.ToUpper().StartsWith "HDMI")
+                        ->
+                        "hdmi"
+                    | _ -> ""
+
                 box {|
                     title = title
                     on = true
                     page = "status"
                     message = ""
                     power = ""
-                    input = inputName names tv
+                    input = atvApp |> Option.defaultValue(inputName names tv)
+                    icon = icon
                     isApp = tv.IsApp
                     mode = tv.PictureMode |> Option.map pictureModeName |> Option.defaultValue ""
                     brightness =
@@ -495,6 +548,10 @@ let switchInput(helperUrl: string, tvId: string, inputId: string) : JS.Promise<s
 /// Asks the helper to set the TV's own volume. Never rejects; resolves to an error text or "".
 [<Import("setTvVolume", "./TvStatusCanvas.js")>]
 let setVolume(helperUrl: string, tvId: string, level: int) : JS.Promise<string> = jsNative
+
+/// The plugin's redraw, for when an Apple TV app icon has loaded.
+[<Import("onIconLoaded", "./TvStatusCanvas.js")>]
+let onIconLoaded(redraw: unit -> unit) : unit = jsNative
 
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./TvStatusCanvas.js")>]
