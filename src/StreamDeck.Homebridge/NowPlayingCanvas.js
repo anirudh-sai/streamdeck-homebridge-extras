@@ -238,7 +238,17 @@ function drawFormatBadge(ctx, format, y, h, { left, right, short, maxWidth }) {
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     if (format === "atmos") ctx.fillStyle = "rgba(235,235,235,1)";
-    if (text) ctx.fillText(text, x + pad + gw + h * (format === "atmos" ? 0.16 : 0.22), cy + 0.5);
+    const textX = x + pad + gw + h * (format === "atmos" ? 0.16 : 0.22);
+    if (text && format === "atmos" && text.startsWith("Dolby ")) {
+        // The Dolby lockup: "Dolby" a weight heavier than "Atmos".
+        const heavy = font;
+        const light = font.replace(/^500 /, "400 ");
+        ctx.font = heavy;
+        ctx.fillText("Dolby ", textX, cy + 0.5);
+        const dolbyW = ctx.measureText("Dolby ").width;
+        ctx.font = light;
+        ctx.fillText(text.slice(6), textX + dolbyW, cy + 0.5);
+    } else if (text) ctx.fillText(text, textX, cy + 0.5);
     ctx.restore();
     return w;
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.24.7.0] - 2026-12-03
+
+- Now Playing Dolby Atmos badge: "Dolby" a weight heavier than "Atmos", as in the Dolby lockup Apple Music shows
+
 ## [1.24.6.0] - 2026-12-03
 
 - Now Playing Dolby Atmos badge: the text in a rounded geometric face like Dolby's wordmark, as Apple Music's player shows it
