@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.25.5.0] - 2026-12-03
+
+- Now Playing: Dolby Audio badge for Dolby tracks that play without spatial rendering, which were shown as Dolby Atmos. Dolby Atmos only shows while the track actually plays in Atmos, as the Apple TV shows it (helper 1.24.2)
+- Now Playing keys: the Dolby badges sit on the same frosted tile as Lossless, so they read on light or busy artwork
+
 ## [1.25.4.0] - 2026-12-03
 
 - Now Playing Dolby Atmos badge drawn from Dolby's own artwork: the horizontal lockup where it fits, the stacked lockup (Dolby over ATMOS) on keys, and the double-D with "Atmos" on the dial strip

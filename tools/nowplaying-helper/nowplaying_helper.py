@@ -92,7 +92,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.24.1"
+HELPER_VERSION = "1.24.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -243,7 +243,8 @@ class NowPlaying(PushListener, DeviceListener):
         return icon
 
     def audio_format(self) -> str:
-        """The format actually playing (Apple Music): "atmos", "hires", "lossless" or "".
+        """The format actually playing (Apple Music): "atmos", "dolby" (Dolby Audio), "hires",
+        "lossless" or "".
         From the MRP content item's activeFormat, which pyatv keeps but does not expose, so
         this reaches into it and gives "" if that ever changes."""
         try:
@@ -257,8 +258,14 @@ class NowPlaying(PushListener, DeviceListener):
                 # The tier can say HighQualityStereo while the codec is ALAC (checked live), so
                 # the codec (a four-character code) decides too.
                 codec = active.codec.to_bytes(4, "big").decode("latin-1") if active.codec else ""
-                if tier == 5 or active.spatialized or active.multiChannel or codec in ("ec-3", "ec+3", "ac-4"):
-                    return "atmos"  # Spatial: Dolby Atmos
+                # Dolby Atmos only while it plays spatial: the Atmos stream (ec+3, 9.1.6) without
+                # `spatialized` is what the Apple TV shows as Dolby Audio (checked live). The tier
+                # can say HighResolutionLossless for it, so Dolby is decided before lossless.
+                dolby = codec in ("ac-3", "ec-3", "ec+3", "ac-4") or active.multiChannel
+                if active.spatialized or (tier == 5 and not dolby):
+                    return "atmos"
+                if dolby:
+                    return "dolby"
                 # "qlac": the protected ALAC Apple Music streams (the Apple TV shows Lossless).
                 if tier in (3, 4) or codec in ("alac", "qlac"):
                     return "hires" if tier == 4 or active.sampleRate > 48000 else "lossless"
