@@ -3567,6 +3567,615 @@ let private forceRefresh(state: PluginInnerState) = {
 }
 
 
+// Smart Panel ----------------------------------------------------------------
+// A Smart Panel shows one of the other actions at a time, picked by what matters now. It
+// borrows that action's setup and its drawing, polling and controls: Stream Deck events for
+// the panel are passed on as the action's own, and switching what it shows is a made-up
+// WillDisappear (the old action) and WillAppear (the new one). Nothing is polled for it
+// beyond light background checks of what is off screen.
+
+[<Import("renderKey", "../SmartPanelCanvas.js")>]
+let private smartPlaceholderKey(title: string, text: string) : string = jsNative
+
+[<Import("renderDial", "../SmartPanelCanvas.js")>]
+let private smartPlaceholderDial(title: string, text: string) : string = jsNative
+
+[<Emit("Object.assign({}, $0, $1)")>]
+let private assignObj (a: obj) (b: obj) : obj = jsNative
+
+[<Emit("JSON.stringify($0)")>]
+let private toJson(o: obj) : string = jsNative
+
+[<Emit("(function (t) { try { var v = JSON.parse(t); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } })($0)")>]
+let private parseJsonObj(text: string) : obj = jsNative
+
+[<Emit("Object.keys($0 || {})")>]
+let private keysOf(o: obj) : string[] = jsNative
+
+[<Emit("(($0 || {})[$1])")>]
+let private getProp (o: obj) (key: string) : obj = jsNative
+
+[<Emit("$0[$1] = $2")>]
+let private setProp (o: obj) (key: string) (value: obj) : unit = jsNative
+
+[<Emit("({})")>]
+let private emptyObj() : obj = jsNative
+
+[<Emit("(typeof ($0 || {}).SmartSources === 'string' ? $0.SmartSources : '')")>]
+let private smartSourcesText(globals: obj) : string = jsNative
+
+[<Emit("(typeof ($0 || {}).state === 'string' ? $0.state : '')")>]
+let private npStateOf(info: obj) : string = jsNative
+
+/// One Smart Panel on screen, and what it shows ("" for nothing yet).
+type SmartPanelInfo(context: string, device: string, isEncoder: bool, coordinates: Dto.Coordinates option) =
+    member _.Context = context
+    member _.Device = device
+    member _.IsEncoder = isEncoder
+    member _.Coordinates = coordinates
+    member val Slot = 1 with get, set
+    member val Idle = "auto" with get, set
+    member val Current = "" with get, set
+    member val Action = "" with get, set
+    member val Settings: obj = null with get, set
+    member val TouchedAt = DateTime.MinValue with get, set
+    member val Placeholder = "" with get, set
+
+let private smartPanels =
+    System.Collections.Generic.Dictionary<string, SmartPanelInfo>()
+
+/// The setups Smart Panels borrow, by "kind:Controller": the action and its settings.
+let private smartSources =
+    System.Collections.Generic.Dictionary<string, string * obj>()
+
+/// Setups seen on screen this session (they win over what the global settings hold).
+let private smartMine = System.Collections.Generic.HashSet<string>()
+let mutable private smartGlobalsRaw: obj = null
+let mutable private smartPluginUuid = ""
+
+let private smartEventSeconds = 30.0
+let private smartTouchSeconds = 10.0
+/// Paused this long, Now Playing gives up its slot.
+let private smartPausedMinutes = 10.0
+
+let mutable private smartInverterUntil = DateTime.MinValue
+let mutable private smartSceneSeen = ""
+let mutable private smartSceneUntil = DateTime.MinValue
+let mutable private smartAirHigh = false
+let mutable private smartSensorsSeen = ""
+let mutable private smartSensorsUntil = DateTime.MinValue
+let mutable private smartLastPlaying = DateTime.MinValue
+
+let private smartCheckedAt =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+let private smartInFlight = System.Collections.Generic.HashSet<string>()
+
+/// What an action's setup is to a Smart Panel, if anything.
+let private smartKindOf (action: string) (settings: obj) =
+    if action = Domain.ActionName.NowPlaying then
+        Some "nowplaying"
+    elif action = Domain.ActionName.TvStatus then
+        Some "tvstatus"
+    elif action = Domain.ActionName.Purifier then
+        Some "purifier"
+    elif action = Domain.ActionName.Ac then
+        Some "ac"
+    elif action = Domain.ActionName.AirQuality then
+        Some "airquality"
+    elif action = Domain.ActionName.Sensors then
+        Some "sensors"
+    elif action = Domain.ActionName.EnergyTotal then
+        let label =
+            Domain.tryParse<Domain.ActionSetting> settings
+            |> Option.bind(fun s -> s.Label)
+            |> Option.defaultValue ""
+
+        let label = label.ToLower()
+
+        if label.Contains "inverter" then Some "inverter"
+        elif label.Contains "power circuit" then Some "power"
+        else None
+    else
+        None
+
+/// Which action each borrowed setup came from this session: another action of the same kind
+/// does not replace it on every page change (only an edit does).
+let private smartSourceContext =
+    System.Collections.Generic.Dictionary<string, string>()
+
+/// Setups changed and not saved yet: saved once, at the next poll.
+let mutable private smartDirty = false
+
+/// Saves the borrowed setups to the global settings (kept with everything else there).
+let private smartSave(state: PluginInnerState) =
+    smartDirty <- false
+
+    if not(isNull smartGlobalsRaw) && smartPluginUuid <> "" then
+        let all = emptyObj()
+
+        for KeyValue(key, (action, settings)) in smartSources do
+            setProp
+                all
+                key
+                (box {|
+                    action = action
+                    settings = settings
+                |})
+
+        let raw = assignObj smartGlobalsRaw (box {| SmartSources = toJson all |})
+        smartGlobalsRaw <- raw
+
+        state.replyAgent.Post
+        <| PluginCommand.SetGlobalSettings(smartPluginUuid, raw)
+
+/// Keys a Smart Panel can borrow: the main one of each kind (not a Now Playing skip button or
+/// cover quarter, not an AC temperature key, not a purifier fan or mode key).
+let private smartMainKey (action: string) (settings: obj) =
+    match Domain.tryParse<Domain.ActionSetting> settings with
+    | Some setting ->
+        if action = Domain.ActionName.NowPlaying then
+            (setting.KeyDisplay |> Option.defaultValue "artwork") = "artwork"
+        elif action = Domain.ActionName.Ac then
+            (setting.AcKey |> Option.defaultValue "power") = "power"
+        elif action = Domain.ActionName.Purifier then
+            let key = setting.AcKey |> Option.defaultValue "power"
+            key = "power" || key = "info"
+        else
+            true
+    | None -> false
+
+/// An action appeared (edited: its settings changed): keep its setup for Smart Panels.
+let private smartNote (action: string) (context: string) (controller: string) (settings: obj) (edited: bool) =
+    match smartKindOf action settings with
+    | Some kind when controller = "Encoder" || smartMainKey action settings ->
+        let key = kind + ":" + controller
+
+        let mayReplace =
+            edited
+            || not(smartMine.Contains key)
+            || (match smartSourceContext.TryGetValue key with
+                | true, c -> c = context
+                | _ -> true)
+
+        let changed =
+            match smartSources.TryGetValue key with
+            | true, (a, s) -> a <> action || toJson s <> toJson settings
+            | _ -> true
+
+        if mayReplace then
+            smartMine.Add key |> ignore
+            smartSourceContext[key] <- context
+
+            if changed then
+                smartSources[key] <- (action, settings)
+                smartDirty <- true
+    | _ -> ()
+
+/// The global settings arrived: the setups saved there, and ours saved again if they were lost
+/// (the property inspector saves the global settings it loaded, maybe before ours).
+let private smartLoad (state: PluginInnerState) (raw: obj) =
+    smartGlobalsRaw <- raw
+    let stored = parseJsonObj(smartSourcesText raw)
+    let mutable resave = false
+
+    for key in keysOf stored do
+        let entry = getProp stored key
+        let action: string = unbox(getProp entry "action")
+        let settings = getProp entry "settings"
+
+        if smartMine.Contains key then
+            match smartSources.TryGetValue key with
+            | true, (a, s) when a <> action || toJson s <> toJson settings -> resave <- true
+            | _ -> ()
+        elif not(isNull action) then
+            smartSources[key] <- (action, settings)
+
+    for key in smartMine do
+        if isNull(getProp stored key) then
+            resave <- true
+
+    if resave then
+        smartSave state
+
+/// The action a Smart Panel uses to show a kind, with the settings it gets.
+let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) option =
+    if kind = "scene" then
+        Some(Domain.ActionName.SceneStatus, emptyObj())
+    else
+        let mine = kind + ":" + (if isEncoder then "Encoder" else "Keypad")
+        let other = kind + ":" + (if isEncoder then "Keypad" else "Encoder")
+
+        let found =
+            match smartSources.TryGetValue mine with
+            | true, v -> Some v
+            | _ when kind = "airquality" && not isEncoder -> None // a dial-only action
+            | _ ->
+                match smartSources.TryGetValue other with
+                | true, v -> Some v
+                | _ when kind = "nowplaying" -> Some(Domain.ActionName.NowPlaying, emptyObj())
+                | _ when kind = "tvstatus" -> Some(Domain.ActionName.TvStatus, emptyObj())
+                | _ -> None
+
+        found
+        |> Option.map(fun (action, settings) ->
+            // Dynamic pages; a purifier key shows readings (a press only steps through them);
+            // a Now Playing key shows the whole cover.
+            let overrides =
+                if kind = "purifier" && not isEncoder then
+                    box {| AcKey = "info"; Control = null |}
+                elif kind = "nowplaying" && not isEncoder then
+                    box {| KeyDisplay = "artwork" |}
+                else
+                    box {| Control = null |}
+
+            action, assignObj settings overrides)
+
+let private smartSetting(kind: string) =
+    smartSourceFor true kind
+    |> Option.orElse(smartSourceFor false kind)
+    |> Option.bind(fun (_, s) -> Domain.tryParse<Domain.ActionSetting> s)
+    |> Option.defaultValue Domain.emptyActionSetting
+
+/// Runs a background read when the last one is older than maxAge (and none is running).
+let private smartCheck (key: string) (maxAge: float) (read: unit -> Async<unit>) =
+    let stale =
+        match smartCheckedAt.TryGetValue key with
+        | true, at -> (DateTime.Now - at).TotalSeconds >= maxAge
+        | _ -> true
+
+    if stale && not(smartInFlight.Contains key) then
+        smartInFlight.Add key |> ignore
+
+        async {
+            do! read()
+            smartCheckedAt[key] <- DateTime.Now
+            smartInFlight.Remove key |> ignore
+        }
+        |> Async.StartImmediate
+
+/// What needs a Smart Panel now, most important first.
+let private smartLive(state: PluginInnerState) =
+    let now = DateTime.Now
+    let maxAge = max 5.0 (float state.updateInterval - 0.5)
+    let cfg = sharedScene state
+
+    let on id =
+        SceneStatus.isOn state.characteristics id
+
+    // A power cut: the inverter circuit, until 30 s after the power is back.
+    if cfg |> Option.exists(fun c -> on c.SupplyId = Some false) then
+        smartInverterUntil <- now.AddSeconds smartEventSeconds
+
+    // Now Playing: read in the background only while no Now Playing is on screen (then its
+    // own reads keep the answer fresh).
+    let npUrl = Domain.helperBase state.globals (smartSetting "nowplaying")
+
+    if npUrl <> "" && state.nowPlaying.IsEmpty then
+        smartCheck ("np|" + npUrl) maxAge (fun () ->
+            async {
+                let! info = NowPlaying.fetchInfo npUrl |> Async.AwaitPromise
+                npInfos[npUrl] <- info
+            })
+
+    let npState =
+        match npInfos.TryGetValue npUrl with
+        | true, info -> npStateOf info
+        | _ -> ""
+
+    if npState = "playing" then
+        smartLastPlaying <- now
+
+    let playing =
+        npState = "playing"
+        || npState = "paused"
+           && (now - smartLastPlaying).TotalMinutes < smartPausedMinutes
+
+    // TV Status: the TV is on (the same /tv answer TV Status and Now Playing use).
+    let tvSetting = smartSetting "tvstatus"
+    let tvUrl = Domain.helperBase state.globals tvSetting
+
+    if tvUrl <> "" then
+        let stale =
+            match tvStatusResults.TryGetValue tvUrl with
+            | true, (_, at) -> (now - at).TotalSeconds >= maxAge
+            | _ -> true
+
+        if stale && not(tvStatusInFlight.Contains tvUrl) then
+            tvStatusInFlight.Add tvUrl |> ignore
+
+            async {
+                let! result = TvStatus.fetch tvUrl
+                tvStatusResults[tvUrl] <- (result, DateTime.Now)
+                tvStatusInFlight.Remove tvUrl |> ignore
+            }
+            |> Async.StartImmediate
+
+    let tvOn =
+        match tvStatusResults.TryGetValue tvUrl with
+        | true, (Ok tvs, _) -> TvStatus.pick tvs tvSetting.StatusTv |> Option.exists(fun tv -> tv.On)
+        | _ -> false
+
+    // The scene: any scene switch, Movie Mode or the scene logic changing.
+    let sceneLive =
+        match cfg with
+        | Some c ->
+            let ids = [
+                for s in c.Scenes do
+                    Some s.Id
+                c.Movie |> Option.map(fun m -> m.Id)
+                c.SetId
+                c.ExecutingId
+                c.TriggerId
+            ]
+
+            let seen =
+                ids
+                |> List.map(fun id ->
+                    match on id with
+                    | Some true -> "1"
+                    | Some false -> "0"
+                    | None -> "-")
+                |> String.concat ""
+
+            if smartSceneSeen <> "" && seen <> smartSceneSeen then
+                smartSceneUntil <- now.AddSeconds smartEventSeconds
+
+            smartSceneSeen <- seen
+            now < smartSceneUntil
+        | None -> false
+
+    // Air: PM over 60 until it is below 30 again (as on the purifier strip).
+    let airLive =
+        match
+            purifierLayoutFor state (smartSetting "purifier")
+            |> Option.bind(Purifier.pmHigh state.characteristics)
+        with
+        | Some pm when pm > purifierPmHigh ->
+            smartAirHigh <- true
+            true
+        | Some pm when pm < purifierPmClear ->
+            smartAirHigh <- false
+            false
+        | Some _ -> smartAirHigh
+        | None -> false
+
+    // Sensors: motion starting (or a later last motion) or a door opening.
+    let sensorsLive =
+        let setting = smartSetting "sensors"
+
+        match setting.SensorList with
+        | Some picked when picked.Length > 0 ->
+            let url = Domain.helperBase state.globals setting
+            let key = $"sensors|{url}"
+
+            if url <> "" then
+                let stale =
+                    match sensorResults.TryGetValue key with
+                    | true, (_, at) -> (now - at).TotalSeconds >= maxAge
+                    | _ -> true
+
+                if stale && not(energyInFlight.Contains key) then
+                    energyInFlight.Add key |> ignore
+
+                    async {
+                        let! result = Sensors.fetch url false
+                        sensorResults[key] <- (result, DateTime.Now)
+                        energyInFlight.Remove key |> ignore
+                    }
+                    |> Async.StartImmediate
+
+            match sensorResults.TryGetValue key with
+            | true, (Ok sensors, _) ->
+                let ids = picked |> Array.map(fun p -> p.Id) |> set
+                let mine = sensors |> Array.filter(fun s -> ids.Contains s.Id && s.Online)
+
+                let active =
+                    mine
+                    |> Array.filter(fun s -> s.Motion = Some true || s.Open = Some true)
+                    |> Array.map(fun s -> s.Id)
+                    |> Array.sort
+
+                let latest = mine |> Array.choose(fun s -> s.LastMotion) |> Array.fold max 0.0
+                let seen = String.Join(",", active) + "|" + string(int latest)
+
+                if smartSensorsSeen <> "" && seen <> smartSensorsSeen then
+                    let parts = smartSensorsSeen.Split '|'
+                    let activeBefore = parts[0].Split ','
+
+                    let latestBefore =
+                        match Double.TryParse(parts[1]) with
+                        | true, v -> v
+                        | _ -> 0.0
+
+                    if
+                        active |> Array.exists(fun a -> not(Array.contains a activeBefore))
+                        || float(int latest) > latestBefore
+                    then
+                        smartSensorsUntil <- now.AddSeconds smartEventSeconds
+
+                smartSensorsSeen <- seen
+            | _ -> ()
+
+            now < smartSensorsUntil
+        | _ -> false
+
+    [
+        if now < smartInverterUntil then
+            "inverter"
+        if playing then
+            "nowplaying"
+        if tvOn then
+            "tvstatus"
+        if sceneLive then
+            "scene"
+        if airLive then
+            "purifier"
+        if sensorsLive then
+            "sensors"
+    ]
+
+/// What an idle Smart Panel falls back to ("Automatic"), in order. Now Playing and TV Status
+/// only when picked: they give up their slot when nothing plays or the TV is off.
+let private smartFallback = [ "scene"; "purifier"; "sensors"; "power"; "ac"; "airquality"; "inverter" ]
+
+/// What each Smart Panel should show ("" for nothing). The most important things go to the
+/// lowest slots; a panel already showing one of them keeps it (no shuffling); a panel touched
+/// in the last 10 s keeps what it shows; no two show the same thing.
+let private smartAssign(state: PluginInnerState) =
+    let now = DateTime.Now
+
+    let panels =
+        smartPanels.Values
+        |> Seq.sortBy(fun p -> p.Slot, p.Context)
+        |> List.ofSeq
+
+    let available (p: SmartPanelInfo) kind =
+        (kind <> "scene" || (sharedScene state).IsSome)
+        && (smartSourceFor p.IsEncoder kind).IsSome
+
+    let live = smartLive state
+
+    // One or two Smart Panels: only the power cut, Now Playing and TV Status.
+    let live =
+        if panels.Length <= 2 then
+            live
+            |> List.filter(fun k -> k = "inverter" || k = "nowplaying" || k = "tvstatus")
+        else
+            live
+
+    let result = System.Collections.Generic.Dictionary<string, string>()
+    let used = System.Collections.Generic.HashSet<string>()
+
+    let give (p: SmartPanelInfo) kind =
+        result[p.Context] <- kind
+        used.Add kind |> ignore
+
+    for p in panels do
+        if
+            p.Current <> ""
+            && (now - p.TouchedAt).TotalSeconds < smartTouchSeconds
+        then
+            give p p.Current
+
+    let free() =
+        panels |> List.filter(fun p -> not(result.ContainsKey p.Context))
+
+    let wanted =
+        live
+        |> List.filter(fun k -> not(used.Contains k))
+        |> List.truncate(free().Length)
+
+    for p in free() do
+        if
+            List.contains p.Current wanted
+            && not(used.Contains p.Current)
+            && available p p.Current
+        then
+            give p p.Current
+
+    for kind in wanted do
+        if not(used.Contains kind) then
+            match free() |> List.tryFind(fun p -> available p kind) with
+            | Some p -> give p kind
+            | None -> ()
+
+    for p in free() do
+        let preferred =
+            if p.Idle <> "auto" && not(used.Contains p.Idle) && available p p.Idle then
+                Some p.Idle
+            else
+                None
+
+        let keep =
+            if
+                p.Current <> ""
+                && List.contains p.Current smartFallback
+                && not(used.Contains p.Current)
+                && available p p.Current
+            then
+                Some p.Current
+            else
+                None
+
+        match
+            preferred
+            |> Option.orElse keep
+            |> Option.orElse(
+                smartFallback
+                |> List.tryFind(fun k -> not(used.Contains k) && available p k)
+            )
+        with
+        | Some kind -> give p kind
+        | None -> result[p.Context] <- ""
+
+    panels |> List.map(fun p -> p, result[p.Context])
+
+let private smartEvent (p: SmartPanelInfo) (action: string) (name: string) : Dto.Event = {
+    action = action
+    event = name
+    context = p.Context
+    device = p.Device
+    payload = null
+}
+
+let private smartPayload (p: SmartPanelInfo) (settings: obj) : Dto.ActionPayload = {
+    controller = if p.IsEncoder then "Encoder" else "Keypad"
+    isInMultiAction = false
+    settings = settings
+    coordinates = p.Coordinates
+    state = None
+}
+
+let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
+    let text = "Nothing to show\nyet"
+
+    if p.Placeholder <> text then
+        p.Placeholder <- text
+
+        if p.IsEncoder then
+            state.replyAgent.Post
+            <| PluginCommand.SetFeedback(
+                p.Context,
+                box {|
+                    canvas = smartPlaceholderDial($"Smart Panel {p.Slot}", text)
+                |}
+            )
+        else
+            state.replyAgent.Post
+            <| PluginCommand.SetImage(
+                p.Context,
+                {
+                    image = smartPlaceholderKey($"Smart {p.Slot}", text)
+                    target = None
+                    state = None
+                }
+            )
+
+/// Moves each Smart Panel to what it should show: the old action goes away and the new one
+/// appears on the panel (through post, as Stream Deck events).
+let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
+    for p, kind in smartAssign state do
+        if kind <> p.Current then
+            if p.Current <> "" && p.Action <> "" then
+                post(PluginEvent.WillDisappear(smartEvent p p.Action "willDisappear", smartPayload p p.Settings))
+
+            p.Current <- kind
+
+            match (if kind = "" then None else smartSourceFor p.IsEncoder kind) with
+            | Some(action, settings) ->
+                p.Action <- action
+                p.Settings <- settings
+                p.Placeholder <- ""
+                post(PluginEvent.WillAppear(smartEvent p action "willAppear", smartPayload p settings))
+            | None ->
+                p.Action <- ""
+                p.Settings <- null
+                smartDrawPlaceholder state p
+        elif kind = "" then
+            smartDrawPlaceholder state p
+
+
 /// How long after a tap on an AC strip a second tap still counts as a double tap (ms).
 /// A single tap acts only once this has passed.
 let private acDoubleTapWindow = 350
@@ -3670,6 +4279,86 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
         }
 
 
+    /// Smart Panels: their own events set them up; the rest go to the action they show. Every
+    /// other action's setup is kept for them.
+    let smartRoute (state: PluginInnerState) (msg: PluginEvent) : PluginEvent =
+        let isSmart(e: Dto.Event) =
+            e.action = Domain.ActionName.SmartPanel
+
+        let skip = PluginEvent.Timer("", "smartnoop")
+
+        let touched(e: Dto.Event) =
+            match smartPanels.TryGetValue e.context with
+            | true, p when p.Action <> "" ->
+                p.TouchedAt <- DateTime.Now
+                Some p
+            | _ -> None
+
+        let configure (p: SmartPanelInfo) (settings: obj) =
+            let setting =
+                Domain.tryParse<Domain.ActionSetting> settings
+                |> Option.defaultValue Domain.emptyActionSetting
+
+            p.Slot <- setting.Slot |> Option.defaultValue 1
+            p.Idle <- setting.Control |> Option.defaultValue "auto"
+
+        match msg with
+        | PluginEvent.WillAppear(e, payload) when isSmart e ->
+            let p =
+                SmartPanelInfo(e.context, e.device, payload.controller = "Encoder", payload.coordinates)
+
+            configure p payload.settings
+            smartPanels[e.context] <- p
+            PluginEvent.Timer("", "smart")
+        | PluginEvent.DidReceiveSettings(e, payload) when isSmart e ->
+            match smartPanels.TryGetValue e.context with
+            | true, p -> configure p payload.settings
+            | _ -> ()
+
+            PluginEvent.Timer("", "smart")
+        | PluginEvent.WillDisappear(e, payload) when isSmart e ->
+            match smartPanels.TryGetValue e.context with
+            | true, p ->
+                smartPanels.Remove e.context |> ignore
+                agent.Value.Post(PluginEvent.Timer("", "smart"))
+
+                if p.Action <> "" then
+                    PluginEvent.WillDisappear({ e with action = p.Action }, { payload with settings = p.Settings })
+                else
+                    skip
+            | _ -> skip
+        | PluginEvent.KeyDown(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.KeyDown({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.KeyUp(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.KeyUp({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.DialDown(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.DialDown({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.DialUp(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.DialUp({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.DialRotate(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.DialRotate({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.TouchTap(e, payload) when isSmart e ->
+            match touched e with
+            | Some p -> PluginEvent.TouchTap({ e with action = p.Action }, { payload with settings = p.Settings })
+            | None -> skip
+        | PluginEvent.WillAppear(e, payload) when not(smartPanels.ContainsKey e.context) ->
+            smartNote e.action e.context payload.controller payload.settings false
+            msg
+        | PluginEvent.DidReceiveSettings(e, payload) when not(smartPanels.ContainsKey e.context) ->
+            smartNote e.action e.context payload.controller payload.settings true
+            msg
+        | _ -> msg
+
     agent <-
         MailboxProcessor.Start(fun inbox ->
             let rec idle() =
@@ -3677,7 +4366,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     let! msg = inbox.Receive()
 
                     match msg with
-                    | PluginEvent.Connected(_, replyAgent) ->
+                    | PluginEvent.Connected(startArgs, replyAgent) ->
+                        smartPluginUuid <- startArgs.UUID
                         replyAgent.Post <| PluginCommand.GetGlobalSettings
 
                         let state = {
@@ -3731,9 +4421,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     // Not logged: events arrive many times a second (dials, timers, background
                     // reads), and the console keeps every logged object, so the plugin's memory grew.
                     let! msg = inbox.Receive()
+                    let msg = smartRoute state msg
 
                     match msg with
                     | PluginEvent.DidReceiveGlobalSettings settings ->
+                        smartLoad state settings
+
                         let state =
                             match Domain.tryParse<Domain.GlobalSettings> settings with
                             | Some(Value = settings) ->
@@ -4543,7 +5236,19 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.SystemDidWakeUp ->
                         // Fake action triggered by timer to update buttons state
                         let! state = updateActions(checkTickDelay state)
+
+                        if smartDirty then
+                            smartSave state
+
+                        if smartPanels.Count > 0 then
+                            smartApply state agent.Value.Post
+
                         return! loop state
+                    | PluginEvent.Timer(_, "smart") ->
+                        let state = ensureTimer state
+                        smartApply state agent.Value.Post
+                        return! loop state
+                    | PluginEvent.Timer(_, "smartnoop") -> return! loop state
                     | PluginEvent.WillAppear(event, payload) ->
                         if event.action = Domain.ActionName.SceneController then
                             sceneControllers.Add event.context |> ignore
@@ -4651,6 +5356,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && energyActions.IsEmpty
                                 && tvStatusActions.IsEmpty
                                 && sceneActions.IsEmpty
+                                && smartPanels.Count = 0
                                 ->
                                 stop()
                                 None

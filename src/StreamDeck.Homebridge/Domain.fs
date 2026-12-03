@@ -15,6 +15,10 @@ type GlobalSettings = {
     /// Scene Status: the scene setup, shared by every Scene Status action and the Sensors
     /// scene panel. None: not set up (or only in an action's own settings, from 1.26.0.0).
     Scene: SceneConfig option
+    /// Smart Panel: the setups of the actions it borrows (Now Playing, TV Status, Purifier,
+    /// AC, Sensors, Air Quality, the Inverter / Power Circuit totals), saved by the plugin as
+    /// JSON: { "kind:Controller": { action, settings } }.
+    SmartSources: string option
 }
 
 and ActionSetting = {
@@ -88,6 +92,8 @@ and ActionSetting = {
     /// reset. Sensors: main, motion or scene. TV Status dial: a page (status, inputs,
     /// brightness, volume, info). Air Purifier dial: page:0 (main), page:1 (air), page:2 (filter).
     Control: string option
+    /// Smart Panel only: its slot (1 to 12). Slot 1 shows the most important thing.
+    Slot: int option
     /// TV Status only: the TV input the Apple TV is on (e.g. HDMI_2); its current app is shown
     /// instead of the input's name. None: the input named "Apple TV"; "none": never.
     StatusAtvInput: string option
@@ -158,6 +164,7 @@ let emptyActionSetting = {
     PressTurnSkip = None
     Scene = None
     Control = None
+    Slot = None
     StatusAtvInput = None
 }
 
@@ -230,6 +237,11 @@ module ActionName =
     /// shared Scene Status setup. A dial picks; a key does one thing (or picks, Dynamic).
     [<Literal>]
     let SceneController = "com.sergeytihon.homebridge.scenecontroller"
+
+    /// Smart Panel: shows whatever matters now (Now Playing, TV Status, the scene, the
+    /// inverter during a power cut, air quality, sensors), drawn by the actions it borrows.
+    [<Literal>]
+    let SmartPanel = "com.sergeytihon.homebridge.smartpanel"
 
     /// Scene Status and Scene Controller: drawn from the shared scene setup.
     let isScene(action: string) =

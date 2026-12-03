@@ -45,6 +45,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                                     prop.value Domain.ActionName.SceneController
                                     prop.text "Scene Controller"
                                 ]
+                                Html.option [ prop.value Domain.ActionName.SmartPanel; prop.text "Smart Panel" ]
                             ]
                             prop.onChange(fun value ->
                                 let msg = if value = "DEFAULT" then None else Some value
@@ -66,6 +67,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                     | Some Domain.ActionName.TvStatus -> yield! PiActionTvStatus.view model dispatch
                     | Some Domain.ActionName.SceneStatus -> yield! PiActionSceneStatus.view model dispatch
                     | Some Domain.ActionName.SceneController -> yield! PiActionSceneStatus.controllerView model dispatch
+                    | Some Domain.ActionName.SmartPanel -> yield! PiActionSmartPanel.view model dispatch
                     | Some ty -> Html.p [ prop.text $"Unsupported action type {ty}" ]
 
                     Pi.button "Logout" (fun _ -> dispatch <| PiMsg.Logout)

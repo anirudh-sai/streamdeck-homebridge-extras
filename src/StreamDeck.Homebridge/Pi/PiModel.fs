@@ -56,6 +56,7 @@ type PiMsg =
     | ChangeLabel of label: string option
     /// What one button shows and does (ActionSetting.Control). None: Dynamic.
     | ChangeControl of control: string option
+    | ChangeSlot of slot: int option
     | ChangeHelperUrl of url: string option
     | ChangeHelperLogin of user: string option * password: string option
     | SelectAcKey of acKey: string option
@@ -101,6 +102,7 @@ let init isDevMode =
                 HelperUser = None
                 HelperPassword = None
                 Scene = None
+                SmartSources = None
             }
             GlobalsLoaded = false
             Client = Error null

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.29.0.0] - 2026-12-03
+
+- New Smart Panel action (key or dial): shows whatever matters now, drawn and controlled as the action it shows. Each gets a slot (1 to 12, keys and dials together); slot 1 gets the most important thing:
+  - during a power cut, the Energy Total labelled Inverter Circuit (until 30 s after the power is back)
+  - Now Playing while something plays (or was paused in the last 10 min), then TV Status while the TV is on; both give up their slot otherwise and take it back when they are needed
+  - with three or more Smart Panels, what just changed: the scene (30 s), PM over 60 (until below 30), motion or a door opening (30 s)
+  - otherwise each shows its "When idle" choice (Automatic: scene, purifier, sensors, Power Circuit total, AC, air quality); no two show the same thing
+  - a panel you touch stays put for 10 s
+- Smart Panels borrow the setups of your Now Playing, TV Status, Air Purifier, AC, Air Quality, Sensors and Energy Total actions (saved in the shared settings once seen), and add no polling of their own beyond light background checks of what is off screen
+
 ## [1.28.11.0] - 2026-12-03
 
 - Air Purifier keys restyled like the Scene Controller and Sensors keys: transparent, a status dot and title at the top left, the value large in the centre, one line at the bottom, a ring when on

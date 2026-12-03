@@ -35,6 +35,7 @@
     <Compile Include="Pi\Components\ActionSensors.fs" />
     <Compile Include="Pi\Components\ActionTvStatus.fs" />
     <Compile Include="Pi\Components\ActionSceneStatus.fs" />
+    <Compile Include="Pi\Components\ActionSmartPanel.fs" />
     <Compile Include="Pi\PiView.fs" />
     <Compile Include="Agents\PiAgent.fs" />
     <Compile Include="Agents\PluginAgent.fs" />

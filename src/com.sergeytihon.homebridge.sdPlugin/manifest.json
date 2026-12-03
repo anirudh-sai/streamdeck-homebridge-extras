@@ -354,6 +354,31 @@
       "SupportedInMultiActions": true,
       "Tooltip": "Set scenes, the bedroom lights and reset the scene logic, from the shared Scene Status setup. One button per scene, or a dial that picks.",
       "UUID": "com.sergeytihon.homebridge.scenecontroller"
+    },
+    {
+      "Icon": "resources/pluginIcon",
+      "Name": "Smart Panel",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/smartpanel.json",
+        "TriggerDescription": {
+          "Rotate": "As the action shown",
+          "Push": "As the action shown",
+          "Touch": "As the action shown"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Shows whatever matters now: the inverter during a power cut, Now Playing, TV Status, then what just changed (scene, air quality, sensors). Give each one its own slot.",
+      "UUID": "com.sergeytihon.homebridge.smartpanel"
     }
   ],
   "Category": "Homebridge",
