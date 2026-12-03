@@ -1,13 +1,17 @@
 # Status (branch `homekit-extras`)
 
-Last updated 2026-12-03. Released: **v1.19.5.0** (tested). Feature list: [README.md](README.md).
+Last updated 2026-12-03. Released: **v1.22.5.0** (tested). Feature list: [README.md](README.md).
 Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 ## In progress
 
-Nothing waiting for testing. v1.19.5.0 adds TV Status input reorder / rename / hide, eARC: ON / OFF from the sound output, and the eARC device's name. v1.19.2.0 covers 1.16.0.0 to 1.19.1.0: Energy Total, lower
-memory, TV Input and TV Status dials (pages: Status, Inputs, Brightness, Input), Now Playing
-volume (from a Homebridge fan, e.g. the HomePod), and helper 1.19.0.
+Nothing waiting for testing. v1.22.5.0 covers 1.20.0.0 to 1.22.5.0: the **Sensors** action (Tapo hub
+and Tuya door / temperature / humidity sensors, renamable, comfort ratings), TV Status volume (a
+Volume from fan, shown under the brightness, its own page, a turn on the Status page changes it),
+and helper 1.21.0 (`/sensors`). Update the helper on the Mac for Sensors.
+
+Aqara (FP2, G2H Pro hub): paired to Apple Home over HomeKit, so the helper cannot read them.
+Would need an Aqara developer account (cloud API) or the Home Assistant migration.
 
 Not possible without extra hardware or a rooted TV: the signal format and frame rate
 (4K 120, chroma, VRR, ALLM, QMS). The TV's network API refuses every call for them
