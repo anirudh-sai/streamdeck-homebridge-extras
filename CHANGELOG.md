@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.25.1.0] - 2026-12-03
+
+- Now Playing format badge legible on busy artwork: Lossless on frosted glass (the artwork under it blurred and darkened), Dolby Atmos with a soft dark glow behind it
+
 ## [1.25.0.0] - 2026-12-03
 
 - Now Playing and TV Status: drawn speaker and sun glyphs in the style of Apple's system symbols instead of emoji. The speaker shows one to three waves by level, and a cross when muted

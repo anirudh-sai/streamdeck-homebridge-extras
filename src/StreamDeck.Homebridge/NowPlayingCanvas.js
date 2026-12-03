@@ -225,12 +225,31 @@ function drawFormatBadge(ctx, format, y, h, { left, right, short, maxWidth }) {
     // As Apple Music's player draws them: Lossless on a soft translucent tile (no outline),
     // Dolby Atmos as the logo and name alone. A faint shadow keeps both legible on artwork.
     if (format !== "atmos") {
+        // Frosted glass, as Apple's material: the artwork under the tile blurred and darkened,
+        // then a faint light tint, so the mark stays legible on busy artwork.
+        ctx.save();
         roundedPath(ctx, x, y, w, h, h * 0.24);
-        ctx.fillStyle = "rgba(255,255,255,0.2)";
-        ctx.fill();
+        ctx.clip();
+        ctx.filter = `blur(${Math.max(2, h * 0.25)}px)`;
+        ctx.drawImage(ctx.canvas, x, y, w, h, x, y, w, h);
+        ctx.filter = "none";
+        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = "rgba(255,255,255,0.12)";
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+    } else {
+        // Dolby Atmos has no tile: a soft dark glow behind it instead.
+        ctx.save();
+        const glow = ctx.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, w * 0.6);
+        glow.addColorStop(0, "rgba(0,0,0,0.45)");
+        glow.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(x - h * 0.4, y - h * 0.4, w + h * 0.8, h * 1.8);
+        ctx.restore();
     }
-    ctx.shadowColor = "rgba(0,0,0,0.55)";
-    ctx.shadowBlur = Math.max(2, h * 0.15);
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = Math.max(2, h * 0.18);
     ctx.fillStyle = !text && format === "hires" ? "#ffd54f" : "#ffffff";
     ctx.globalAlpha = format === "atmos" ? 0.85 : 0.95;
     const cy = y + h / 2;
