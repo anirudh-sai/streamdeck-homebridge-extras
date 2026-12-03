@@ -2660,7 +2660,7 @@ let private sensorFixed = System.Collections.Generic.Dictionary<string, string>(
 
 let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
     match setting.Control with
-    | Some("main" | "motion" | "scene" as panel) -> sensorFixed[context] <- panel
+    | Some("main" | "motion" | "scene" | "doors" as panel) -> sensorFixed[context] <- panel
     | _ -> sensorFixed.Remove context |> ignore
 
 /// The panel a Sensors action picked with taps: "main", "motion" or "scene" (or its Show).
@@ -2934,6 +2934,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                             Sensors.model
                                 (match sensorPanel context with
                                  | "motion" -> "motion"
+                                 | "doors" -> "doors"
                                  | _ -> "main")
                                 title
                                 picked
@@ -3923,7 +3924,7 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
 
         Some(Domain.ActionName.NowPlaying, assignObj base' overrides)
     // The Sensors motion panel.
-    elif kind = "motion" then
+    elif kind = "motion" || kind = "doors" then
         let found =
             match smartSources.TryGetValue("sensors:" + (if isEncoder then "Encoder" else "Keypad")) with
             | true, v -> Some v
@@ -3933,7 +3934,7 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
                 | _ -> None
 
         found
-        |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "motion" |}))
+        |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = kind |}))
     else
         let mine = kind + ":" + (if isEncoder then "Encoder" else "Keypad")
         let other = kind + ":" + (if isEncoder then "Keypad" else "Encoder")
@@ -4469,10 +4470,11 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             "aqi:3"
         ]
 
+        // The door status (all closed, or which are open) when there is nothing else.
         if fst smartLayouts[smartLayout] = "controls" then
-            controls @ readings
+            controls @ readings @ [ "doors" ]
         else
-            readings @ controls
+            readings @ controls @ [ "doors" ]
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -4735,6 +4737,8 @@ let private smartAssign(state: PluginInnerState) =
         elif kind = "scenepanel" then
             11
         elif kind = "motion" then
+            12
+        elif kind = "doors" then
             12
         elif kind = "purifier" then
             13

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.33.3.0] - 2026-12-03
+
+- Sensors: a Doors panel (Show): all closed, or which doors are open
+- Smart Panel keys: the door status when there is nothing else to show
+
 ## [1.33.2.0] - 2026-12-03
 
 - Smart Panel: two panels never show the same thing: the scene status (scene key, scene panel), the sensor status (scene dial at rest, sensors), the air rating (purifier key, rating key) and the totals each count once, checked on every assignment

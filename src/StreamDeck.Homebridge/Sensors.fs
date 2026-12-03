@@ -229,7 +229,7 @@ let model
                         page = page
                         pages = pages
                     |}
-                elif climates.Length = 0 then
+                elif climates.Length = 0 || panel = "doors" && doors.Length > 0 then
                     box {|
                         mode = "closed"
                         title = title
