@@ -39,6 +39,8 @@ type Tv = {
     EArc: string option
     /// Where the sound goes: tv_speaker, external_arc, external_optical, ...
     SoundOutput: string option
+    /// The TV's own volume, 0-100.
+    Volume: float option
 }
 
 [<Import("fetchTvStatus", "./TvStatusCanvas.js")>]
@@ -90,6 +92,10 @@ let private parse(o: obj) : Tv =
             | _ -> None
         EArc = text o "eArc"
         SoundOutput = text o "soundOutput"
+        Volume =
+            match o?volume: obj with
+            | :? float as f -> Some f
+            | _ -> None
     }
 
 /// Every TV the helper reads, or why there is no answer.
@@ -253,6 +259,33 @@ let private soundName (names: Domain.PlugRef[] option) (tv: Tv) =
         |> Option.defaultValue(soundOutputName out)
     | Some out -> soundOutputName out
     | None -> ""
+
+/// The sound is on the TV's own speakers: the volume is the TV's, not the picked fan's.
+let onTvSpeakers(tv: Tv) =
+    match tv.SoundOutput with
+    | Some out -> out.StartsWith "tv_speaker"
+    | None -> false
+
+/// The eARC chip state and where the sound goes, as the Volume screen shows them.
+let soundOf (names: Domain.PlugRef[] option) (tv: Tv) =
+    earcState tv, soundName names tv
+
+/// The Volume screen alone, for Now Playing's flash on a turn.
+let volumeScreen (title: string) (volume: float option) (earc: string) (sound: string) : obj =
+    box {|
+        title = title
+        on = true
+        page = "volume"
+        message = if volume.IsNone then "No volume" else ""
+        level = volume |> Option.defaultValue 0.0
+        text =
+            volume
+            |> Option.map(fun v -> string(int(System.Math.Round v)) + "%")
+            |> Option.defaultValue ""
+        mode = ""
+        earc = earc
+        sound = sound
+    |}
 
 /// The drawing model for TvStatusCanvas.js.
 /// page: 0 status, 1 inputs. cursor: the input picked with press-and-turn (index into
@@ -452,6 +485,10 @@ let model
 /// Asks the helper to switch the TV to an input. Never rejects; resolves to an error text or "".
 [<Import("switchTvInput", "./TvStatusCanvas.js")>]
 let switchInput(helperUrl: string, tvId: string, inputId: string) : JS.Promise<string> = jsNative
+
+/// Asks the helper to set the TV's own volume. Never rejects; resolves to an error text or "".
+[<Import("setTvVolume", "./TvStatusCanvas.js")>]
+let setVolume(helperUrl: string, tvId: string, level: int) : JS.Promise<string> = jsNative
 
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./TvStatusCanvas.js")>]

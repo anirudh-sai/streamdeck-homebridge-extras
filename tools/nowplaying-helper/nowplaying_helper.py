@@ -24,7 +24,9 @@ playing over HTTP, for the plugin's Now Playing action:
                             picture mode and brightness, volume and mute, eARC (eArc:
                             on / off) and sound output (soundOutput: external_arc, ...)
   POST /tv/input?tv=<id>&input=<HDMI_2>
-                            switches the TV to that input (the only command sent to it)
+                            switches the TV to that input
+  POST /tv/volume?tv=<id>&level=<0-100>
+                            sets the TV's own volume (TV Status, sound on the TV speakers)
 
 LG TVs are those of Homebridge's webostv platform (or --lgtv-ip). The first
 connection shows a pairing prompt on the TV: accept it with the remote. The key
@@ -89,7 +91,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.21.0"
+HELPER_VERSION = "1.22.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1349,12 +1351,20 @@ class LgTv:
             await asyncio.sleep(TV_RECONNECT_SECONDS)
 
     async def switch_input(self, input_id: str) -> None:
-        """Switches to one of the TV's inputs (HDMI_1, ...). The only command the helper sends."""
+        """Switches to one of the TV's inputs (HDMI_1, ...)."""
         if not self._ws or not self.connected:
             raise PlugError("TV off or not connected")
         if not any(i["id"] == input_id for i in self.inputs):
             raise PlugError("No such input on the TV")
         await self._request(self._ws, "tv/switchInput", {"inputId": input_id}, req_id="switch")
+
+    async def set_volume(self, level: int) -> None:
+        """Sets the TV's own volume (0-100): the TV Status dial when the sound is on the TV speakers."""
+        if not self._ws or not self.connected:
+            raise PlugError("TV off or not connected")
+        level = max(0, min(100, int(level)))
+        await self._request(self._ws, "audio/setVolume", {"volume": level}, req_id="setvolume")
+        self.volume = level  # the subscription confirms it
 
     def status(self) -> dict:
         # Screen Off: the TV is on with its picture off (still shown as on, with screenOff).
@@ -1524,6 +1534,21 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="TV did not take the command")
         return web.Response(status=204)
 
+    async def tv_volume(request):
+        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+        if tv is None:
+            return web.Response(status=404, text="No LG TV")
+        try:
+            await tv.set_volume(int(float(request.query.get("level", ""))))
+        except ValueError:
+            return web.Response(status=400, text="level: 0-100")
+        except PlugError as exc:
+            return web.Response(status=409, text=str(exc))
+        except Exception as exc:
+            LOG.warning("TV %s: volume failed: %s", tv.name, exc)
+            return web.Response(status=502, text="TV did not take the command")
+        return web.Response(status=204)
+
     async def power_devices(request):
         if request.query.get("rescan"):
             try:
@@ -1613,6 +1638,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/sensors", sensors)
     app.router.add_get("/tv", tv_status)
     app.router.add_post("/tv/input", tv_input)
+    app.router.add_post("/tv/volume", tv_volume)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

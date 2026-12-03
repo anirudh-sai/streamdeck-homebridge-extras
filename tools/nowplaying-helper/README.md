@@ -203,7 +203,9 @@ the remote (the TV must be on). The key is saved in `~/.nowplaying-helper`
 waiting for the prompt.
 
 `POST /tv/input?tv=<id>&input=HDMI_2` switches the input (the TV Status dial's
-Inputs pane); it is the only command the helper sends to the TV. `/nowplaying`
+Inputs pane). `POST /tv/volume?tv=<id>&level=0-100` sets the TV's own volume (the
+TV Status dial when the sound is on the TV speakers). These are the only commands
+the helper sends to the TV. `/nowplaying`
 also carries the TV's volume and mute while an LG TV is on.
 
 What it can tell, checked on a C3:

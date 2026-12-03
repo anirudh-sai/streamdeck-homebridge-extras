@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.22.9.0] - 2026-12-03
+
+- TV Status: with eARC off (sound on the TV speakers) the volume is the TV's own, read and set through the helper (needs helper 1.22.0); with eARC on it is still the picked fan's
+- Now Playing dial: a volume turn shows the Volume screen (as on TV Status) for 2 s, then the track again. At the right, where the sound goes: the picked fan's name, or the TV's eARC and output
+
 ## [1.22.8.0] - 2026-12-03
 
 - Fix: the 2 s Volume screen on a turn on the TV Status Status page was missing from 1.22.6.0 and 1.22.7.0 (it did not make it into those builds). It is in this one

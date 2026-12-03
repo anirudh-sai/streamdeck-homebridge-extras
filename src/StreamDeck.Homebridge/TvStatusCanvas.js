@@ -60,6 +60,27 @@ export async function switchTvInput(helperUrl, tvId, inputId) {
     }
 }
 
+/**
+ * Asks the helper to set the TV's own volume (0-100). Resolves to "" or an error text; never rejects.
+ */
+export async function setTvVolume(helperUrl, tvId, level) {
+    if (!helperUrl) return "Set the helper URL";
+    const base = helperUrl.replace(/\/+$/, "");
+    const query = `tv=${encodeURIComponent(tvId || "")}&level=${Math.round(level)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+        const response = await helperFetch(`${base}/tv/volume?${query}`, { method: "POST", signal: controller.signal });
+        if (response.ok) return "";
+        if (response.status === 404) return "Helper too old: update it";
+        return (await response.text()) || `Helper error ${response.status}`;
+    } catch (e) {
+        return "Helper offline";
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Changes whenever the drawing would change. */
 export function signature(model) {
     return JSON.stringify(model);

@@ -547,6 +547,15 @@ let renderReadouts(state: PluginInnerState) =
 
     { state with readouts = readouts }
 
+// TV Status: the helper's /tv answer per helper URL, fetched in the background like the
+// energy readings, and a "tvstatus" Timer event redraws when one arrives.
+let private tvStatusResults =
+    System.Collections.Generic.Dictionary<string, Result<TvStatus.Tv[], string> * DateTime>()
+
+// Now Playing dials: when a turn's Volume screen ends (shown for a moment, as on TV Status).
+let private npVolumeFlash =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
 // Now Playing dials: the last helper answer per URL (redraws right after a turn use it),
 // the volume a turn has just set (shown until the helper catches up), and the press state for
 // press-and-turn skipping.
@@ -561,6 +570,9 @@ let private npLastSkip = System.Collections.Generic.Dictionary<string, DateTime>
 
 [<Emit("Object.assign({}, $0, { volume: $1, muted: false })")>]
 let private withVolume (info: obj) (volume: float) : obj = jsNative
+
+[<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
+let private appOf(info: obj) : string = jsNative
 
 [<Emit("(typeof ($0 || {}).volume === 'number' ? $0.volume : null)")>]
 let private volumeOf(info: obj) : float option = jsNative
@@ -616,7 +628,52 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                 else
                     NowPlaying.keySignature(info, display, command, seconds)
 
-            if signature <> action.LastRendered then
+            // A turn shows the Volume screen for a moment (TV Status's), then the track again.
+            let flash =
+                match npVolumeFlash.TryGetValue context with
+                | true, until when action.IsEncoder && until > DateTime.Now ->
+                    // Where the sound goes: the fan picked as the volume (a HomePod), else the
+                    // TV's eARC and output, from the TV Status answer for the same helper.
+                    let earc, sound =
+                        match action.Setting.AccessoryId with
+                        | Some id -> "", state.serviceNames |> Map.tryFind id |> Option.defaultValue ""
+                        | None ->
+                            match tvStatusResults.TryGetValue url with
+                            | true, (Ok tvs, _) ->
+                                match TvStatus.pick tvs None with
+                                | Some tv -> TvStatus.soundOf None tv
+                                | None -> "", "TV"
+                            | _ -> "", "TV"
+
+                    let title =
+                        match appOf info with
+                        | "" -> "Now Playing"
+                        | app -> app
+
+                    Some(TvStatus.volumeScreen title (volumeOf info) earc sound)
+                | _ -> None
+
+            let signature =
+                match flash with
+                | Some model -> "flash:" + TvStatus.signature model
+                | None -> signature
+
+            if signature <> action.LastRendered && flash.IsSome then
+                // The track's scroll would draw over it; it starts again after the flash.
+                NowPlaying.forgetDial context
+
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(
+                    context,
+                    box {|
+                        canvas = TvStatus.renderDial flash.Value
+                    |}
+                )
+
+                actions.Value <-
+                    actions.Value
+                    |> Map.add context { action with LastRendered = signature }
+            elif signature <> action.LastRendered then
                 if action.IsEncoder then
                     let replyAgent = state.replyAgent
 
@@ -682,7 +739,16 @@ let private showFanVolume (state: PluginInnerState) (accessoryId: string) (value
         | None -> state.dials
 
     for KeyValue(context, action) in state.nowPlaying do
-        if action.IsEncoder && action.Setting.AccessoryId = Some accessoryId then
+        let flashing =
+            match npVolumeFlash.TryGetValue context with
+            | true, until -> until > DateTime.Now
+            | _ -> false
+
+        if
+            action.IsEncoder
+            && action.Setting.AccessoryId = Some accessoryId
+            && not flashing
+        then
             let url = Domain.helperBase state.globals action.Setting
 
             match npInfos.TryGetValue url with
@@ -1809,11 +1875,7 @@ let private energyRefreshing = System.Collections.Generic.HashSet<string>()
 let mutable private energyRedrawPending = false
 let private postEnergyRedraw = ref(fun () -> ())
 
-// TV Status: the helper's /tv answer per helper URL, fetched in the background like the
-// energy readings, and a "tvstatus" Timer event redraws when one arrives.
-let private tvStatusResults =
-    System.Collections.Generic.Dictionary<string, Result<TvStatus.Tv[], string> * DateTime>()
-
+// TV Status: a "tvstatus" Timer event redraws when a /tv answer arrives.
 let private tvStatusInFlight = System.Collections.Generic.HashSet<string>()
 let mutable private tvStatusRedrawPending = false
 let private postTvStatusRedraw = ref(fun () -> ())
@@ -2372,6 +2434,10 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
 let private tvsVolumeFlash =
     System.Collections.Generic.Dictionary<string, DateTime>()
 
+/// The TV volume a turn has just set (sound on the TV speakers), shown until the helper has it.
+let private tvsTvVolume =
+    System.Collections.Generic.Dictionary<string, float * DateTime>()
+
 let private tvsPageName (action: TrackedAction) (context: string) =
     let pages =
         TvStatus.pages action.Setting.AccessoryId.IsSome action.Setting.StatusVolumeId.IsSome
@@ -2473,10 +2539,17 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
             setting.AccessoryId
             |> Option.bind(fun id -> Climate.number state.characteristics id "Brightness")
 
-        // Volume from the Homebridge fan picked for it (RotationSpeed, as Now Playing uses).
+        // Volume from the Homebridge fan picked for it (RotationSpeed, as Now Playing uses);
+        // the TV's own while the sound is on its speakers (eARC off).
         let volume =
-            setting.StatusVolumeId
-            |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+            match tv with
+            | Some tv when setting.StatusVolumeId.IsSome && TvStatus.onTvSpeakers tv ->
+                match tvsTvVolume.TryGetValue context with
+                | true, (v, until) when until > DateTime.Now -> Some v
+                | _ -> tv.Volume
+            | _ ->
+                setting.StatusVolumeId
+                |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
 
         let model =
             TvStatus.model
@@ -2610,6 +2683,33 @@ let private tvStatusTv (state: PluginInnerState) (context: string) =
             TvStatus.pick tvs action.Setting.StatusTv
             |> Option.map(fun tv -> action, url, tv)
         | _ -> None)
+
+/// A volume turn on TV Status: the TV's own volume while the sound is on its speakers (eARC
+/// off), through the helper; otherwise the picked fan's.
+let private turnTvSound (state: PluginInnerState) (context: string) (ticks: int) =
+    match tvStatusTv state context with
+    | Some(_, url, tv) when TvStatus.onTvSpeakers tv ->
+        let current =
+            match tvsTvVolume.TryGetValue context with
+            | true, (v, until) when until > DateTime.Now -> Some v
+            | _ -> tv.Volume
+
+        match current with
+        | Some current ->
+            let target = current + float ticks |> min 100.0 |> max 0.0
+            tvsTvVolume[context] <- (target, DateTime.Now + TimeSpan.FromSeconds 4.0)
+
+            async {
+                let! error = TvStatus.setVolume(url, tv.Id, int target) |> Async.AwaitPromise
+
+                if error <> "" then
+                    console.error($"TV volume error: {error}")
+            }
+            |> Async.StartImmediate
+
+            renderTvStatus state
+        | None -> state
+    | _ -> turnTvVolume state context ticks
 
 /// TV Status press-and-turn: moves the pick through the inputs, starting at the current one.
 let private moveTvsCursor (state: PluginInnerState) (context: string) (ticks: int) =
@@ -3074,6 +3174,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop(renderPurifierActions state)
                     | PluginEvent.Timer(_, "tvsvol") -> return! loop(renderTvStatus state)
+                    | PluginEvent.Timer(_, "npvol") ->
+                        let! state = renderNowPlayingWith true state
+                        return! loop state
                     | PluginEvent.Timer(_, "tvstatus") ->
                         tvStatusRedrawPending <- false
                         return! loop(renderTvStatus state)
@@ -3123,7 +3226,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | Some action when tvsPageName action event.context = "brightness" ->
                                 return! loop(turnTvBrightness state event.context payload.ticks)
                             | Some action when tvsPageName action event.context = "volume" ->
-                                return! loop(turnTvVolume state event.context payload.ticks)
+                                return! loop(turnTvSound state event.context payload.ticks)
                             // The home (Status) page: a plain turn is the volume.
                             | Some action when
                                 tvsPageName action event.context = "status"
@@ -3131,7 +3234,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 ->
                                 tvsVolumeFlash[event.context] <- DateTime.Now + TimeSpan.FromSeconds 2.0
                                 scheduleTimer.Value event.context "tvsvol" 2100
-                                return! loop(turnTvVolume state event.context payload.ticks)
+                                return! loop(turnTvSound state event.context payload.ticks)
                             | _ -> return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->
                         releaseSeen.Add event.context |> ignore
@@ -3335,6 +3438,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                             return! loop state
                         else
+                            npVolumeFlash[event.context] <- DateTime.Now + TimeSpan.FromSeconds 2.0
+                            scheduleTimer.Value event.context "npvol" 2100
                             // Volume: the configured presses per detent, capped so a fast spin
                             // does not blast the volume.
                             let step = setting.VolumeStep |> Option.defaultValue 1 |> max 1 |> min 5
@@ -3386,7 +3491,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.optimisticUntil |> Map.add key (DateTime.Now + optimisticWindow)
                                 }
 
-                                return! loop(showFanVolume state id (int target))
+                                let! state = renderNowPlayingWith true (showFanVolume state id (int target))
+                                return! loop state
                             | None ->
 
                                 let presses = min 20 (abs payload.ticks * step)
