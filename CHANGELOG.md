@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.30.3.0] - 2026-12-03
+## [1.30.4.0] - 2026-12-03
 
 - Smart Panel keys: the Sensors scene panel (scene, power, bedroom) is one of the readings again; an empty key says which setups it is waiting for
 

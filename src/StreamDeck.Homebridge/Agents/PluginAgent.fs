@@ -4162,7 +4162,15 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
     else
         // Keys: readings; the scene controls only in the Controls layout (the dial's scene
         // switcher has the scenes and the bedroom lights).
-        let readings = [ "sensors"; "power"; "purifier"; "motion"; "inverter"; yield! smartReadouts() ]
+        let readings = [
+            "sensors"
+            "power"
+            "purifier"
+            "motion"
+            "scene"
+            "inverter"
+            yield! smartReadouts()
+        ]
 
         if fst smartLayouts[smartLayout] = "controls" then
             controls @ readings
@@ -4386,7 +4394,7 @@ let private smartPayload (p: SmartPanelInfo) (settings: obj) : Dto.ActionPayload
 }
 
 let private smartDrawPlaceholder (state: PluginInnerState) (p: SmartPanelInfo) =
-    let text = "Nothing to show:\nopen your other\npages once"
+    let text = "Open the pages with\nyour Energy meters\nand AC once"
 
     if p.Placeholder <> text then
         p.Placeholder <- text
