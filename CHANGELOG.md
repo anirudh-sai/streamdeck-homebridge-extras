@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.22.5.0] - 2026-12-03
+
+- TV Status Inputs page: back to showing only the inputs the TV reports as connected (1.22.4.0 showed every ticked input). This keeps a turn from landing on an unplugged or off device
+
 ## [1.22.4.0] - 2026-12-03
 
 - Fix: the TV Status Inputs page showed only the inputs the TV reported as connected (two of them). It now shows every input ticked in the settings, in the chosen order
