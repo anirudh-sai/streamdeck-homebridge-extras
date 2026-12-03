@@ -184,17 +184,13 @@ let arranged (order: string[] option) (tv: Tv) =
 
     Array.append ordered (tv.Inputs |> Array.filter(fun i -> not(Array.contains i.Id order)))
 
-/// The inputs the Inputs pane steps through, in the user's order without the hidden ones:
-/// the connected ones (all of them if none is).
+/// The inputs the Inputs pane steps through: every input ticked in the settings (all of them
+/// by default), in the user's order, connected or not.
 let switchable (order: string[] option) (hidden: string[] option) (tv: Tv) =
     let hidden = hidden |> Option.defaultValue [||]
 
-    let shown =
-        arranged order tv
-        |> Array.filter(fun i -> not(Array.contains i.Id hidden))
-
-    let connected = shown |> Array.filter(fun i -> i.Connected)
-    if connected.Length > 0 then connected else shown
+    arranged order tv
+    |> Array.filter(fun i -> not(Array.contains i.Id hidden))
 
 /// The user's name for an input, else the TV's.
 let nameOf (names: Domain.PlugRef[] option) (input: TvInput) =

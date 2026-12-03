@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.22.4.0] - 2026-12-03
+
+- Fix: the TV Status Inputs page showed only the inputs the TV reported as connected (two of them). It now shows every input ticked in the settings, in the chosen order
+
 ## [1.22.3.0] - 2026-12-03
 
 - TV Status dial: the first (Status) screen is back to its 1.22.1.0 layout (input name, picture mode, badges, brightness with the volume under it). The input-name-only screen of 1.22.2.0 is removed. Turning the dial there still changes the volume
