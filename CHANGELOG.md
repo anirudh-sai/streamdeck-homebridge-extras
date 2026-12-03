@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.34.2.0] - 2026-12-03
+
+- Smart Panel: the layout follows the app actually playing (Now Playing's app while it plays, else the Apple TV's open app), so video apps (TV, YouTube, ...) switch to Auto too; a change counts once it has held for 2.5 s
+
 ## [1.34.0.0] - 2026-12-03
 
 - Smart Panel: the layout follows the TV: on the Apple TV's input, Apple Music → Album art, other apps (video) playing → Auto; another input or the TV off → Auto. The input counts once it has held for 5 s; a layout picked with the layout key stays until the next change. The Apple TV's app comes from TV Status

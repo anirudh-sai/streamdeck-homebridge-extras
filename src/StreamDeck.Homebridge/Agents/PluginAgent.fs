@@ -3664,6 +3664,9 @@ let mutable private smartInverterUntil = DateTime.MinValue
 /// the layout changes only when this changes, so a layout picked with the layout key stays
 /// until the next change. The TV's input counts once it has held for 5 s.
 let mutable private smartWantLayout = ""
+let mutable private smartWantApp = ""
+let mutable private smartWantSeen = ""
+let mutable private smartWantSince = DateTime.MinValue
 let mutable private smartAppliedWant = ""
 let mutable private smartTvInput = ""
 let mutable private smartTvInputSince = DateTime.MinValue
@@ -4117,6 +4120,7 @@ let private smartLive(state: PluginInnerState) =
                     )
 
             if atvInput.IsNone || Some input <> atvInput then
+                smartWantApp <- "input " + input
                 smartWantLayout <- "auto"
             else
                 // The Apple TV's app, from the TV Status answer (Now Playing's as a fallback).
@@ -4125,26 +4129,33 @@ let private smartLive(state: PluginInnerState) =
                     | true, info -> info
                     | _ -> null
 
+                let state = npStateOf info
+
+                // The app playing (Now Playing's, while it plays), else the Apple TV's open app.
                 let app =
-                    match tv.AtvAppId, tv.AtvApp with
-                    | None, None -> npAppOf info
-                    | id, name ->
-                        ((id |> Option.defaultValue "")
-                         + "|"
-                         + (name |> Option.defaultValue ""))
-                            .ToLower()
+                    let fromNp = npAppOf info
+
+                    if state = "playing" && fromNp <> "|" then
+                        fromNp
+                    else
+                        match tv.AtvAppId, tv.AtvApp with
+                        | None, None -> fromNp
+                        | id, name ->
+                            ((id |> Option.defaultValue "")
+                             + "|"
+                             + (name |> Option.defaultValue ""))
+                                .ToLower()
+
+                smartWantApp <- app
 
                 let music =
                     app.Contains "tvmusic"
+                    || app.Contains "com.apple.music"
                     || app.EndsWith "|music"
                     || app.Contains "apple music"
 
-                let state = npStateOf info
-
-                if music then
-                    smartWantLayout <- "album"
-                elif app <> "|" && (state = "playing" || state = "") then
-                    smartWantLayout <- "auto"
+                if state = "playing" then
+                    smartWantLayout <- if music then "album" else "auto"
     | None -> ()
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
@@ -4663,7 +4674,16 @@ let private smartAssign(state: PluginInnerState) =
     smartLastLive <- live
 
     // The layout the TV and Now Playing call for, when that changes.
-    if smartWantLayout <> "" && smartWantLayout <> smartAppliedWant then
+    // It counts once it has held for 2.5 s (a start, not a skip through apps).
+    if smartWantLayout <> smartWantSeen then
+        smartWantSeen <- smartWantLayout
+        smartWantSince <- DateTime.Now
+
+    if
+        smartWantLayout <> ""
+        && smartWantLayout <> smartAppliedWant
+        && (DateTime.Now - smartWantSince).TotalSeconds >= 2.5
+    then
         smartAppliedWant <- smartWantLayout
 
         match
@@ -5014,7 +5034,7 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
                 $"""{p.Slot}{(if p.IsEncoder then "d" else "k")}={(if kind = "" then "-" else kind)}""")
             |> String.concat " "
 
-        $"""Smart Panels ({snd smartLayouts[smartLayout]}): {panels} | live: {String.concat "," smartLastLive} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome}"""
+        $"""Smart Panels ({snd smartLayouts[smartLayout]}): {panels} | live: {String.concat "," smartLastLive} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome} | app: {smartWantApp} -> {smartWantLayout}"""
 
     if summary <> smartLogged then
         smartLogged <- summary
