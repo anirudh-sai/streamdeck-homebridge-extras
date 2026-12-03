@@ -5,7 +5,7 @@ details and progress. Homebridge's API drops the title and artist that Apple TV
 Enhanced publishes, so this small service reads them from the Apple TV directly
 and serves them over HTTP on port 8765.
 
-It also serves plug power readings (Energy Meter, Energy Total) and LG TV status
+It also serves plug power readings (Energy Meter, Energy Total), Tapo hub sensors (Sensors) and LG TV status
 (TV Status, and the TV volume on the Now Playing strip): see the sections below.
 
 It reuses the Python and pyatv that Apple TV Enhanced already installed, and its
@@ -167,6 +167,20 @@ curl -u streamdeck:'your password' "http://localhost:8765/power?device=<id from 
   `--hap-pin`), and Homebridge must run in insecure mode (`-I`, on when
   Homebridge UI controls accessories). Energy actions set up before 1.15 keep
   reading this way: `GET /power?bridge=<ip:port>&aid=<accessory id>`.
+
+## Sensors (`/sensors`)
+
+Reads the sensors paired with Tapo hubs (H100, H110) over the hub's local API, with the
+same Tapo login as the energy meters. Hubs are found in the same scan as the plugs (the
+log says `Tapo hubs: ...`). Temperature and humidity sensors (T310, T315) and door /
+window sensors (T110) are served; buttons and motion sensors are left out.
+
+```
+curl -u user:pass http://localhost:8765/sensors
+```
+
+Answers `{"sensors": [{id, name, kind: "climate" | "contact", temp, unit, humidity, open, online, lowBattery}], "hubs": n}`.
+`?fresh=1` reads the hub now instead of from the 5 s cache.
 
 ## TV Status (`/tv`)
 

@@ -59,6 +59,9 @@ type ActionSetting = {
     InputNames: InputName[] option
     /// Energy Total only: the plugs to add up (helper ids, with their names when picked).
     PowerDeviceList: PlugRef[] option
+    /// Sensors only: the temperature / humidity and door sensors to show (helper ids, with
+    /// their names when picked).
+    SensorList: PlugRef[] option
     /// TV Status only: the helper's id of the TV (lgtv:<mac>). None: the helper's first TV.
     StatusTv: string option
     /// TV Status only: names to show for the TV's inputs (by input id, e.g. HDMI_2).
@@ -101,6 +104,7 @@ let emptyActionSetting = {
     InputOrder = None
     InputNames = None
     PowerDeviceList = None
+    SensorList = None
     StatusTv = None
     StatusInputNames = None
     StatusInputOrder = None
@@ -152,13 +156,17 @@ module ActionName =
     [<Literal>]
     let EnergyTotal = "com.sergeytihon.homebridge.energytotal"
 
+    /// Sensors: temperature and humidity of Tapo hub sensors, or the open doors instead.
+    [<Literal>]
+    let Sensors = "com.sergeytihon.homebridge.sensors"
+
     /// TV status: an LG TV's power, input, HDR, Game Optimizer and HGIG, through the helper.
     [<Literal>]
     let TvStatus = "com.sergeytihon.homebridge.tvstatus"
 
     /// Actions drawn by the energy meter code.
     let isEnergy(action: string) =
-        action = Energy || action = EnergyTotal
+        action = Energy || action = EnergyTotal || action = Sensors
 
     /// Actions drawn by the readout code (they share its polling and rendering).
     let isReadout(action: string) =

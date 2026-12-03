@@ -1799,6 +1799,11 @@ let private energyResults =
     System.Collections.Generic.Dictionary<string, Energy.Fetched * DateTime>()
 
 let private energyInFlight = System.Collections.Generic.HashSet<string>()
+
+// Sensors (Tapo hub): the helper's /sensors answer per helper URL, fetched the same way.
+let private sensorResults =
+    System.Collections.Generic.Dictionary<string, Result<Sensors.Sensor[], string> * DateTime>()
+
 /// Energy actions pressed: they show "Refreshing…" until their fresh reads are back.
 let private energyRefreshing = System.Collections.Generic.HashSet<string>()
 let mutable private energyRedrawPending = false
@@ -2042,6 +2047,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
             let title =
                 match label, setting.PowerDeviceName, setting.AccessoryId with
                 | Some label, _, _ -> label
+                | None, _, _ when setting.SensorList.IsSome -> "Sensors"
                 | None, Some name, _ when setting.PowerDevice.IsSome -> name
                 | None, _, Some id -> state.serviceNames |> Map.tryFind id |> Option.defaultValue "Energy"
                 | _ -> "Energy"
@@ -2128,8 +2134,46 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                 |}
 
             let! model =
-                match setting.PowerDeviceList with
-                | Some plugs when plugs.Length > 0 ->
+                match setting.SensorList, setting.PowerDeviceList with
+                | Some picked, _ ->
+                    // Sensors: the picked Tapo hub sensors, one /sensors read for all of them.
+                    async {
+                        let key = $"sensors|{url}"
+                        keys.Add key
+
+                        let cached =
+                            match sensorResults.TryGetValue key with
+                            | true, value -> Some value
+                            | _ -> None
+
+                        let maxAge = max 1.0 (float state.updateInterval - 0.5)
+
+                        let stale =
+                            fresh.Contains context
+                            || cached
+                               |> Option.forall(fun (_, at) -> (DateTime.Now - at).TotalSeconds >= maxAge)
+
+                        if stale && url <> "" && not(energyInFlight.Contains key) then
+                            energyInFlight.Add key |> ignore
+                            let wantFresh = fresh.Contains context
+
+                            async {
+                                let! result = Sensors.fetch url wantFresh
+                                sensorResults[key] <- (result, DateTime.Now)
+                                energyInFlight.Remove key |> ignore
+                                postEnergyRedraw.Value()
+                            }
+                            |> Async.StartImmediate
+
+                        let fetched =
+                            if url = "" then
+                                Some(Error "Set the helper URL")
+                            else
+                                cached |> Option.map fst
+
+                        return Sensors.model title picked (if action.IsEncoder then 3 else 2) DateTime.Now fetched
+                    }
+                | None, Some plugs when plugs.Length > 0 ->
                     // Energy Total: the listed plugs added up.
                     async {
                         let title = label |> Option.defaultValue "Total"
@@ -2176,8 +2220,8 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
                             return shown title (readingsOf (Energy.total powers) off) off note
                     }
-                | Some _ -> async { return message "Add plugs" }
-                | None ->
+                | None, Some _ -> async { return message "Add plugs" }
+                | None, None ->
                     // A plug the helper reads itself, else (settings from before 1.15) a Homebridge accessory.
                     let query =
                         match setting.PowerDevice with
@@ -2227,15 +2271,31 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                 else
                     model
 
-            let signature = Energy.signature model
+            let isSensors = setting.SensorList.IsSome
+
+            let signature =
+                if isSensors then
+                    Sensors.signature model
+                else
+                    Energy.signature model
 
             if signature <> action.LastRendered then
                 if action.IsEncoder then
+                    let canvas =
+                        if isSensors then
+                            Sensors.renderDial model
+                        else
+                            Energy.renderDial model
+
                     state.replyAgent.Post
-                    <| PluginCommand.SetFeedback(context, box {| canvas = Energy.renderDial model |})
+                    <| PluginCommand.SetFeedback(context, box {| canvas = canvas |})
                 else
                     let image: Dto.SetImagePayload = {
-                        image = Energy.renderKey model
+                        image =
+                            (if isSensors then
+                                 Sensors.renderKey model
+                             else
+                                 Energy.renderKey model)
                         target = None
                         state = None
                     }
@@ -2264,31 +2324,36 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
         | Some action ->
             let setting = action.Setting
 
-            let title =
-                [
-                    setting.Label
-                    if setting.PowerDeviceList.IsNone then
-                        setting.PowerDeviceName
-                ]
-                |> List.choose id
-                |> List.tryFind(fun t -> t.Trim() <> "")
-                |> Option.defaultValue(if setting.PowerDeviceList.IsSome then "Total" else "Energy")
+            // Sensors keep their picture until the fresh read is back: no interim message.
+            let state =
+                if setting.SensorList.IsSome then
+                    state
+                else
+                    let title =
+                        [
+                            setting.Label
+                            if setting.PowerDeviceList.IsNone then
+                                setting.PowerDeviceName
+                        ]
+                        |> List.choose id
+                        |> List.tryFind(fun t -> t.Trim() <> "")
+                        |> Option.defaultValue(if setting.PowerDeviceList.IsSome then "Total" else "Energy")
 
-            box {|
-                title = title
-                readings = [||]
-                message = "Refreshing…"
-            |}
-            |> postEnergy state context action.IsEncoder
+                    box {|
+                        title = title
+                        readings = [||]
+                        message = "Refreshing…"
+                    |}
+                    |> postEnergy state context action.IsEncoder
 
-            energyRefreshing.Add context |> ignore
+                    energyRefreshing.Add context |> ignore
 
-            let state = {
-                state with
-                    energyActions =
-                        state.energyActions
-                        |> Map.add context { action with LastRendered = "" }
-            }
+                    {
+                        state with
+                            energyActions =
+                                state.energyActions
+                                |> Map.add context { action with LastRendered = "" }
+                    }
 
             return! renderEnergyWith (Set.singleton context) state
     }
@@ -2688,6 +2753,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     setting with
                         PowerDeviceList = Some [||]
                 }
+            // Sensors always draw as a list ("Pick sensors" while it is empty).
+            elif event.action = Domain.ActionName.Sensors && setting.SensorList.IsNone then
+                { setting with SensorList = Some [||] }
             else
                 setting
 

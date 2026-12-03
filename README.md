@@ -36,6 +36,8 @@ Added in this fork:
   - Press or tap to read it again at once.
 - **Energy Total**: tick several plugs and see their total watts, amps and kWh, and the average voltage.
 - **TV Status** (LG webOS): power, the current input or app (inputs can be renamed, reordered and hidden), picture mode, brightness, and badges for SCREEN OFF, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper. The badges stay on one row and shrink to fit.
+- **Sensors**: temperature and humidity of Tapo hub sensors (T310 / T315), with any number of sensors ticked (they take turns when too many to fit). When a ticked door sensor (T110) is open, the open doors are shown instead. Read through the helper from the Tapo hub.
+- **TV Status** (LG webOS): power, the current input or app (inputs can be renamed), picture mode, brightness, and badges for SCREEN OFF, SDR / HDR / DOLBY VISION, GAME (Game Optimizer, which ALLM switches to) and HGIG or DTM, through the helper. The badges stay on one row and shrink to fit.
   - Dial: tap to step through the pages:
     - **Status**: as above.
     - **Inputs**: press and turn to pick, release to switch (in a Dial Stack, 1.5 s after the dial stops).
@@ -48,7 +50,7 @@ The helper URL, user and password are set once for the whole plugin, like the Ho
 
 ## The helper
 
-Now Playing, Energy Meter, Energy Total and TV Status need a small helper on the Homebridge Mac:
+Now Playing, Energy Meter, Energy Total, Sensors and TV Status need a small helper on the Homebridge Mac:
 [tools/nowplaying-helper](tools/nowplaying-helper/README.md). It talks to the Apple TV
 with pyatv, reads the plugs directly and keeps a connection to LG TVs, because Homebridge UI's API does not pass these on.
 It can require a username and password (Basic auth). Setup and updating are in its README.

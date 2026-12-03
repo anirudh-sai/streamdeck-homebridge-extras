@@ -61,6 +61,18 @@ let loadPowerDevicesOnce(model: PiModel) =
     else
         Cmd.none
 
+/// Sensors: asks the helper for its hub sensors the first time the settings page has what it needs.
+let loadSensorsOnce(model: PiModel) =
+    if
+        model.ActionType = Some Domain.ActionName.Sensors
+        && model.Sensors.IsNone
+        && model.GlobalsLoaded
+        && Domain.helperBase (Some model.ServerInfo) model.ActionSetting <> ""
+    then
+        Cmd.ofMsg PiMsg.LoadSensors
+    else
+        Cmd.none
+
 /// TV Status: asks the helper for its TVs the first time the settings page has what it needs.
 let loadTvStatusesOnce(model: PiModel) =
     if
@@ -120,7 +132,12 @@ let update (msg: PiMsg) (model: PiModel) =
                 | None -> model'
 
         // Opening the settings page: ask the helper for its plugs (the list it already has, no new search).
-        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
+        model',
+        Cmd.batch [
+            loadPowerDevicesOnce model'
+            loadTvStatusesOnce model'
+            loadSensorsOnce model'
+        ]
     | PiMsg.GlobalSettingsReceived settings ->
         // Moving to the shared helper: the first action opened with its own helper settings
         // (from before 1.15.3) hands them to the shared settings.
@@ -155,10 +172,17 @@ let update (msg: PiMsg) (model: PiModel) =
             Cmd.ofMsg(PiMsg.Login false)
             loadPowerDevicesOnce model'
             loadTvStatusesOnce model'
+            loadSensorsOnce model'
         ]
     | PiMsg.ActionSettingReceived settings ->
         let model' = { model with ActionSetting = settings }
-        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
+
+        model',
+        Cmd.batch [
+            loadPowerDevicesOnce model'
+            loadTvStatusesOnce model'
+            loadSensorsOnce model'
+        ]
     | PiMsg.UpdateServerInfo serverInfo ->
         let model' = {
             model with
@@ -267,7 +291,13 @@ let update (msg: PiMsg) (model: PiModel) =
     | PiMsg.ResetLoading error -> { model with IsLoading = Error error }, Cmd.none
     | PiMsg.SelectActionType actionType ->
         let model' = { model with ActionType = actionType }
-        model', Cmd.batch [ loadPowerDevicesOnce model'; loadTvStatusesOnce model' ]
+
+        model',
+        Cmd.batch [
+            loadPowerDevicesOnce model'
+            loadTvStatusesOnce model'
+            loadSensorsOnce model'
+        ]
     | PiMsg.SelectAccessory uniqueId ->
         let model' = {
             model with
@@ -458,6 +488,42 @@ let update (msg: PiMsg) (model: PiModel) =
                     PowerDevicesLoading = true
             },
             Cmd.OfAsync.perform (fun () -> Energy.fetchPowerDevices url rescan) () PiMsg.SetPowerDevices
+    | PiMsg.LoadSensors ->
+        let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
+
+        if url = "" then
+            {
+                model with
+                    Sensors = Some(Error "Set the helper URL first")
+            },
+            Cmd.none
+        else
+            model, Cmd.OfAsync.perform (fun () -> Sensors.fetch url true) () PiMsg.SetSensors
+    | PiMsg.SetSensors result -> { model with Sensors = Some result }, Cmd.none
+    | PiMsg.ToggleSensorInList sensor ->
+        let current = model.ActionSetting.SensorList |> Option.defaultValue [||]
+
+        let list =
+            if current |> Array.exists(fun p -> p.Id = sensor.Id) then
+                current |> Array.filter(fun p -> p.Id <> sensor.Id)
+            else
+                Array.append current [|
+                    {
+                        Domain.PlugRef.Id = sensor.Id
+                        Domain.PlugRef.Name = sensor.Name
+                    }
+                |]
+
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        SensorList = Some list
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.LoadTvStatuses ->
         let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
 

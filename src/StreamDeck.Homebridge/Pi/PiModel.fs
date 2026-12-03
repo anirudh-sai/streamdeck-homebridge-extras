@@ -29,6 +29,8 @@ type PiModel = {
     PowerDevices: Result<Energy.PowerDevice[], string> option
     /// Energy: the helper is looking for plugs.
     PowerDevicesLoading: bool
+    /// Sensors: the Tapo hub sensors the helper reads (None: not asked yet).
+    Sensors: Result<Sensors.Sensor[], string> option
     /// TV Status: the TVs the helper reads (None: not asked yet).
     TvStatuses: Result<TvStatus.Tv[], string> option
 }
@@ -67,6 +69,9 @@ type PiMsg =
     | SelectPowerDevice of Energy.PowerDevice option
     | TogglePowerDeviceInList of Energy.PowerDevice
     | SelectKeyInput of inputId: int option
+    | LoadSensors
+    | SetSensors of Result<Sensors.Sensor[], string>
+    | ToggleSensorInList of Sensors.Sensor
     | LoadTvStatuses
     | SetTvStatuses of Result<TvStatus.Tv[], string>
     | SelectStatusTv of tvId: string option
@@ -102,6 +107,7 @@ let init isDevMode =
             ActionSetting = Domain.emptyActionSetting
             PowerDevices = None
             PowerDevicesLoading = false
+            Sensors = None
             TvStatuses = None
         }
 

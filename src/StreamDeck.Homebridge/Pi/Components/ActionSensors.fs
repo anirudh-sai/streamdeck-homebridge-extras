@@ -1,0 +1,127 @@
+module StreamDeck.Homebridge.PiActionSensors
+
+open Feliz
+open StreamDeck.SDK.Css
+open StreamDeck.SDK.Components
+open StreamDeck.Homebridge
+open StreamDeck.Homebridge.PiModel
+
+let private hint(text: string) =
+    Html.div [
+        prop.className SdPi.Item
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel ]
+            Html.div [
+                prop.className SdPi.ItemValue
+                prop.style [ style.color "#9e9e9e"; style.fontSize 11 ]
+                prop.text text
+            ]
+        ]
+    ]
+
+let private kindName(sensor: Sensors.Sensor) =
+    if sensor.Kind = "contact" then "door" else "temperature"
+
+/// One checkbox per sensor the helper reads; ticked ones are shown, in the order they were ticked.
+let private sensorChecklist (model: PiModel) (dispatch: PiMsg -> unit) =
+    let sensors =
+        match model.Sensors with
+        | Some(Ok sensors) -> sensors
+        | _ -> [||]
+
+    let listed = model.ActionSetting.SensorList |> Option.defaultValue [||]
+
+    // Sensors in the list that the helper does not offer now stay shown (and can be unticked).
+    let missing =
+        listed
+        |> Array.filter(fun p -> not(sensors |> Array.exists(fun s -> s.Id = p.Id)))
+        |> Array.map(fun p -> {
+            Sensors.Sensor.Id = p.Id
+            Sensors.Sensor.Name = p.Name
+            Sensors.Sensor.Kind = if model.Sensors.IsNone then "loading" else "not found now"
+            Sensors.Sensor.Temp = None
+            Sensors.Sensor.Unit = "celsius"
+            Sensors.Sensor.Humidity = None
+            Sensors.Sensor.Open = None
+            Sensors.Sensor.Online = true
+            Sensors.Sensor.LowBattery = false
+        })
+
+    Html.div [
+        prop.className SdPi.Item
+        prop.type' "checkbox"
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel; prop.text "Sensors" ]
+            Html.div [
+                prop.className SdPi.ItemValue
+                prop.children [
+                    for sensor in Array.append sensors missing do
+                        let id = $"sensor-{sensor.Id}"
+
+                        let kind =
+                            match sensor.Kind with
+                            | "climate"
+                            | "contact" -> kindName sensor
+                            | other -> other
+
+                        Html.span [
+                            prop.className "sdpi-item-child"
+                            prop.children [
+                                Html.input [
+                                    prop.id id
+                                    prop.type' "checkbox"
+                                    prop.isChecked(listed |> Array.exists(fun p -> p.Id = sensor.Id))
+                                    prop.onChange(fun (_: bool) -> dispatch <| PiMsg.ToggleSensorInList sensor)
+                                ]
+                                Html.label [
+                                    prop.htmlFor id
+                                    prop.children [ Html.span []; Html.text $"{sensor.Name} ({kind})" ]
+                                ]
+                            ]
+                        ]
+                ]
+            ]
+        ]
+    ]
+
+let private refreshButton (model: PiModel) (dispatch: PiMsg -> unit) = [
+    Html.div [
+        prop.className SdPi.Item
+        prop.children [
+            Html.div [ prop.className SdPi.ItemLabel ]
+            Html.button [
+                prop.className SdPi.ItemValue
+                prop.text "Refresh the list"
+                prop.onClick(fun _ -> dispatch PiMsg.LoadSensors)
+            ]
+        ]
+    ]
+
+    match model.Sensors with
+    | Some(Error error) -> Pi.message "caution" "orange" error
+    | Some(Ok [||]) ->
+        Pi.message
+            "caution"
+            "orange"
+            "The helper found no Tapo hub sensors. It needs the Tapo account login (as for the energy meters); check its log on the Mac."
+    | _ -> ()
+]
+
+let view (model: PiModel) (dispatch: PiMsg -> unit) = [
+    yield! PiActionNowPlaying.helperFields model dispatch
+
+    sensorChecklist model dispatch
+
+    yield! refreshButton model dispatch
+
+    Pi.input "Label" [
+        prop.placeholder "Sensors"
+        prop.value(model.ActionSetting.Label |> Option.defaultValue "")
+        prop.onChange(fun (value: string) ->
+            let label = if value.Trim() = "" then None else Some value
+            dispatch <| PiMsg.ChangeLabel label)
+    ]
+
+    hint
+        "Temperature and humidity of the ticked sensors; with more than fit, they take turns every few seconds. When a ticked door sensor is open, the open doors are shown instead. Read through the helper from the Tapo hub (T310 / T315 temperature and humidity, T110 door sensors). A press or tap reads the hub again."
+]

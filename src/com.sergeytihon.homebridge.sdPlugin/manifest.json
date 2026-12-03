@@ -259,6 +259,30 @@
     },
     {
       "Icon": "resources/pluginIcon",
+      "Name": "Sensors",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/sensors.json",
+        "TriggerDescription": {
+          "Push": "Refresh",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Temperature and humidity of Tapo hub sensors; shows the open doors instead when a door sensor is open (read through the helper).",
+      "UUID": "com.sergeytihon.homebridge.sensors"
+    },
+    {
+      "Icon": "resources/pluginIcon",
       "Name": "TV Status",
       "Controllers": [
         "Keypad",

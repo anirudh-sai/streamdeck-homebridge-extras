@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.20.0.0] - 2026-12-03
+
+- **Sensors** action (key or dial): temperature and humidity of Tapo hub sensors (T310 / T315), or the open doors instead when a door sensor (T110) is open
+  - Pick any number of sensors in the settings (ticked in order); more than fit take turns every 5 s, with page dots
+  - Door open: the strip turns to the open doors' names in red (DOOR OPEN / DOORS OPEN); all shut shows the climate again
+  - A press or tap reads the hub again. A sensor the hub reports offline is greyed; LOW BATT shows in red
+- Helper 1.20.0: reads the paired sensors of the Tapo hubs (H100, H110) with the same Tapo login as the energy meters, `GET /sensors`. The sensors are Matter / HomeKit only on the Homebridge side, so the hub's local API is the way in
+
 ## [1.19.5.0] - 2026-12-03
 
 - TV Status Input page: with the sound on eARC, the sound line names the device on the eARC port (HDMI 2): your name for that input, else the TV's

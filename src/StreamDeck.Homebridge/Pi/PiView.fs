@@ -38,6 +38,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                                 Html.option [ prop.value Domain.ActionName.Purifier; prop.text "Air Purifier" ]
                                 Html.option [ prop.value Domain.ActionName.Energy; prop.text "Energy Meter" ]
                                 Html.option [ prop.value Domain.ActionName.EnergyTotal; prop.text "Energy Total" ]
+                                Html.option [ prop.value Domain.ActionName.Sensors; prop.text "Sensors" ]
                                 Html.option [ prop.value Domain.ActionName.TvStatus; prop.text "TV Status" ]
                             ]
                             prop.onChange(fun value ->
@@ -56,6 +57,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                     | Some Domain.ActionName.Purifier -> yield! PiActionPurifier.view model dispatch
                     | Some Domain.ActionName.Energy -> yield! PiActionEnergy.view model dispatch
                     | Some Domain.ActionName.EnergyTotal -> yield! PiActionEnergy.totalView model dispatch
+                    | Some Domain.ActionName.Sensors -> yield! PiActionSensors.view model dispatch
                     | Some Domain.ActionName.TvStatus -> yield! PiActionTvStatus.view model dispatch
                     | Some ty -> Html.p [ prop.text $"Unsupported action type {ty}" ]
 

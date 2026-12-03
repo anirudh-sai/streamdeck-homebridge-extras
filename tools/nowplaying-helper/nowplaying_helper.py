@@ -89,7 +89,7 @@ from pyatv.interface import DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.19.0"
+HELPER_VERSION = "1.20.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -393,6 +393,7 @@ def power_of(data: dict, aid: int) -> dict:
 # Direct plug readings --------------------------------------------------------
 
 POWER_CACHE_SECONDS = 2  # one device read serves every action polling it at the same time
+SENSOR_CACHE_SECONDS = 5  # hub sensors report every ~16 s, so a short cache loses nothing
 POWER_RESCAN_SECONDS = 600  # how often to look for plugs again
 ENERGY_TODAY_SECONDS = 60  # Tapo's daily kWh changes slowly
 NO_READINGS = {"watts": None, "volts": None, "amps": None, "kwh": None}
@@ -461,7 +462,7 @@ class TapoPlug:
         self.sig = _sha256(b"ldk", local, remote, self.auth)[:28]
         self.session_at = time.monotonic()
 
-    async def call(self, session, method: str) -> dict:
+    async def call(self, session, method: str, params: dict | None = None) -> dict:
         async with self.lock:
             for attempt in (0, 1):
                 if self.key is None or time.monotonic() - self.session_at > 12 * 3600:
@@ -470,7 +471,7 @@ class TapoPlug:
                 seq = struct.pack(">i", self.seq)
                 cipher = Cipher(algorithms.AES(self.key), modes.CBC(self.iv + seq))
                 encryptor = cipher.encryptor()
-                body = encryptor.update(_pad(json.dumps({"method": method}).encode())) + encryptor.finalize()
+                body = encryptor.update(_pad(json.dumps({"method": method, **({"params": params} if params else {})}).encode())) + encryptor.finalize()
                 status, reply, _ = await self._post(
                     session, f"/app/request?seq={self.seq}", _sha256(self.sig, seq, body) + body, self.cookie
                 )
@@ -485,6 +486,16 @@ class TapoPlug:
                     raise PlugError(f"Tapo {method}: error {data.get('error_code')}")
                 return data.get("result") or {}
         raise PlugError("Tapo request failed")
+
+    async def children(self, session) -> list:
+        """A hub's paired devices (get_child_device_list, a page of 10 at a time)."""
+        found = []
+        while True:
+            page = await self.call(session, "get_child_device_list", {"start_index": len(found)})
+            batch = page.get("child_device_list") or []
+            found += batch
+            if not batch or len(found) >= int(page.get("sum", len(found))):
+                return found
 
     async def read(self, session) -> dict:
         try:
@@ -729,6 +740,10 @@ class PowerDevices:
         self.cache = {}  # id -> (time read, readings)
         self.scanned_at = None
         self.scan_lock = asyncio.Lock()
+        self.hubs = {}  # id -> {"name", "plug"}: Tapo hubs, whose paired sensors /sensors reads
+        self.sensor_cache = (float("-inf"), None)  # (time read, answer)
+        self.sensor_lock = asyncio.Lock()
+        self.hub_children = {}  # hub id -> its last good child list
 
     def _config(self) -> dict:
         try:
@@ -763,12 +778,13 @@ class PowerDevices:
             if login:
                 auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
                 known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
+                known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
+                hubs = {}
 
                 async def try_tapo(host):
                     plug = known.get(host) or TapoPlug(host, auth)
                     try:
                         info = await plug.call(session, "get_device_info")
-                        await plug.call(session, "get_energy_usage")  # only plugs that measure power
                     except Exception:
                         return None
                     try:
@@ -776,6 +792,13 @@ class PowerDevices:
                     except ValueError:
                         name = info.get("nickname") or ""
                     mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", host)).lower())
+                    if "HUB" in str(info.get("type", "")).upper():
+                        hubs[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "plug": plug}
+                        return None
+                    try:
+                        await plug.call(session, "get_energy_usage")  # only plugs that measure power
+                    except Exception:
+                        return None
                     return f"tapo:{mac}", {"name": name or f"Tapo {info.get('model')}", "kind": "Tapo", "model": info.get("model"), "plug": plug}
 
                 for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
@@ -785,6 +808,12 @@ class PowerDevices:
                 for key, device in self.devices.items():
                     if device["kind"] == "Tapo" and key not in found:
                         found[key] = device
+                # Same for a hub (its sensors are read through it).
+                for key, hub in self.hubs.items():
+                    hubs.setdefault(key, hub)
+                self.hubs = hubs
+                if hubs:
+                    LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
             else:
                 LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
 
@@ -885,6 +914,61 @@ class PowerDevices:
         readings = {"name": device["name"], **await device["plug"].read(session)}
         self.cache[device_id] = (time.monotonic(), readings)
         return readings
+
+
+    async def sensors(self, session, fresh: bool = False) -> dict:
+        """The temperature / humidity and door (contact) sensors paired with the Tapo hubs
+        (H100, H110...). One call per hub, kept for a few seconds for every action polling."""
+        async with self.sensor_lock:
+            read_at, answer = self.sensor_cache
+            if answer is not None and not fresh and time.monotonic() - read_at < SENSOR_CACHE_SECONDS:
+                return answer
+            sensors, failed = [], 0
+            for hub_id, hub in self.hubs.items():
+                try:
+                    children = await hub["plug"].children(session)
+                    self.hub_children[hub_id] = children
+                    stale = False
+                except Exception as exc:
+                    LOG.warning("Tapo hub %s: %s", hub["name"], exc)
+                    children, stale = self.hub_children.get(hub_id, []), True
+                    failed += 1
+                for child in children:
+                    category = str(child.get("category", ""))
+                    if "temp-hmdt" in category:
+                        kind = "climate"
+                    elif "contact" in category:
+                        kind = "contact"
+                    else:
+                        continue  # buttons, motion sensors...
+                    try:
+                        name = base64.b64decode(child.get("nickname", "")).decode()
+                    except ValueError:
+                        name = child.get("nickname") or ""
+                    sensors.append(
+                        {
+                            "id": f"tapo:{child.get('device_id')}",
+                            "name": name or child.get("model") or "Sensor",
+                            "kind": kind,
+                            "model": child.get("model"),
+                            "hub": hub["name"],
+                            "online": child.get("status") == "online" and not stale,
+                            "lowBattery": bool(child.get("at_low_battery")),
+                            "temp": child.get("current_temp") if kind == "climate" else None,
+                            "unit": child.get("temp_unit") or "celsius",
+                            "humidity": child.get("current_humidity") if kind == "climate" else None,
+                            "open": bool(child.get("open")) if kind == "contact" else None,
+                        }
+                    )
+            if self.hubs and failed == len(self.hubs) and not sensors:
+                raise PlugError("Tapo hub unreachable")
+            answer = {
+                "sensors": sorted(sensors, key=lambda s: (s["kind"], s["name"].lower())),
+                "hubs": len(self.hubs),
+                "scannedAt": self.scanned_at,
+            }
+            self.sensor_cache = (time.monotonic(), answer)
+            return answer
 
 
 # LG webOS TV status ----------------------------------------------------------
@@ -1316,6 +1400,20 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 pass
         return web.json_response(plugs.listing())
 
+    async def sensors(request):
+        if plugs.scanned_at is None:
+            async with plugs.scan_lock:  # the first scan is running: wait for it
+                pass
+        try:
+            return web.json_response(
+                await plugs.sensors(session_holder["plugs"], request.query.get("fresh") == "1")
+            )
+        except PlugError as exc:
+            return web.Response(status=502, text=str(exc))
+        except Exception as exc:
+            LOG.warning("Sensor read failed: %s", exc)
+            return web.Response(status=502, text="Hub unreachable")
+
     async def power(request):
         device_id = request.query.get("device")
         if device_id:
@@ -1377,6 +1475,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_post("/command/{name}", command)
     app.router.add_get("/power", power)
     app.router.add_get("/power/devices", power_devices)
+    app.router.add_get("/sensors", sensors)
     app.router.add_get("/tv", tv_status)
     app.router.add_post("/tv/input", tv_input)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
