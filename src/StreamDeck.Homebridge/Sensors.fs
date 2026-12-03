@@ -93,10 +93,12 @@ let comfort (fahrenheit: bool) (temp: float) (humidity: float option) =
         "Warm", "#ffb300"
     elif c < 18.0 then
         "Cold", "#4fc3f7"
+    elif c < 24.0 then
+        "Cool", "#81d4fa"
     else
         match humidity with
         | Some h when h >= 70.0 -> "Humid", "#4fc3f7"
-        | Some h when h < 30.0 -> "Dry", "#ffb300"
+        | Some h when h < 40.0 -> "Dry", "#ffb300"
         | _ -> "Comfortable", "#66bb6a"
 
 /// What to draw (the model for SensorsCanvas.js). picked: the sensors chosen in the settings,

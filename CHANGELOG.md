@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.22.2.0] - 2026-12-03
+
+- TV Status dial: the first (Status) screen shows only the input name, large. Turning the dial there changes the volume and shows it for 2 s. Picture mode, brightness, badges and volume are on the other pages; keys are unchanged
+- Sensors comfort: Cool below 24°, Dry below 40% humidity
+
 ## [1.22.1.0] - 2026-12-03
 
 - TV Status home (Status) page: turning the dial changes the volume (when Volume from is set), like the Volume page

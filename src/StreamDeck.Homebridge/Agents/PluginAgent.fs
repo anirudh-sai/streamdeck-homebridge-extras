@@ -2368,6 +2368,10 @@ let refreshEnergy (state: PluginInnerState) (context: string) =
 /// Draws each TV Status action from the latest /tv answer, fetching a new one in the
 /// background when it is stale (or forced: a press). Never waits on the network.
 /// The page a TV Status dial shows (keys always show the status).
+/// When a dial's volume was last turned on the Status page: the volume is shown for a moment.
+let private tvsVolumeFlash =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
 let private tvsPageName (action: TrackedAction) (context: string) =
     let pages =
         TvStatus.pages action.Setting.AccessoryId.IsSome action.Setting.StatusVolumeId.IsSome
@@ -2453,7 +2457,15 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
                 None
             | _ -> None
 
-        let page = tvsPageName action context
+        let page =
+            match tvsPageName action context with
+            | "status" when
+                (match tvsVolumeFlash.TryGetValue context with
+                 | true, until -> until > DateTime.Now
+                 | _ -> false)
+                ->
+                "volume"
+            | page -> page
 
         // Brightness from the Homebridge accessory picked for it (the TV's backlight bulb).
         let brightness =
@@ -3060,6 +3072,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             | None -> state
 
                         return! loop(renderPurifierActions state)
+                    | PluginEvent.Timer(_, "tvsvol") -> return! loop(renderTvStatus state)
                     | PluginEvent.Timer(_, "tvstatus") ->
                         tvStatusRedrawPending <- false
                         return! loop(renderTvStatus state)
@@ -3115,6 +3128,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 tvsPageName action event.context = "status"
                                 && action.Setting.StatusVolumeId.IsSome
                                 ->
+                                // The volume shows for a moment, then the input name again.
+                                tvsVolumeFlash[event.context] <- DateTime.Now + TimeSpan.FromSeconds 2.0
+                                scheduleTimer.Value event.context "tvsvol" 2100
                                 return! loop(turnTvVolume state event.context payload.ticks)
                             | _ -> return! loop state
                     | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.TvStatus ->

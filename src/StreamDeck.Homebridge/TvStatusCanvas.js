@@ -219,22 +219,10 @@ export function renderDial(model) {
     if (model.page === "volume") return levelDial(canvas, ctx, model, "VOLUME", "🔊", "#4fc3f7");
     if (model.page === "info") return infoDial(canvas, ctx, model);
 
-    // Brightness on top, volume under it, stacked at the right when both are shown.
-    let right = 0;
-    let line = model;
-    if (model.brightness && model.volume) {
-        ctx.textAlign = "right";
-        const texts = [`☀ ${model.brightness}`, `🔊 ${model.volume}`];
-        ctx.font = `600 12px ${FONT}`;
-        const widest = Math.max(...texts.map((t) => ctx.measureText(t).width));
-        texts.forEach((t, i) => legibleText(ctx, t, 194, 37 + i * 15, `600 12px ${FONT}`, "#d0d0d0"));
-        ctx.textAlign = "left";
-        right = widest + 10;
-        line = { ...model, brightness: "", volume: "" };
-    }
-    fittedText(ctx, model.input || "—", 8, 45, "bold", 22, 13, 184 - right, "#ffffff");
-    modeLine(ctx, line, 8, 60, 186 - right, 11);
-    drawChipRow(ctx, model.chips, 8, 67, 186, 11);
+    // The first screen is the input name alone, large; the rest is on the other pages.
+    ctx.textAlign = "center";
+    fittedText(ctx, model.input || "—", 100, 70, "bold", 42, 18, 184, "#ffffff");
+    ctx.textAlign = "left";
     return canvas.toDataURL("image/png");
 }
 
