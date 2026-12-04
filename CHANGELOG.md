@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.40.2.0] - 2026-12-04
+
+- Smart Panel alone on its page: Now Playing stays while something plays; with nothing playing the purifier panel stays while PM is above 50, else the sensor panel and the purifier panel take turns every 30 s. On top, for 10 s after the last update: the sensor panel when a door opens, motion starts or the scene changes; TV Status on a change of input, app, sound or picture badges (30 s with nothing playing); the purifier when PM goes above 50. In a power cut, the inverter
+
 ## [1.40.1.0] - 2026-12-04
 
 - Smart Panel alone on its page: the sensor panel and the air purifier panel take turns every 30 s; the purifier stays while PM is above 50

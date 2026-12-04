@@ -4015,6 +4015,10 @@ let private smartNewsSeconds = 10.0
 /// the air, a plug...) once what is shown has been on this long.
 let private smartNewsHoldSeconds = 15.0
 let private smartNewsAtOnce = set [ "scene"; "sensors"; "tvstatus" ]
+/// A lone Smart Panel: what flashes on top now, and until when.
+let mutable private smartFlashKind = ""
+let mutable private smartFlashUntil = DateTime.MinValue
+let mutable private smartAirWasPoor = false
 /// A lone Smart Panel: when each kind last had news, and the marks that tell of it.
 let private smartNewsAt = System.Collections.Generic.Dictionary<string, DateTime>()
 let mutable private smartNewsLive: string list = []
@@ -5258,32 +5262,35 @@ let private smartAssign(state: PluginInnerState) =
     if smartTvChangedAt <> tvMark && List.contains "tvstatus" live then
         smartNewsAt["tvstatus"] <- now
 
+    // Alone: flashes on top of what persists. A door opening, motion or a scene change: the
+    // sensor panel; a change on the TV: TV Status (30 s with nothing playing); the air going
+    // poor: the purifier. 10 s after the last update; the latest wins.
+    let playingNow = List.contains "nowplaying" live
+
+    let airPoor =
+        purifierLayoutFor state (smartSetting "purifier")
+        |> Option.bind(Purifier.pmHigh state.characteristics)
+        |> Option.exists(fun pm -> pm > smartAirKeepPm)
+
+    let flash kind seconds =
+        smartFlashKind <- kind
+        smartFlashUntil <- now.AddSeconds seconds
+
+    if smartSensorsUntil <> sensorsMark && smartSensorsUntil > now then
+        flash "sensors" smartNewsSeconds
+
+    if smartSceneUntil <> sceneMark && smartSceneUntil > now then
+        flash "sensors" smartNewsSeconds
+
+    if smartTvChangedAt <> tvMark && List.contains "tvstatus" live then
+        flash "tvstatus" (if playingNow then smartNewsSeconds else 30.0)
+
+    if airPoor && not smartAirWasPoor then
+        flash "purifier" smartNewsSeconds
+
+    smartAirWasPoor <- airPoor
     smartNewsMarks <- (smartSceneUntil, smartSensorsUntil, smartTvChangedAt)
-
-    // Alone: the power cut and Now Playing; news from elsewhere until 10 s after its last update:
-    // a scene, a sensor event or a TV change at once (a scene before its set confirmation shows),
-    // anything else once what is shown has been on for 15 s.
-    let news =
-        if panels.Length <> 1 then
-            None
-        else
-            let fresh =
-                smartNewsAt
-                |> Seq.filter(fun (KeyValue(k, at)) ->
-                    (now - at).TotalSeconds < smartNewsSeconds
-                    && List.contains k live
-                    && k <> "inverter")
-                |> Seq.sortByDescending(fun (KeyValue(_, at)) -> at)
-                |> Seq.map(fun (KeyValue(k, _)) -> k)
-                |> List.ofSeq
-
-            let held = (now - smartLoneSince).TotalSeconds >= smartNewsHoldSeconds
-
-            match fresh with
-            | k :: _ when smartNewsAtOnce.Contains k -> Some k
-            | _ when List.contains smartLoneNews fresh -> Some smartLoneNews
-            | k :: _ when k <> smartLoneShown && held -> Some k
-            | _ -> None
+    let news: string option = None
 
     smartLoneNews <- news |> Option.defaultValue ""
 
@@ -5682,6 +5689,42 @@ let private smartAssign(state: PluginInnerState) =
                     smartOrder[keyOf kind] <- p.Slot
                     smartDirty <- true
             | _ -> ()
+
+    // Alone: decided last, over anything else on the page (a Now Playing in a dial stack too).
+    // A flash on top; in a power cut the inverter; Now Playing while something plays; the
+    // purifier while the air is poor; else the sensor panel and the purifier in turn.
+    match panels with
+    | [ p ] ->
+        // Now Playing on a lone key too (its cover; a press plays / pauses), and even with a Now
+        // Playing elsewhere on the page.
+        let can k =
+            if k = "nowplaying" then
+                (smartSourceFor p.IsEncoder k).IsSome
+            else
+                available p k
+
+        let first = int(now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
+
+        let choice =
+            [
+                if now < smartFlashUntil then
+                    smartFlashKind
+                if List.contains "inverter" live then
+                    "inverter"
+                if playingNow then
+                    "nowplaying"
+                if airPoor then
+                    "purifier"
+                if first = 0 then "sensors" else "purifier"
+                if first = 0 then "purifier" else "sensors"
+                "aqi:0"
+            ]
+            |> List.tryFind can
+
+        match choice with
+        | Some k -> result[p.Context] <- k
+        | None -> ()
+    | _ -> ()
 
     match panels with
     | [ p ] ->
