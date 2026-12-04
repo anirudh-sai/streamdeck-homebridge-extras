@@ -5793,6 +5793,13 @@ let private smartAssign(state: PluginInnerState) =
                 if first = 0 then "purifier" else "sensors"
                 "aqi:0"
             ]
+            // On a dial the sensor panel is the scene dial (the sensor status at rest, the scene
+            // switcher on a turn), when there is a scene setup.
+            |> List.map(fun k ->
+                if k = "sensors" && p.IsEncoder && cfg.IsSome then
+                    "scene"
+                else
+                    k)
             |> List.tryFind can
 
         match choice with

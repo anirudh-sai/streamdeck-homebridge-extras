@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.6.0] - 2026-12-04
+
+- Smart Panel alone on a dial: the sensor panel is the scene dial again, so a turn switches the scene
+
 ## [1.42.5.0] - 2026-12-04
 
 - Smart Panel alone on its page: with nothing playing, the sensor panel and the purifier take turns every 30 s again (the purifier stays while PM is above 50)
