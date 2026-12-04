@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.4.0] - 2026-12-04
+
+- Table light: segment effects (the Tapo app's moods) are set the way the L930 strip accepts them (helper 1.27.3)
+
 ## [1.39.3.0] - 2026-12-04
 
 - Table light: only the Stream Deck on the helper's own Mac sets it up; one on another Mac is ignored and can no longer turn it off (helper 1.27.2)
