@@ -105,7 +105,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.27.3"
+HELPER_VERSION = "1.27.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -490,7 +490,9 @@ def power_of(data: dict, aid: int) -> dict:
 # Table light ------------------------------------------------------------------
 
 TABLE_POLL_SECONDS = 2
-TABLE_WINDOW_SECONDS = 120  # a scene's look may still be set this long after the scene is set
+TABLE_WINDOW_SECONDS = 180  # a scene's look may still be set this long after the scene changed
+TABLE_SETTLE_SECONDS = 3  # after the scene logic finished (lock off, scene set), before the look
+TABLE_NO_LOCK_SECONDS = 15  # the lock never seen: the look once the scene has been set this long
 
 
 def _short_type(value) -> str:
@@ -521,9 +523,11 @@ class TableAuto:
             self.setup = json.loads(self.file.read_text())
         except (OSError, ValueError):
             self.setup = {}
-        self.seen = None  # the scene set at the last poll ("" none; None: not read yet)
-        self.since = 0.0
+        self.seen = None  # the scene switch on at the last poll ("" none; None: not read yet)
+        self.since = 0.0  # when it came on
         self.handled = True
+        self.ran = False  # since then, the scene logic was seen running (lock on, or scene set off)
+        self.quiet_since = None  # since when it has been done (lock off, scene set on)
         self.warned = set()
         self.ignored = set()  # other machines whose setup was ignored (logged once)
 
@@ -582,18 +586,40 @@ class TableAuto:
         on = lambda ref: self._active(bridges, ref)
         scenes = self.setup.get("scenes", [])
         scenes_on = [s for s in scenes if on(s["ref"]) is True]
-        set_scene = ""
-        if len(scenes_on) == 1 and on(self.setup.get("set")) is not False and on(self.setup.get("executing")) is not True:
-            set_scene = scenes_on[0]["look"]
+        scene = scenes_on[0]["look"] if len(scenes_on) == 1 else ""
 
         now = time.monotonic()
-        if set_scene != self.seen:
-            # The scene already set when the helper starts is left alone.
-            self.handled = set_scene == "" or self.seen is None
-            self.seen = set_scene
+        if scene != self.seen:
+            # The scene already on when the helper starts is left alone.
+            self.handled = scene == "" or self.seen is None
+            self.seen = scene
             self.since = now
-        if self.handled or now - self.since > TABLE_WINDOW_SECONDS:
+            self.ran = False
+            self.quiet_since = None
+        if self.handled:
             return
+        if now - self.since > TABLE_WINDOW_SECONDS:
+            self.handled = True
+            return
+
+        # The look goes on only once the scene is completely set: the scene logic has run (its
+        # lock on, or "scene is set" off) and finished (lock off, "scene is set" on), plus a
+        # moment, so the scene's own lights do not overwrite it.
+        lock = self.setup.get("executing")
+        locked = on(lock) is True
+        is_set = on(self.setup.get("set")) is not False
+        if locked or not is_set:
+            self.ran = True
+            self.quiet_since = None
+            return
+        if self.quiet_since is None:
+            self.quiet_since = now
+        if self.ran:
+            if now - self.quiet_since < TABLE_SETTLE_SECONDS:
+                return
+        elif now - self.since < (TABLE_NO_LOCK_SECONDS if lock else TABLE_SETTLE_SECONDS):
+            return
+        set_scene = scene
 
         ready = (
             on(self.setup.get("supply")) is not False

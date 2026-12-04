@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.5.0] - 2026-12-04
+
+- Table light: the look is set only once the scene is completely set (the scene logic has run, its lock is off and the scene is set, plus 3 s), so the scene's own lights no longer overwrite it; once per scene change (helper 1.27.4)
+
 ## [1.39.4.0] - 2026-12-04
 
 - Table light: segment effects (the Tapo app's moods) are set the way the L930 strip accepts them (helper 1.27.3)
