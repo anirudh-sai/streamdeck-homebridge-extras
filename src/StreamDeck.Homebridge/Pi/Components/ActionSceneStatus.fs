@@ -412,7 +412,7 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     switchSelect all "Monitor priority" cfg.MonitorId (fun id -> change { cfg with MonitorId = id })
 
     hint
-        "Sleep: on in sleep mode (a bed shows next to the scene). Wake-up set: on while a wake-up is set (a sunrise shows). Work from Home: on while working from home (a briefcase shows). Monitor priority: on while the lights behind the monitor turn off by themselves (a monitor shows; greyed and slashed when off). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
+        "Sleep: on in sleep mode (a bed shows next to the scene). Wake-up set: on while a wake-up is set (a sunrise shows). Work from Home: on while working from home (a briefcase shows). Monitor priority: on while the lights behind the monitor turn off by themselves (a monitor shows). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
 
     heading "Auto On and time of day"
 

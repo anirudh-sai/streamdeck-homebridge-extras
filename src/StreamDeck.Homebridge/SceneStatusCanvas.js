@@ -10,7 +10,7 @@
 //   sleep    sleep mode on: a bed in the top corner
 //   wake     "set": a sunrise in the top corner; "unset" | "" nothing
 //   wfh      Work from Home on: a briefcase in the top corner
-//   monitor  "on": a monitor in the top corner; "off": the same, greyed and slashed; "" none
+//   monitor  "on": a monitor in the top corner; "off" | "" nothing (as Work from Home)
 //   autoOn   "on" | "off" | "" (not configured): an AUTO ON chip, green or red
 //   daypart  "day" | "night" | "": a DAY / NIGHT chip
 
@@ -178,7 +178,6 @@ function monitorGlyph(ctx, cx, cy, s, color, slashed) {
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
     if (model.monitor === "on") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR, false));
-    if (model.monitor === "off") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR_OFF, true));
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
     if (model.sleep) icons.push((g, c) => bedGlyph(g, c, c, s, SLEEP));
@@ -202,7 +201,7 @@ function cornerIcons(ctx, model, right, cy, s) {
 
 /** Keys: smaller icons when three or more share the corner. */
 function keyIconSize(model) {
-    const n = [model.monitor, model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
+    const n = [model.monitor === "on", model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
     return n >= 4 ? 13 : n >= 3 ? 15 : 18;
 }
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.41.1.0] - 2026-12-04
+
+- Monitor priority: the monitor shows only while it is on (off: no icon, as Work from Home)
+- Any change the scene screen shows (Auto On, day / night, sleep, wake-up, Work from Home, monitor priority, power, bedroom) counts as a scene change: the sensor panel's scene view and a lone Smart Panel show it, as for a scene change
+
 ## [1.41.0.0] - 2026-12-04
 
 - Scene setup: Monitor priority (a switch). A monitor shows in the top corner of Scene Status, the scene controller home and the sensor panel's scene view: blue when on (the lights behind the monitor turn off by themselves), grey and slashed when off

@@ -3066,7 +3066,10 @@ let private sensorWatch
                     cfg.BedroomOffId
                     cfg.SleepId
                     cfg.WakeId
+                    cfg.WfhId
                     cfg.MonitorId
+                    cfg.DayId
+                    cfg.NightId
                 ]
                 |> List.choose id
         ]
@@ -3079,9 +3082,11 @@ let private sensorWatch
                 | None -> $"{id}=?")
             |> String.concat ","
 
-        // A failure counts too (the lock held too long changes no switch).
+        // A failure counts too (the lock held too long changes no switch); Auto On (a lock or a
+        // switch) as the screen shows it.
         let failed = if sceneFailed state context then "|fail" else ""
-        sensorNews context "scene" "scene" (seen + failed) (fun _ _ -> true)
+        let autoOn = "|auto:" + SceneStatus.autoOnOf state.characteristics cfg
+        sensorNews context "scene" "scene" (seen + failed + autoOn) (fun _ _ -> true)
     | None -> ()
 
 let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
@@ -4673,14 +4678,34 @@ let private smartLive(state: PluginInnerState) =
                 c.TriggerId
             ]
 
+            // Anything else the scene screen shows: power, bedroom, sleep, wake-up, Work from
+            // Home, monitor priority, Auto On, day / night (not set up: no part in it).
+            let shown = [
+                c.SupplyId
+                c.BedroomOffId
+                c.SleepId
+                c.WakeId
+                c.WfhId
+                c.MonitorId
+                c.DayId
+                c.NightId
+            ]
+
+            let stateOf(id: string option) =
+                match on id with
+                | Some true -> "1"
+                | Some false -> "0"
+                | None -> "-"
+
             let seen =
-                ids
-                |> List.map(fun id ->
-                    match on id with
-                    | Some true -> "1"
-                    | Some false -> "0"
-                    | None -> "-")
-                |> String.concat ""
+                (ids |> List.map stateOf |> String.concat "")
+                + "|"
+                + (shown
+                   |> List.filter Option.isSome
+                   |> List.map stateOf
+                   |> String.concat "")
+                + "|"
+                + SceneStatus.autoOnOf state.characteristics c
 
             // Not the first full reading after a start (states still loading).
             if
