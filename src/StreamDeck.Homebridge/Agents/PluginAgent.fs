@@ -5499,34 +5499,6 @@ let private smartAssign(state: PluginInnerState) =
             | Some p -> give p kind
             | None -> ()
 
-    // Alone with nothing live: the sensor panel and the air quality, in turn.
-    match panels, free() with
-    | [ _ ], [ p ] ->
-        let turns =
-            if p.IsEncoder then
-                [ (if cfg.IsSome then "scene" else "sensors"); "purifier" ]
-            else
-                [ "sensors"; "purifier" ]
-
-        let airPoor =
-            purifierLayoutFor state (smartSetting "purifier")
-            |> Option.bind(Purifier.pmHigh state.characteristics)
-            |> Option.exists(fun pm -> pm > smartAirKeepPm)
-
-        let first =
-            if airPoor then
-                1
-            else
-                int(DateTime.Now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
-
-        match
-            [ turns[first]; turns[1 - first]; "aqi:0" ]
-            |> List.tryFind(fun k -> not(used.Contains k) && available p k)
-        with
-        | Some kind -> give p kind
-        | None -> ()
-    | _ -> ()
-
     // Idle: a panel's own choice first; then the most useful things for a key or a dial, with
     // panels already showing one of those keeping it.
     for p in free() do
@@ -5772,11 +5744,11 @@ let private smartAssign(state: PluginInnerState) =
     | [ p ] ->
         // Now Playing on a lone key too (its cover; a press plays / pauses), and even with a Now
         // Playing elsewhere on the page.
+        // Its own choice, whatever an earlier step gave it (nothing else is on the page).
         let can k =
-            if k = "nowplaying" then
-                (smartSourceFor p.IsEncoder k).IsSome
-            else
-                available p k
+            (k = "nowplaying" || smartSuits p k)
+            && not(deadInCut k)
+            && (smartSourceFor p.IsEncoder k).IsSome
 
         let first = int(now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
 

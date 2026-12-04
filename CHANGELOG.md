@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.3.0] - 2026-12-04
+
+- Smart Panel alone on its page: no longer flips between the sensor panel and the purifier every 30 s (an old rotation still ran underneath)
+
 ## [1.42.2.0] - 2026-12-04
 
 - Smart Panels: in a power cut no plug readings and no Power Circuit total (the sockets are off; the inverter stays)
