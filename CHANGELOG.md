@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.23.0] - 2026-12-05
+
+- Helper 1.28.1, table light: the same scene set again (a reset) puts the scene's look on again once it is set; when a look is not put on, the helper log says why (a power cut, or which needed switches were not on / off)
+
 ## [1.42.22.0] - 2026-12-05
 
 - Scene Status: a plugin reload no longer shows "Setting scene…" or restarts the time since the scene was set; only a real change of the scene switches does (the time is kept across reloads)
