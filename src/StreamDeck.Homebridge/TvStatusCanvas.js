@@ -175,10 +175,10 @@ function legibleText(ctx, text, x, y, font, color) {
     ctx.lineJoin = "round";
     // A dark outline and shadow: keys are transparent, over any wallpaper.
     ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,0.85)";
-    ctx.shadowBlur = 4;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.shadowColor = "rgba(0,0,0,0.7)";
+    ctx.shadowBlur = 3;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(0,0,0,0.4)";
     ctx.strokeText(text, x, y);
     ctx.restore();
     ctx.fillStyle = color;

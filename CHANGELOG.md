@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.42.5.0] - 2026-12-04
+
+- Smart Panel alone on its page: with nothing playing, the sensor panel and the purifier take turns every 30 s again (the purifier stays while PM is above 50)
+- Smart Panel alone on its page: with eARC on, a change of the volume fan picked in TV Status (its rotation speed) flashes TV Status, as the TV's own volume does
+- TV Status: lighter text outline (the heavy one made small text look dark and smudged)
+
 ## [1.42.4.0] - 2026-12-04
 
 - Smart Panel alone on its page: TV Status flashes on any change on the TV: on / off, the screen turning off or on, input, app, sound, picture badges and mode, mute and volume

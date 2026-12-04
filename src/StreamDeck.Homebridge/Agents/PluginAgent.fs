@@ -4013,6 +4013,7 @@ let private smartEventSeconds = 30.0
 let private smartTouchSeconds = 10.0
 /// A lone Smart Panel: the TV's state at the last look, and when it last changed.
 let mutable private smartTvKey = ""
+let mutable private smartAtvVolume = ""
 let mutable private smartTvChangedAt = DateTime.MinValue
 
 /// A lone Smart Panel: a change elsewhere shows this long after its last update...
@@ -4585,9 +4586,19 @@ let private smartLive(state: PluginInnerState) =
                 text t.PictureMode
                 text t.EArc
                 string t.Muted
-                (match t.Volume with
-                 | Some v -> string(int v)
-                 | None -> "")
+                // With eARC on the TV's volume stays put: the volume fan picked in TV Status
+                // (its rotation speed; else Now Playing's) instead.
+                (let atvVolume =
+                    tvSetting.StatusVolumeId
+                    |> Option.orElse (smartSetting "nowplaying").AccessoryId
+                    |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+
+                 atvVolume |> Option.iter(fun v -> smartAtvVolume <- string(int v))
+
+                 match t.EArc, t.Volume with
+                 | Some "on", _ -> "atv" + smartAtvVolume // the last known (a read may miss it)
+                 | _, Some v -> string(int v)
+                 | _ -> "")
                 text t.Input
                 text t.AtvApp
                 text t.SoundOutput
@@ -5777,8 +5788,9 @@ let private smartAssign(state: PluginInnerState) =
                     "nowplaying"
                 if airPoor then
                     "purifier"
-                "sensors"
-                "purifier"
+                // Else the sensor panel and the purifier take turns every 30 s.
+                if first = 0 then "sensors" else "purifier"
+                if first = 0 then "purifier" else "sensors"
                 "aqi:0"
             ]
             |> List.tryFind can
