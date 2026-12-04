@@ -4015,7 +4015,7 @@ let private smartTouchSeconds = 10.0
 let mutable private smartTvKey = ""
 let mutable private smartAtvVolume = ""
 let mutable private smartTvChangedAt = DateTime.MinValue
-/// The last TV change was the volume alone (Now Playing shows that already).
+/// The last TV change was mute or the volume alone (Now Playing shows those already).
 let mutable private smartTvVolumeOnly = false
 
 /// A lone Smart Panel: a change elsewhere shows this long after its last update...
@@ -4589,7 +4589,6 @@ let private smartLive(state: PluginInnerState) =
                 string t.ScreenOff
                 text t.PictureMode
                 text t.EArc
-                string t.Muted
                 text t.Input
                 text t.AtvApp
                 text t.SoundOutput
@@ -4598,7 +4597,7 @@ let private smartLive(state: PluginInnerState) =
                  | Some g -> string g
                  | None -> "")
                 text t.ToneMapping
-                // Last, the volume. With eARC on the TV's volume stays put: the volume fan picked in TV Status
+                // Last, mute and the volume (Now Playing shows both). With eARC on the TV's volume stays put: the volume fan picked in TV Status
                 // (its rotation speed; else Now Playing's) instead.
                 (let atvVolume =
                     tvSetting.StatusVolumeId
@@ -4607,10 +4606,12 @@ let private smartLive(state: PluginInnerState) =
 
                  atvVolume |> Option.iter(fun v -> smartAtvVolume <- string(int v))
 
-                 match t.EArc, t.Volume with
-                 | Some "on", _ -> "atv" + smartAtvVolume // the last known (a read may miss it)
-                 | _, Some v -> string(int v)
-                 | _ -> "")
+                 string t.Muted
+                 + ":"
+                 + match t.EArc, t.Volume with
+                   | Some "on", _ -> "atv" + smartAtvVolume // the last known (a read may miss it)
+                   | _, Some v -> string(int v)
+                   | _ -> "")
             ]
 
         if key <> smartTvKey then
@@ -5377,7 +5378,7 @@ let private smartAssign(state: PluginInnerState) =
     if smartSensorsUntil <> sensorsMark && smartSensorsUntil > now then
         smartNewsAt["sensors"] <- now
 
-    // A volume change alone, with Now Playing on screen: it shows the volume already.
+    // Mute or the volume alone, with Now Playing on screen: it shows those already.
     let volumeOnNowPlaying =
         smartTvVolumeOnly
         && (smartLoneShown = "nowplaying"

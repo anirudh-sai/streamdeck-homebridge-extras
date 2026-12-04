@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.10.0] - 2026-12-04
+
+- Smart Panels: muting or unmuting no longer brings up TV Status while Now Playing is on screen either (it shows mute already)
+
 ## [1.42.9.0] - 2026-12-04
 
 - Smart Panels: a volume change alone no longer brings up TV Status while Now Playing is on screen (it shows the volume already)
