@@ -5084,6 +5084,9 @@ let private smartNowPlayingKeys(panels: SmartPanelInfo list) =
 /// important things go to the lowest slots, controls to dials and readings to keys; a panel
 /// already showing one of them keeps it (no shuffling); a panel touched in the last 10 s keeps
 /// what it shows; no two show the same thing.
+/// The Smart Panels acting as the layout key now (set to it, and not alone on their page).
+let private smartSwitches = System.Collections.Generic.HashSet<string>()
+
 let private smartAssign(state: PluginInnerState) =
     let now = DateTime.Now
 
@@ -5092,7 +5095,18 @@ let private smartAssign(state: PluginInnerState) =
         |> Seq.sortBy(fun p -> p.Slot, p.Context)
         |> List.ofSeq
 
-    let switches, panels = all |> List.partition(fun p -> p.Idle = "switch")
+    // A layout key alone on its page has nothing to switch: it shows things like any panel.
+    let switches, panels =
+        if all.Length = 1 then
+            [], all
+        else
+            all |> List.partition(fun p -> p.Idle = "switch")
+
+    smartSwitches.Clear()
+
+    for p in switches do
+        smartSwitches.Add p.Context |> ignore
+
     let cfg = sharedScene state
 
     let result = System.Collections.Generic.Dictionary<string, string>()
@@ -5816,16 +5830,14 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
         // The layout key: a press moves to the next layout.
         let switchPressed(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with
-            | true, p when p.Idle = "switch" ->
+            | true, _ when smartSwitches.Contains e.context ->
                 smartLayout <- (smartLayout + 1) % smartLayouts.Length
                 agent.Value.Post(PluginEvent.Timer("", "smart"))
                 true
             | _ -> false
 
         let isSwitch(e: Dto.Event) =
-            match smartPanels.TryGetValue e.context with
-            | true, p -> p.Idle = "switch"
-            | _ -> false
+            smartSwitches.Contains e.context
 
         let sceneResting(e: Dto.Event) =
             match smartPanels.TryGetValue e.context with

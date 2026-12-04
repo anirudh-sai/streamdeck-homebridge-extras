@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.7.0] - 2026-12-04
+
+- Smart Panel: a panel set to the layout key that is alone on its page shows things like any other panel (there is nothing to switch)
+
 ## [1.39.6.0] - 2026-12-04
 
 - Smart Panel: Now Playing gives up its panel 15 s after playback pauses or stops (was 10 minutes)
