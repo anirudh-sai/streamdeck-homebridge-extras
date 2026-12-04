@@ -5856,12 +5856,12 @@ let private smartAssign(state: PluginInnerState) =
 
                     "inverter"
                 // Poor air while something plays: Now Playing and the purifier's air page (PM2.5,
-                // PM10) take turns every 10 s.
+                // PM10) take turns, 30 s each.
                 if
                     playingNow
                     && airPoor
                     && now >= smartAirSwapHold
-                    && int(now.TimeOfDay.TotalSeconds / 10.0) % 2 = 1
+                    && int(now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2 = 1
                 then
                     if p.IsEncoder then "purifierair" else "aqi:1"
 

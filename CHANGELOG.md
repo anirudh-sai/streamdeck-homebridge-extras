@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.17.0] - 2026-12-04
+
+- Smart Panel alone on its page: while something plays and the air is poor, Now Playing and the purifier's air page take turns 30 s each
+
 ## [1.42.16.0] - 2026-12-04
 
 - Smart Panel alone on a dial: while something plays, a turn on anything but Now Playing (the purifier's air page, a flash, the inverter) goes back to Now Playing and keeps it for a minute; the scene dial still turns to the scene switcher
