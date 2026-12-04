@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.19.0] - 2026-12-05
+
+- Now Playing: smoother title scrolling on the dial and the 2×2 cover keys (even whole-pixel steps; each frame only redraws the title, over the rest drawn once)
+
 ## [1.42.18.0] - 2026-12-05
 
 - Now Playing: on the 2×2 cover keys a title too long to fit scrolls through once across the bottom keys, as on the dial

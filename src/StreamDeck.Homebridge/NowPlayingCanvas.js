@@ -429,12 +429,71 @@ const TITLE_X = 78;
 const TITLE_W = 200 - TITLE_X - 6;
 const TITLE_FONT = `bold 15px ${FONT}`;
 const SCROLL_HOLD_MS = 1200; // title sits still this long before scrolling
-const SCROLL_SPEED = 32; // pixels per second
 const SCROLL_GAP = 36; // space between the end of the title and its repeat
-const SCROLL_FRAME_MS = 50;
+// Even steps of whole pixels (about 32 px a second): a late frame slows the scroll a little
+// rather than making it jump.
+const SCROLL_FRAME_MS = 62;
+const SCROLL_STEP = 2;
+const SCROLL_HOLD_TICKS = Math.ceil(SCROLL_HOLD_MS / SCROLL_FRAME_MS);
+
+// Scrolling frames: everything but the title is drawn once (it changes about once a second,
+// with the progress), and the title once into a strip with its repeat; a frame only stacks the
+// two, so each one is quick and the scroll keeps an even pace.
+const SCROLL_PAD = 6; // room for the title's halo in its strip
+const scrollLayers = new Map(); // key -> canvas (backgrounds and title strips)
+
+function cachedLayer(key, draw) {
+    let layer = scrollLayers.get(key);
+    if (!layer) {
+        if (scrollLayers.size > 12) scrollLayers.clear();
+        layer = draw();
+        scrollLayers.set(key, layer);
+    }
+    return layer;
+}
+
+/** The title and its repeat (repeatAt further on), white with its halo, baseline at y. */
+function titleStrip(title, font, h, y, repeatAt) {
+    return cachedLayer(`strip|${font}|${h}|${y}|${repeatAt}|${title}`, () => {
+        const [canvas, ctx] = newCanvas(Math.ceil(repeatAt * 2 + SCROLL_PAD * 2), h);
+        ctx.font = font;
+        ctx.fillStyle = "#ffffff";
+        withShadow(ctx, () => {
+            ctx.fillText(title, SCROLL_PAD, y);
+            ctx.fillText(title, SCROLL_PAD + repeatAt, y);
+        });
+        return canvas;
+    });
+}
+
+/** A scroll frame: the background, then the strip shifted left by offset (whole pixels), clipped to the column. */
+function scrollFrame(bg, strip, x, top, w, h, offset) {
+    const [canvas, ctx] = newCanvas(bg.width, bg.height);
+    ctx.drawImage(bg, 0, 0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, top, w, h);
+    ctx.clip();
+    ctx.drawImage(strip, x - SCROLL_PAD - Math.round(offset), top);
+    ctx.restore();
+    return canvas;
+}
 
 /** Dial strip, with the title shifted left by titleOffset pixels (0 = static, ellipsised). */
 function drawDial(info, art, icon, titleOffset) {
+    if (titleOffset > 0 && !statusMessage(info)) {
+        const bg = cachedLayer(`dial|${signature(info, 200)}|${!!art}|${!!icon}`, () => drawDialCanvas(info, art, icon, null));
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.font = TITLE_FONT;
+        const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP;
+        const strip = titleStrip(info.title, TITLE_FONT, 30, 21, repeatAt);
+        return scrollFrame(bg, strip, TITLE_X, 0, TITLE_W + 4, 30, titleOffset).toDataURL("image/png");
+    }
+    return drawDialCanvas(info, art, icon, titleOffset).toDataURL("image/png");
+}
+
+/** The dial strip as a canvas; titleOffset null: without the title (a scroll's background). */
+function drawDialCanvas(info, art, icon, titleOffset) {
     const [canvas, ctx] = newCanvas(200, 100);
 
     const message = statusMessage(info);
@@ -443,7 +502,7 @@ function drawDial(info, art, icon, titleOffset) {
         const x = info.app ? 70 : 12;
         drawText(ctx, info.app || "Apple TV", x, 45, 200 - x - 8, `bold 15px ${FONT}`, "#ffffff");
         drawText(ctx, message, x, 65, 200 - x - 8, `13px ${FONT}`, "#9e9e9e");
-        return canvas.toDataURL("image/png");
+        return canvas;
     }
 
     // Artwork, or the app icon when the item has none.
@@ -470,23 +529,7 @@ function drawDial(info, art, icon, titleOffset) {
     }
 
     // Text spans the artwork's height (y 6-68): title at the top, app name at the bottom.
-    if (titleOffset > 0) {
-        // Mid-scroll: the full title and its repeat, clipped to the text column.
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(TITLE_X, 0, TITLE_W + 4, 30);
-        ctx.clip();
-        ctx.font = TITLE_FONT;
-        ctx.fillStyle = "#ffffff";
-        const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP;
-        withShadow(ctx, () => {
-            ctx.fillText(info.title, TITLE_X - titleOffset, 21);
-            ctx.fillText(info.title, TITLE_X - titleOffset + repeatAt, 21);
-        });
-        ctx.restore();
-    } else {
-        drawText(ctx, info.title, TITLE_X, 21, TITLE_W, TITLE_FONT, "#ffffff");
-    }
+    if (titleOffset !== null) drawText(ctx, info.title, TITLE_X, 21, TITLE_W, TITLE_FONT, "#ffffff");
     const second = details(info);
     if (second) drawText(ctx, second, TITLE_X, 42, TITLE_W, `13px ${FONT}`, "#e6e6e6");
     // App name, with the TV volume at the right end of the same line.
@@ -530,7 +573,7 @@ function drawDial(info, art, icon, titleOffset) {
         ctx.textAlign = "left";
     }
 
-    return canvas.toDataURL("image/png");
+    return canvas;
 }
 
 /** How far the title must travel to come back round to the start, or 0 if it fits. */
@@ -564,8 +607,7 @@ const lastTitles = new Map(); // context -> title
 const scrolls = new Map(); // context -> { info, base, started, distance, onFrame, stop, busy }
 
 function scrollOffset(scroll) {
-    const elapsed = Date.now() - scroll.started - SCROLL_HOLD_MS;
-    return Math.max(0, Math.min(scroll.distance, (elapsed * SCROLL_SPEED) / 1000));
+    return scroll.offset;
 }
 
 function stopScroll(context) {
@@ -581,7 +623,12 @@ async function scrollTick(context) {
     if (!scroll || scroll.busy) return;
     scroll.busy = true;
     try {
-        const offset = scrollOffset(scroll);
+        if (scroll.hold > 0) {
+            scroll.hold--;
+            return;
+        }
+        scroll.offset = Math.min(scroll.distance, scroll.offset + SCROLL_STEP);
+        const offset = scroll.offset;
         const done = offset >= scroll.distance;
         if (done) stopScroll(context);
         const [art, icon] = await loadImages(scroll.info, scroll.base);
@@ -606,7 +653,7 @@ export async function renderDial(info, baseUrl, context, onFrame) {
         stopScroll(context);
         const distance = scrollDistance(showing);
         if (distance > 0 && onFrame) {
-            const scroll = { info, base, started: Date.now(), distance, onFrame, busy: false, stop: () => {} };
+            const scroll = { info, base, offset: 0, hold: SCROLL_HOLD_TICKS, distance, onFrame, busy: false, stop: () => {} };
             scroll.stop = workerTicker(SCROLL_FRAME_MS, () => scrollTick(context));
             scrolls.set(context, scroll);
         }
@@ -695,11 +742,10 @@ export function keySignature(info, display, command, seconds) {
 const TILE_TITLE_X = 12;
 const TILE_TITLE_W = 264;
 const TILE_TITLE_FONT = `bold 30px ${FONT}`;
-const TILE_SCROLL_SPEED = 64; // cover pixels per second (a key is half the cover)
-const TILE_FRAME_MS = 80;
-let tileStart = { title: null, started: 0 };
+const TILE_STEP = 4; // cover pixels a frame (2 on a key)
+// One scroll for the cover: its bottom keys (keys) move in step, frame by frame.
+let tileScroll = null; // { title, distance, offset, hold, keys: Map(context -> { info, base, part, onFrame }), stop, busy }
 const lastTileTitles = new Map(); // context -> title
-const tileScrolls = new Map(); // context -> { info, base, part, onFrame, stop, busy }
 
 function tileDistance(title) {
     if (!title) return 0;
@@ -710,31 +756,36 @@ function tileDistance(title) {
 }
 
 function tileOffset(title) {
-    const distance = tileDistance(title);
-    if (!distance || tileStart.title !== title) return 0;
-    const elapsed = Date.now() - tileStart.started - SCROLL_HOLD_MS;
-    const offset = (elapsed * TILE_SCROLL_SPEED) / 1000;
-    return offset >= distance ? 0 : Math.max(0, offset);
+    return tileScroll && tileScroll.title === title ? tileScroll.offset : 0;
 }
 
 function stopTileScroll(context) {
-    const scroll = tileScrolls.get(context);
-    if (scroll) {
-        scroll.stop();
-        tileScrolls.delete(context);
+    if (!tileScroll) return;
+    tileScroll.keys.delete(context);
+    if (tileScroll.keys.size === 0) {
+        tileScroll.stop();
+        tileScroll = null;
     }
 }
 
-async function tileTick(context) {
-    const scroll = tileScrolls.get(context);
+async function tileTick() {
+    const scroll = tileScroll;
     if (!scroll || scroll.busy) return;
+    if (scroll.hold > 0) {
+        scroll.hold--;
+        return;
+    }
     scroll.busy = true;
     try {
-        const title = scroll.info.title;
-        const elapsed = Date.now() - tileStart.started - SCROLL_HOLD_MS;
-        const done = tileStart.title !== title || (elapsed * TILE_SCROLL_SPEED) / 1000 >= tileDistance(title);
-        if (done) stopTileScroll(context);
-        scroll.onFrame(await renderTile(scroll.info, scroll.base, scroll.part, done ? 0 : tileOffset(title)));
+        scroll.offset = Math.min(scroll.distance, scroll.offset + TILE_STEP);
+        const done = scroll.offset >= scroll.distance;
+        if (done) {
+            scroll.stop();
+            if (tileScroll === scroll) tileScroll = null;
+        }
+        const keys = [...scroll.keys.values()];
+        const frames = await Promise.all(keys.map((k) => renderTile(k.info, k.base, k.part, done ? 0 : scroll.offset)));
+        keys.forEach((k, i) => k.onFrame(frames[i]));
     } finally {
         scroll.busy = false;
     }
@@ -750,19 +801,22 @@ export async function renderKeyFor(info, baseUrl, display, command, seconds, con
         if (context && onFrame && part[1] === 144 && showing !== lastTileTitles.get(context)) {
             lastTileTitles.set(context, showing);
             stopTileScroll(context);
-            if (tileDistance(showing) > 0) {
-                // A new title (or the same one played again): both bottom keys start together.
-                if (tileStart.title !== showing || Date.now() - tileStart.started > 5000) {
-                    tileStart = { title: showing, started: Date.now() };
+            const distance = tileDistance(showing);
+            if (distance > 0) {
+                // A new title (or the same one played again): a new scroll; the other bottom
+                // key joins it.
+                if (!tileScroll || tileScroll.title !== showing) {
+                    if (tileScroll) tileScroll.stop();
+                    const scroll = { title: showing, distance, offset: 0, hold: SCROLL_HOLD_TICKS, keys: new Map(), busy: false, stop: () => {} };
+                    scroll.stop = workerTicker(SCROLL_FRAME_MS, tileTick);
+                    tileScroll = scroll;
                 }
-                const scroll = { info, base: baseUrl, part, onFrame, busy: false, stop: () => {} };
-                scroll.stop = workerTicker(TILE_FRAME_MS, () => tileTick(context));
-                tileScrolls.set(context, scroll);
+                tileScroll.keys.set(context, { info, base: baseUrl, part, onFrame });
             }
         }
-        const scroll = context ? tileScrolls.get(context) : null;
-        if (scroll) scroll.info = info; // keep progress and play state current while scrolling
-        return renderTile(info, baseUrl, part, scroll ? tileOffset(info.title) : 0);
+        const key = context && tileScroll ? tileScroll.keys.get(context) : null;
+        if (key) key.info = info; // keep progress and play state current while scrolling
+        return renderTile(info, baseUrl, part, key ? tileOffset(info.title) : 0);
     }
     return renderKey(info, baseUrl);
 }
@@ -771,6 +825,25 @@ export async function renderKeyFor(info, baseUrl, display, command, seconds, con
 async function renderTile(info, baseUrl, [sx, sy], titleOffset = 0) {
     const base = trimBase(baseUrl);
     const [art, icon] = info.reachable ? await loadImages(info, base) : [null, null];
+    let big;
+    if (titleOffset > 0 && !statusMessage(info)) {
+        const bg = cachedLayer(`tile|${signature(info, 288)}|${info.videoFormat || ""}|${!!art}|${!!icon}`, () => drawCoverCanvas(info, art, icon, null));
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.font = TILE_TITLE_FONT;
+        const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP * 2;
+        const strip = titleStrip(info.title, TILE_TITLE_FONT, 50, 40, repeatAt);
+        big = scrollFrame(bg, strip, TILE_TITLE_X, 200, TILE_TITLE_W + 4, 50, titleOffset);
+    } else {
+        big = drawCoverCanvas(info, art, icon, titleOffset);
+    }
+
+    const [canvas, key] = newCanvas(144, 144);
+    key.drawImage(big, sx, sy, 144, 144, 0, 0, 144, 144);
+    return canvas.toDataURL("image/png");
+}
+
+/** The whole 288 x 288 cover; titleOffset null: without the title (a scroll's background). */
+function drawCoverCanvas(info, art, icon, titleOffset) {
     const [big, ctx] = newCanvas(288, 288);
 
     const message = statusMessage(info);
@@ -803,23 +876,7 @@ async function renderTile(info, baseUrl, [sx, sy], titleOffset = 0) {
         drawFormatBadge(ctx, format, 14, 26, { right: paused ? 236 : 278, maxWidth: paused ? 88 : 130 });
 
         // Title and details run across both bottom keys.
-        if (titleOffset > 0) {
-            // Mid-scroll: the full title and its repeat, clipped to the text column.
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(TILE_TITLE_X, 200, TILE_TITLE_W + 4, 50);
-            ctx.clip();
-            ctx.font = TILE_TITLE_FONT;
-            ctx.fillStyle = "#ffffff";
-            const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP * 2;
-            withShadow(ctx, () => {
-                ctx.fillText(info.title, TILE_TITLE_X - titleOffset, 240);
-                ctx.fillText(info.title, TILE_TITLE_X - titleOffset + repeatAt, 240);
-            });
-            ctx.restore();
-        } else {
-            drawText(ctx, info.title, TILE_TITLE_X, 240, TILE_TITLE_W, TILE_TITLE_FONT, "#ffffff");
-        }
+        if (titleOffset !== null) drawText(ctx, info.title, TILE_TITLE_X, 240, TILE_TITLE_W, TILE_TITLE_FONT, "#ffffff");
         drawText(ctx, details(info), 12, 268, 264, `22px ${FONT}`, "#d0d0d0");
 
         const p = progress(info);
@@ -831,9 +888,7 @@ async function renderTile(info, baseUrl, [sx, sy], titleOffset = 0) {
         }
     }
 
-    const [canvas, key] = newCanvas(144, 144);
-    key.drawImage(big, sx, sy, 144, 144, 0, 0, 144, 144);
-    return canvas.toDataURL("image/png");
+    return big;
 }
 
 /** Circular arrow with the seconds inside, like the Apple TV remote's skip buttons. */
