@@ -130,6 +130,8 @@ type View = {
     wake: string
     /// Work from Home is on (a briefcase in the top corner).
     wfh: bool
+    /// Monitor priority: "on" (a monitor), "off" (a greyed, slashed monitor) or "" (not set up).
+    monitor: string
     /// Auto On: "on" (a green lock), "off" (a red open lock) or "" (not configured).
     autoOn: string
     /// "day" | "night" | "": a DAY / NIGHT chip.
@@ -288,6 +290,11 @@ let evaluate
         sleep = sleep
         wake = wake
         wfh = on cfg.WfhId = Some true
+        monitor =
+            match on cfg.MonitorId with
+            | Some true -> "on"
+            | Some false -> "off"
+            | None -> ""
         autoOn = autoOnOf characteristics cfg
         daypart = daypartOf characteristics cfg
     }
@@ -365,6 +372,7 @@ type ControlModel = {
     sleep: bool
     wake: string
     wfh: bool
+    monitor: string
     autoOn: string
     daypart: string
 }
@@ -386,6 +394,7 @@ let private emptyControl = {
     sleep = false
     wake = ""
     wfh = false
+    monitor = ""
     autoOn = ""
     daypart = ""
 }

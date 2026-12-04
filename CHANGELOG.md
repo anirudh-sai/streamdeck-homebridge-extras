@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.41.0.0] - 2026-12-04
+
+- Scene setup: Monitor priority (a switch). A monitor shows in the top corner of Scene Status, the scene controller home and the sensor panel's scene view: blue when on (the lights behind the monitor turn off by themselves), grey and slashed when off
+
 ## [1.40.3.0] - 2026-12-04
 
 - Smart Panel alone on its page: in a power cut the inverter total stays; while something plays, it and Now Playing take turns every 10 s (flashes still show on top)

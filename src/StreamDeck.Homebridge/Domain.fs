@@ -148,6 +148,8 @@ and SceneConfig = {
     NightId: string option
     /// On while working from home.
     WfhId: string option
+    /// Monitor priority: on while the lights behind the monitor turn off by themselves.
+    MonitorId: string option
     /// Table light: the helper's Tapo light set to each scene's saved look when that scene is set.
     TableLightId: string option
     /// Table light: accessories that must be on (or detecting) for the look to be set.
@@ -208,6 +210,7 @@ let emptySceneConfig = {
     DayId = None
     NightId = None
     WfhId = None
+    MonitorId = None
     TableLightId = None
     TableNeedOn = None
     TableNeedOff = None

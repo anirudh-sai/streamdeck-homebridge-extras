@@ -10,6 +10,7 @@
 //   sleep    sleep mode on: a bed in the top corner
 //   wake     "set": a sunrise in the top corner; "unset" | "" nothing
 //   wfh      Work from Home on: a briefcase in the top corner
+//   monitor  "on": a monitor in the top corner; "off": the same, greyed and slashed; "" none
 //   autoOn   "on" | "off" | "" (not configured): an AUTO ON chip, green or red
 //   daypart  "day" | "night" | "": a DAY / NIGHT chip
 
@@ -33,6 +34,8 @@ const SUB = { grey: GREY, blue: "#409cff", red: "#ff6961" };
 const SLEEP = "#5ad8cc"; // teal, as the Sleep focus
 const WAKE = "#ff9f0a"; // orange, as Wake Up
 const WFH = "#ffcc00"; // yellow
+const MONITOR = "#0a84ff"; // blue
+const MONITOR_OFF = "#8e8e93"; // system grey
 const AUTO_ON = "#34c759";
 const AUTO_OFF = "#ff453a";
 const DAY = "#ffd60a";
@@ -130,12 +133,52 @@ function briefcaseGlyph(ctx, cx, cy, s, color) {
 }
 
 /**
+ * Monitor (display): a rounded screen on a short stand and foot. Off (monitor priority off):
+ * grey, with a slash cut through it, like the iOS ".slash" symbols.
+ */
+function monitorGlyph(ctx, cx, cy, s, color, slashed) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    // Screen, with its face cut out to leave a bezel.
+    rounded(ctx, x, y + s * 0.1, s, s * 0.62, s * 0.1);
+    ctx.globalCompositeOperation = "destination-out";
+    rounded(ctx, x + s * 0.1, y + s * 0.19, s * 0.8, s * 0.44, s * 0.04);
+    ctx.globalCompositeOperation = "source-over";
+    // Stand and foot.
+    ctx.fillRect(cx - s * 0.06, y + s * 0.72, s * 0.12, s * 0.12);
+    rounded(ctx, cx - s * 0.24, y + s * 0.82, s * 0.48, s * 0.08, s * 0.04);
+    if (slashed) {
+        const w = Math.max(1.4, s * 0.1);
+        ctx.lineCap = "round";
+        // A gap around the slash, then the slash.
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.lineWidth = w * 2.6;
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.06, y + s * 0.04);
+        ctx.lineTo(x + s * 0.94, y + s * 0.96);
+        ctx.stroke();
+        ctx.globalCompositeOperation = "source-over";
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.06, y + s * 0.04);
+        ctx.lineTo(x + s * 0.94, y + s * 0.96);
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+/**
  * The home state icons in the top corner, right-aligned to right: Work from Home, Wake-up set,
  * Sleep. Each icon is drawn on its own canvas (cut-outs stay inside it). Returns the width
  * they take (0 for none).
  */
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
+    if (model.monitor === "on") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR, false));
+    if (model.monitor === "off") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR_OFF, true));
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
     if (model.sleep) icons.push((g, c) => bedGlyph(g, c, c, s, SLEEP));
@@ -159,8 +202,8 @@ function cornerIcons(ctx, model, right, cy, s) {
 
 /** Keys: smaller icons when three or more share the corner. */
 function keyIconSize(model) {
-    const n = [model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
-    return n >= 3 ? 15 : 18;
+    const n = [model.monitor, model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
+    return n >= 4 ? 13 : n >= 3 ? 15 : 18;
 }
 
 /** The home chips, like the TV's SDR / HGIG ones: AUTO ON (green on, red off), DAY / NIGHT. */

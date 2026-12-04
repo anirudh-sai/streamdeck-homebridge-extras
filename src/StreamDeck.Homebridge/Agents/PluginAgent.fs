@@ -3066,6 +3066,7 @@ let private sensorWatch
                     cfg.BedroomOffId
                     cfg.SleepId
                     cfg.WakeId
+                    cfg.MonitorId
                 ]
                 |> List.choose id
         ]
