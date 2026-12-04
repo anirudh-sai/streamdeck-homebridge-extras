@@ -4025,6 +4025,30 @@ let private smartNewsAtOnce = set [ "scene"; "sensors"; "tvstatus" ]
 let mutable private smartFlashKind = ""
 let mutable private smartFlashUntil = DateTime.MinValue
 let mutable private smartAirWasPoor = false
+
+/// Shared with the other Stream Decks through the helper: when each part last changed here
+/// (or on the Stream Deck it came from).
+let mutable private smartLayoutAt = DateTime.MinValue
+let mutable private smartFlashAt = DateTime.MinValue
+let mutable private smartOrderAt = DateTime.MinValue
+let mutable private smartSyncing = false
+let mutable private smartSyncedAt = DateTime.MinValue
+
+[<Emit("($0).getTime()")>]
+let private epochMs(time: DateTime) : float = jsNative
+
+[<Emit("new Date($0)")>]
+let private ofEpochMs(ms: float) : DateTime = jsNative
+
+let private msOf(time: DateTime) =
+    if time = DateTime.MinValue then 0.0 else epochMs time
+
+[<Emit("$0[$1]")>]
+let private prop (o: obj) (key: string) : 'T = jsNative
+
+[<Import("smartSync", "../SmartSync.js")>]
+let private smartSyncJs(helperUrl: string, state: obj) : JS.Promise<obj> = jsNative
+
 /// A lone Smart Panel: when each kind last had news, and the marks that tell of it.
 let private smartNewsAt = System.Collections.Generic.Dictionary<string, DateTime>()
 let mutable private smartNewsLive: string list = []
@@ -5267,8 +5291,10 @@ let private smartAssign(state: PluginInnerState) =
             smartLayouts
             |> Array.tryFindIndex(fun (id, _) -> id = smartWantLayout)
         with
-        | Some i -> smartLayout <- i
-        | None -> ()
+        | Some i when i <> smartLayout ->
+            smartLayout <- i
+            smartLayoutAt <- DateTime.Now
+        | _ -> ()
 
     // News, for a lone Smart Panel: something coming live, a scene or sensor event (again), a
     // change on the TV.
@@ -5301,6 +5327,7 @@ let private smartAssign(state: PluginInnerState) =
     let flash kind seconds =
         smartFlashKind <- kind
         smartFlashUntil <- now.AddSeconds seconds
+        smartFlashAt <- now
 
     if smartSensorsUntil <> sensorsMark && smartSensorsUntil > now then
         flash "sensors" smartNewsSeconds
@@ -5713,6 +5740,7 @@ let private smartAssign(state: PluginInnerState) =
 
                 if settled && not slotTaken && not(smartOrder.ContainsKey(keyOf kind)) then
                     smartOrder[keyOf kind] <- p.Slot
+                    smartOrderAt <- DateTime.Now
                     smartDirty <- true
             | _ -> ()
 
@@ -5861,7 +5889,114 @@ let private smartSceneResting(p: SmartPanelInfo) =
 /// appears on the panel (through post, as Stream Deck events).
 let mutable private smartLogged = ""
 
+/// Every second: this Stream Deck's Smart Panel state to the helper, and what another Stream
+/// Deck changed later back from it (the layout, the lone panel's flash, the slots remembered,
+/// the scene / sensor / TV event times), so all of them show the same panels.
+let private smartShare(state: PluginInnerState) =
+    let url =
+        [ "nowplaying"; "tvstatus"; "sensors"; "purifier" ]
+        |> List.map(fun kind -> Domain.helperBase state.globals (smartSetting kind))
+        |> List.tryFind(fun u -> u <> "")
+
+    match url with
+    | Some url when not smartSyncing && (DateTime.Now - smartSyncedAt).TotalSeconds >= 1.0 ->
+        smartSyncing <- true
+        smartSyncedAt <- DateTime.Now
+
+        let order = emptyObj()
+
+        for KeyValue(k, slot) in smartOrder do
+            setProp order k (box slot)
+
+        let mine =
+            box {|
+                layout =
+                    box {|
+                        value = smartLayout
+                        at = msOf smartLayoutAt
+                    |}
+                flash =
+                    box {|
+                        kind = smartFlashKind
+                        until = msOf smartFlashUntil
+                        at = msOf smartFlashAt
+                    |}
+                order =
+                    box {|
+                        map = order
+                        at = msOf smartOrderAt
+                    |}
+                marks =
+                    box {|
+                        scene = msOf smartSceneUntil
+                        sensors = msOf smartSensorsUntil
+                        tv = msOf smartTvChangedAt
+                    |}
+            |}
+
+        async {
+            let! shared = smartSyncJs(url, mine) |> Async.AwaitPromise
+
+            if not(isNull shared) then
+                let newer (part: obj) (local: DateTime) =
+                    not(isNull part)
+                    && (match (prop part "at"): obj with
+                        | :? float as at -> at > msOf local
+                        | _ -> false)
+
+                let layout: obj = (prop shared "layout")
+
+                if newer layout smartLayoutAt then
+                    let value: int = (prop layout "value")
+
+                    if value >= 0 && value < smartLayouts.Length then
+                        smartLayout <- value
+
+                    smartLayoutAt <- ofEpochMs(prop layout "at")
+
+                let flash: obj = (prop shared "flash")
+
+                if newer flash smartFlashAt then
+                    smartFlashKind <- (prop flash "kind")
+                    smartFlashUntil <- ofEpochMs(prop flash "until")
+                    smartFlashAt <- ofEpochMs(prop flash "at")
+
+                let order: obj = (prop shared "order")
+
+                if newer order smartOrderAt then
+                    let map: obj = (prop order "map")
+                    smartOrder.Clear()
+
+                    for k in JS.Constructors.Object.keys map do
+                        smartOrder[k] <- prop map k
+
+                    smartOrderAt <- ofEpochMs(prop order "at")
+                    smartDirty <- true
+
+                let marks: obj = (prop shared "marks")
+
+                if not(isNull marks) then
+                    let later (key: string) (local: DateTime) =
+                        match (prop marks key: obj) with
+                        | :? float as ms when ms > msOf local -> Some(ofEpochMs ms)
+                        | _ -> None
+
+                    later "scene" smartSceneUntil
+                    |> Option.iter(fun t -> smartSceneUntil <- t)
+
+                    later "sensors" smartSensorsUntil
+                    |> Option.iter(fun t -> smartSensorsUntil <- t)
+
+                    later "tv" smartTvChangedAt
+                    |> Option.iter(fun t -> smartTvChangedAt <- t)
+
+            smartSyncing <- false
+        }
+        |> Async.StartImmediate
+    | _ -> ()
+
 let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
+    smartShare state
     let assigned = smartAssign state
 
     // Logged when it changes: what each panel shows, and the setups known.
@@ -6055,6 +6190,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             match smartPanels.TryGetValue e.context with
             | true, _ when smartSwitches.Contains e.context ->
                 smartLayout <- (smartLayout + 1) % smartLayouts.Length
+                smartLayoutAt <- DateTime.Now
                 agent.Value.Post(PluginEvent.Timer("", "smart"))
                 true
             | _ -> false

@@ -35,6 +35,8 @@ playing over HTTP, for the plugin's Now Playing action:
   POST /lights/apply?light=<id>&look=<name>
                             sets that look again, only if the light is on: 204 set,
                             409 the light is off, 404 no such look
+  POST /smart/sync          JSON body: a Stream Deck's Smart Panel state; answers the shared
+                            state, so every Stream Deck shows the same panels
   POST /lights/auto         (this Mac only; other machines are ignored)
                             JSON body: the table light setup (light, scenes and the switches
                             it depends on, as bridge / aid / iid). The helper then watches
@@ -96,6 +98,7 @@ import zlib
 from pathlib import Path
 
 import pyatv
+from aiohttp.web_log import AccessLogger
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -105,7 +108,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.27.5"
+HELPER_VERSION = "1.28.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -2164,6 +2167,30 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         table.configure(setup)
         return web.Response(status=204)
 
+    # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at", epoch
+    # ms) keeps the newest; the event marks keep the latest of each.
+    smart = {"layout": None, "flash": None, "order": None, "marks": {}}
+
+    async def smart_sync(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            return web.Response(status=400, text="JSON object expected")
+        for part in ("layout", "flash", "order"):
+            mine = body.get(part)
+            if isinstance(mine, dict) and isinstance(mine.get("at"), (int, float)) and mine["at"] > 0:
+                kept = smart[part]
+                if kept is None or mine["at"] > kept.get("at", 0):
+                    smart[part] = mine
+        marks = body.get("marks")
+        if isinstance(marks, dict):
+            for key, value in marks.items():
+                if isinstance(value, (int, float)) and value > smart["marks"].get(key, 0):
+                    smart["marks"][key] = value
+        return web.json_response(smart)
+
     async def on_startup(_app):
         session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
         session_holder["connector"] = asyncio.create_task(
@@ -2202,6 +2229,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/tv/appicon", tv_appicon)
     app.router.add_post("/tv/input", tv_input)
     app.router.add_post("/tv/volume", tv_volume)
+    app.router.add_post("/smart/sync", smart_sync)
     app.router.add_get("/lights", lights)
     app.router.add_post("/lights/learn", light_learn)
     app.router.add_post("/lights/apply", light_apply)
@@ -2211,6 +2239,15 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     return app
+
+
+class QuietAccessLogger(AccessLogger):
+    """The access log without the Smart Panel syncs (every Stream Deck, every second)."""
+
+    def log(self, request, response, time):
+        if request.path == "/smart/sync" and response.status == 200:
+            return
+        super().log(request, response, time)
 
 
 def main() -> None:
@@ -2265,7 +2302,13 @@ def main() -> None:
         LOG.warning("No login set: anyone on the network can use the helper (see --username)")
 
     state = NowPlaying()
-    web.run_app(build_app(state, args, credentials), host=args.host, port=args.port, print=None)
+    web.run_app(
+        build_app(state, args, credentials),
+        host=args.host,
+        port=args.port,
+        print=None,
+        access_log_class=QuietAccessLogger,
+    )
 
 
 if __name__ == "__main__":

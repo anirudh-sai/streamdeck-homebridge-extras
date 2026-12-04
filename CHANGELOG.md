@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.0.0] - 2026-12-04
+
+- Smart Panels on several Stream Decks show the same: the helper keeps one shared state (the layout, a lone panel's flash, the slots remembered, scene / sensor / TV events), each Stream Deck sending its changes and taking the newer ones (helper 1.28.0)
+
 ## [1.41.2.0] - 2026-12-04
 
 - Smart Panel alone on its page: with nothing playing it stays on the sensor panel (the purifier panel while PM is above 50), no more taking turns
