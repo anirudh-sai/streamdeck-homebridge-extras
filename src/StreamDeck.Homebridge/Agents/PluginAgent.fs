@@ -820,8 +820,21 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
 
                     showFrame image
                 else
+                    let replyAgent = state.replyAgent
+
+                    let showKey(frame: string) =
+                        replyAgent.Post
+                        <| PluginCommand.SetImage(
+                            context,
+                            {
+                                image = frame
+                                target = None
+                                state = None
+                            }
+                        )
+
                     let! image =
-                        NowPlaying.renderKeyFor(info, url, display, command, seconds)
+                        NowPlaying.renderKeyFor(info, url, display, command, seconds, context, showKey)
                         |> Async.AwaitPromise
 
                     let payload: Dto.SetImagePayload = {
@@ -5300,7 +5313,7 @@ let private smartAssign(state: PluginInnerState) =
         // shows the sensor status.
         | "scenepanel"
         | "scenekey" -> [ "scenestatus" ]
-        | "scene" when isEncoder -> [ "scene"; "scenestatus" ]
+        | "scene" when isEncoder -> [ "scene"; "scenestatus"; "sensors" ]
         | "scene" -> [ "scenestatus" ]
         // The purifier's air rating: its main key, its first info page. A dial's home screen
         // shows the rating and PM2.5 too (not PM10 or the filter).

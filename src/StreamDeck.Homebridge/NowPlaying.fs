@@ -31,7 +31,17 @@ let keySignature(info: obj, display: string, command: string, seconds: int) : st
 
 /// 144 x 144 PNG data URL for a key: whole cover, a quarter of a 2 x 2 cover, or a button.
 [<Import("renderKeyFor", "./NowPlayingCanvas.js")>]
-let renderKeyFor(info: obj, baseUrl: string, display: string, command: string, seconds: int) : JS.Promise<string> =
+/// context and onFrame: a cover key's title scroll frames (a long title scrolls through once).
+let renderKeyFor
+    (
+        info: obj,
+        baseUrl: string,
+        display: string,
+        command: string,
+        seconds: int,
+        context: string,
+        onFrame: string -> unit
+    ) : JS.Promise<string> =
     jsNative
 
 /// Fire-and-forget remote command: play_pause, next, previous, volume_up, volume_down.

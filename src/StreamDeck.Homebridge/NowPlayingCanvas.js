@@ -620,10 +620,12 @@ export async function renderDial(info, baseUrl, context, onFrame) {
     return drawDial(info, art, icon, 0);
 }
 
-/** Stops a dial's scroll and forgets its title, e.g. when the dial disappears. */
+/** Stops a dial's (or cover key's) scroll and forgets its title, e.g. when it disappears. */
 export function forgetDial(context) {
     stopScroll(context);
     lastTitles.delete(context);
+    stopTileScroll(context);
+    lastTileTitles.delete(context);
 }
 
 // Key (144 x 144) ---------------------------------------------------------
@@ -687,15 +689,86 @@ export function keySignature(info, display, command, seconds) {
     return [display, signature(info, display in TILES ? 288 : 144)].join("|");
 }
 
-/** Image for a Now Playing key, following its display setting. */
-export async function renderKeyFor(info, baseUrl, display, command, seconds) {
+// The 2 x 2 cover's title runs across both bottom keys: a new title too long to fit scrolls
+// through once, as on the dial, then stays still. Both keys share one start, so they move
+// together.
+const TILE_TITLE_X = 12;
+const TILE_TITLE_W = 264;
+const TILE_TITLE_FONT = `bold 30px ${FONT}`;
+const TILE_SCROLL_SPEED = 64; // cover pixels per second (a key is half the cover)
+const TILE_FRAME_MS = 80;
+let tileStart = { title: null, started: 0 };
+const lastTileTitles = new Map(); // context -> title
+const tileScrolls = new Map(); // context -> { info, base, part, onFrame, stop, busy }
+
+function tileDistance(title) {
+    if (!title) return 0;
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = TILE_TITLE_FONT;
+    const width = ctx.measureText(title).width;
+    return width > TILE_TITLE_W ? width + SCROLL_GAP * 2 : 0;
+}
+
+function tileOffset(title) {
+    const distance = tileDistance(title);
+    if (!distance || tileStart.title !== title) return 0;
+    const elapsed = Date.now() - tileStart.started - SCROLL_HOLD_MS;
+    const offset = (elapsed * TILE_SCROLL_SPEED) / 1000;
+    return offset >= distance ? 0 : Math.max(0, offset);
+}
+
+function stopTileScroll(context) {
+    const scroll = tileScrolls.get(context);
+    if (scroll) {
+        scroll.stop();
+        tileScrolls.delete(context);
+    }
+}
+
+async function tileTick(context) {
+    const scroll = tileScrolls.get(context);
+    if (!scroll || scroll.busy) return;
+    scroll.busy = true;
+    try {
+        const title = scroll.info.title;
+        const elapsed = Date.now() - tileStart.started - SCROLL_HOLD_MS;
+        const done = tileStart.title !== title || (elapsed * TILE_SCROLL_SPEED) / 1000 >= tileDistance(title);
+        if (done) stopTileScroll(context);
+        scroll.onFrame(await renderTile(scroll.info, scroll.base, scroll.part, done ? 0 : tileOffset(title)));
+    } finally {
+        scroll.busy = false;
+    }
+}
+
+/** Image for a Now Playing key, following its display setting. onFrame: a cover key's scroll frames. */
+export async function renderKeyFor(info, baseUrl, display, command, seconds, context, onFrame) {
     if (display === "button") return drawButton(command, seconds, info);
-    if (display in TILES) return renderTile(info, baseUrl, TILES[display]);
+    if (display in TILES) {
+        const part = TILES[display];
+        const showing = statusMessage(info) ? null : info.title;
+        // Only the bottom keys show the title.
+        if (context && onFrame && part[1] === 144 && showing !== lastTileTitles.get(context)) {
+            lastTileTitles.set(context, showing);
+            stopTileScroll(context);
+            if (tileDistance(showing) > 0) {
+                // A new title (or the same one played again): both bottom keys start together.
+                if (tileStart.title !== showing || Date.now() - tileStart.started > 5000) {
+                    tileStart = { title: showing, started: Date.now() };
+                }
+                const scroll = { info, base: baseUrl, part, onFrame, busy: false, stop: () => {} };
+                scroll.stop = workerTicker(TILE_FRAME_MS, () => tileTick(context));
+                tileScrolls.set(context, scroll);
+            }
+        }
+        const scroll = context ? tileScrolls.get(context) : null;
+        if (scroll) scroll.info = info; // keep progress and play state current while scrolling
+        return renderTile(info, baseUrl, part, scroll ? tileOffset(info.title) : 0);
+    }
     return renderKey(info, baseUrl);
 }
 
 /** The whole 288 x 288 cover for a 2 x 2 block of keys, cut down to one key. */
-async function renderTile(info, baseUrl, [sx, sy]) {
+async function renderTile(info, baseUrl, [sx, sy], titleOffset = 0) {
     const base = trimBase(baseUrl);
     const [art, icon] = info.reachable ? await loadImages(info, base) : [null, null];
     const [big, ctx] = newCanvas(288, 288);
@@ -730,7 +803,23 @@ async function renderTile(info, baseUrl, [sx, sy]) {
         drawFormatBadge(ctx, format, 14, 26, { right: paused ? 236 : 278, maxWidth: paused ? 88 : 130 });
 
         // Title and details run across both bottom keys.
-        drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");
+        if (titleOffset > 0) {
+            // Mid-scroll: the full title and its repeat, clipped to the text column.
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(TILE_TITLE_X, 200, TILE_TITLE_W + 4, 50);
+            ctx.clip();
+            ctx.font = TILE_TITLE_FONT;
+            ctx.fillStyle = "#ffffff";
+            const repeatAt = ctx.measureText(info.title).width + SCROLL_GAP * 2;
+            withShadow(ctx, () => {
+                ctx.fillText(info.title, TILE_TITLE_X - titleOffset, 240);
+                ctx.fillText(info.title, TILE_TITLE_X - titleOffset + repeatAt, 240);
+            });
+            ctx.restore();
+        } else {
+            drawText(ctx, info.title, TILE_TITLE_X, 240, TILE_TITLE_W, TILE_TITLE_FONT, "#ffffff");
+        }
         drawText(ctx, details(info), 12, 268, 264, `22px ${FONT}`, "#d0d0d0");
 
         const p = progress(info);

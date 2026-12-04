@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.42.18.0] - 2026-12-05
+
+- Now Playing: on the 2×2 cover keys a title too long to fit scrolls through once across the bottom keys, as on the dial
+- Smart Panels: no sensor panel beside the scene dial (it shows the sensor status at rest); the panel goes to the next thing, such as the purifier
+
 ## [1.42.17.0] - 2026-12-04
 
 - Smart Panel alone on its page: while something plays and the air is poor, Now Playing and the purifier's air page take turns 30 s each
