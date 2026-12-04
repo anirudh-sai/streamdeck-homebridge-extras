@@ -4029,7 +4029,9 @@ let mutable private smartLoneSince = DateTime.MinValue
 let mutable private smartLoneNews = ""
 
 /// A lone Smart Panel with nothing else to show: the sensor panel and the air quality, in turn.
-let private smartRotateSeconds = 15.0
+let private smartRotateSeconds = 30.0
+/// ...but the air quality stays while the purifier reads PM above this.
+let private smartAirKeepPm = 50.0
 
 /// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
 let private smartPausedSeconds = 15.0
@@ -5424,12 +5426,21 @@ let private smartAssign(state: PluginInnerState) =
             if p.IsEncoder then
                 [ (if cfg.IsSome then "scene" else "sensors"); "purifier" ]
             else
-                [ "sensors"; "aqi:0" ]
+                [ "sensors"; "purifier" ]
 
-        let first = int(DateTime.Now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
+        let airPoor =
+            purifierLayoutFor state (smartSetting "purifier")
+            |> Option.bind(Purifier.pmHigh state.characteristics)
+            |> Option.exists(fun pm -> pm > smartAirKeepPm)
+
+        let first =
+            if airPoor then
+                1
+            else
+                int(DateTime.Now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
 
         match
-            [ turns[first]; turns[1 - first] ]
+            [ turns[first]; turns[1 - first]; "aqi:0" ]
             |> List.tryFind(fun k -> not(used.Contains k) && available p k)
         with
         | Some kind -> give p kind

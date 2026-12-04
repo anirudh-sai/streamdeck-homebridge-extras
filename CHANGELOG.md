@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.40.1.0] - 2026-12-04
+
+- Smart Panel alone on its page: the sensor panel and the air purifier panel take turns every 30 s; the purifier stays while PM is above 50
+
 ## [1.40.0.0] - 2026-12-04
 
 - Smart Panel alone on its page: changes elsewhere take it over until 10 s after their last update: a scene change (before its set confirmation shows), a sensor event or a change on the TV at once; Now Playing, the air or a plug once what is shown has been on for 15 s. In a power cut the scene shows first, then the inverter. Otherwise Now Playing while something plays, else the sensor panel and the air quality in turn (15 s each)
