@@ -35,6 +35,11 @@ playing over HTTP, for the plugin's Now Playing action:
   POST /lights/apply?light=<id>&look=<name>
                             sets that look again, only if the light is on: 204 set,
                             409 the light is off, 404 no such look
+  POST /lights/auto         JSON body: the table light setup (light, scenes and the switches
+                            it depends on, as bridge / aid / iid). The helper then watches
+                            those switches itself, Stream Deck or not, and sets the scene's
+                            look when a scene is newly set and every condition holds.
+                            An empty body ({}) turns it off. GET returns the setup.
 
 LG TVs are those of Homebridge's webostv platform (or --lgtv-ip). The first
 connection shows a pairing prompt on the TV: accept it with the remote. The key
@@ -99,7 +104,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.26.0"
+HELPER_VERSION = "1.27.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -479,6 +484,143 @@ def power_of(data: dict, aid: int) -> dict:
                 if name and isinstance(value, (int, float)):
                     readings[name] = value
     return readings
+
+
+# Table light ------------------------------------------------------------------
+
+TABLE_POLL_SECONDS = 2
+TABLE_WINDOW_SECONDS = 120  # a scene's look may still be set this long after the scene is set
+
+
+def _short_type(value) -> str:
+    """A HAP characteristic type in short form: "25" for On, whatever form the bridge sends."""
+    text = str(value or "").upper()
+    if "-" in text:
+        text = text.split("-", 1)[0]
+    return text.lstrip("0") or "0"
+
+
+# On, OccupancyDetected, MotionDetected, Active: whichever the service has, in this order.
+ACTIVE_TYPES = ("25", "71", "22", "B0")
+
+
+class TableAuto:
+    """Sets the table light to the set scene's saved look, watching Homebridge itself.
+
+    The plugin sends the setup (POST /lights/auto); it is kept in table-auto.json so the
+    helper goes on after a restart without Stream Deck. Each switch is a bridge
+    ("host:port"), an accessory id and a service iid, read over the bridge's HAP /accessories.
+    """
+
+    def __init__(self, args, hap: HapReader, plugs) -> None:
+        self.hap = hap
+        self.plugs = plugs
+        self.file = Path(args.lgtv_key_dir).expanduser() / "table-auto.json"
+        try:
+            self.setup = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            self.setup = {}
+        self.seen = None  # the scene set at the last poll ("" none; None: not read yet)
+        self.since = 0.0
+        self.handled = True
+        self.warned = set()
+
+    def configure(self, setup: dict) -> None:
+        if setup == self.setup:
+            return
+        self.setup = setup
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        self.file.write_text(json.dumps(setup, indent=2))
+        LOG.info("Table light: setup %s", "saved" if setup.get("light") else "cleared")
+
+    async def _states(self, session) -> dict:
+        """Every bridge the setup names, read once: "host:port" -> accessories."""
+        refs = [s["ref"] for s in self.setup.get("scenes", [])]
+        refs += [self.setup.get(k) for k in ("set", "executing", "supply")]
+        refs += self.setup.get("needOn", []) + self.setup.get("needOff", [])
+        bridges = {}
+        for bridge in {ref["bridge"] for ref in refs if ref}:
+            host, _, port = bridge.rpartition(":")
+            try:
+                bridges[bridge] = await self.hap.accessories(session, host, int(port))
+                self.warned.discard(bridge)
+            except Exception as exc:
+                if bridge not in self.warned:
+                    self.warned.add(bridge)
+                    LOG.warning("Table light: bridge %s not readable: %s", bridge, getattr(exc, "text", exc))
+        return bridges
+
+    @staticmethod
+    def _active(bridges: dict, ref):
+        """True / False when the switch (or sensor) is on / off, None when unknown or unset."""
+        if not ref:
+            return None
+        data = bridges.get(ref["bridge"])
+        if not data:
+            return None
+        for accessory in data.get("accessories", []):
+            if accessory.get("aid") != ref["aid"]:
+                continue
+            for service in accessory.get("services", []):
+                if ref.get("iid") is not None and service.get("iid") != ref["iid"]:
+                    continue
+                values = {_short_type(c.get("type")): c.get("value") for c in service.get("characteristics", [])}
+                for kind in ACTIVE_TYPES:
+                    if kind in values and values[kind] is not None:
+                        return bool(values[kind])
+        return None
+
+    async def poll(self, session, plug_session) -> None:
+        light = self.setup.get("light")
+        if not light:
+            return
+        bridges = await self._states(session)
+        if not bridges:
+            return
+        on = lambda ref: self._active(bridges, ref)
+        scenes = self.setup.get("scenes", [])
+        scenes_on = [s for s in scenes if on(s["ref"]) is True]
+        set_scene = ""
+        if len(scenes_on) == 1 and on(self.setup.get("set")) is not False and on(self.setup.get("executing")) is not True:
+            set_scene = scenes_on[0]["look"]
+
+        now = time.monotonic()
+        if set_scene != self.seen:
+            # The scene already set when the helper starts is left alone.
+            self.handled = set_scene == "" or self.seen is None
+            self.seen = set_scene
+            self.since = now
+        if self.handled or now - self.since > TABLE_WINDOW_SECONDS:
+            return
+
+        ready = (
+            on(self.setup.get("supply")) is not False
+            and all(on(ref) is True for ref in self.setup.get("needOn", []))
+            and all(on(ref) is False for ref in self.setup.get("needOff", []))
+        )
+        if not ready:
+            return
+        self.handled = True
+        name = scenes_on[0].get("name") or set_scene
+        try:
+            done = await self.plugs.apply_look(plug_session, light, set_scene)
+            LOG.info("Table light: %s", f"set to {name}" if done else f"off, {name} not set")
+        except KeyError:
+            LOG.info("Table light: no look saved for %s", name)
+        except Exception as exc:
+            LOG.warning("Table light: %s failed: %s", name, exc)
+
+    async def run(self, session, plug_session) -> None:
+        if self.setup.get("light"):
+            LOG.info("Table light: watching %d scenes", len(self.setup.get("scenes", [])))
+        while True:
+            try:
+                await self.poll(session, plug_session)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.warning("Table light: %s", exc)
+            await asyncio.sleep(TABLE_POLL_SECONDS)
 
 
 # Direct plug readings --------------------------------------------------------
@@ -1795,6 +1937,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
 
     hap = HapReader(args)
     plugs = PowerDevices(args, hap)
+    table = TableAuto(args, hap, plugs)
     tvs = [] if args.no_lgtv else lg_tvs(args)
 
     async def tv_status(request):
@@ -1950,6 +2093,18 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Light unreachable")
         return web.Response(status=204 if done else 409, text=None if done else "The light is off")
 
+    async def light_auto(request):
+        if request.method == "GET":
+            return web.json_response(table.setup)
+        try:
+            setup = await request.json()
+            if not isinstance(setup, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            return web.Response(status=400, text="JSON object expected")
+        table.configure(setup)
+        return web.Response(status=204)
+
     async def on_startup(_app):
         session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
         session_holder["connector"] = asyncio.create_task(
@@ -1958,6 +2113,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         # Plugs get their own session: Tapo's session cookie is sent by hand, not from a jar.
         session_holder["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
         session_holder["scanner"] = asyncio.create_task(plugs.scan_loop(session_holder["plugs"]))
+        session_holder["table"] = asyncio.create_task(table.run(session_holder["session"], session_holder["plugs"]))
         # TVs: long-lived connections, so only connecting is timed (10 s), not the whole session.
         session_holder["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
         session_holder["tvs"] = [asyncio.create_task(tv.run(session_holder["tv"])) for tv in tvs]
@@ -1967,6 +2123,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     async def on_cleanup(_app):
         session_holder["connector"].cancel()
         session_holder["scanner"].cancel()
+        session_holder["table"].cancel()
         for task in session_holder.get("tvs", []):
             task.cancel()
         await session_holder["session"].close()
@@ -1989,6 +2146,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/lights", lights)
     app.router.add_post("/lights/learn", light_learn)
     app.router.add_post("/lights/apply", light_apply)
+    app.router.add_get("/lights/auto", light_auto)
+    app.router.add_post("/lights/auto", light_auto)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

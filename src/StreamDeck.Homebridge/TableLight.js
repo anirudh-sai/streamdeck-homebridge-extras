@@ -58,3 +58,15 @@ export async function applyLook(helperUrl, light, look) {
         return "Helper offline";
     }
 }
+
+/** Sends the table light setup (JSON text) for the helper to run by itself: "" or an error. */
+export async function postAuto(helperUrl, setup) {
+    try {
+        const response = await call(`${base(helperUrl)}/lights/auto`, { method: "POST", body: setup, headers: { "Content-Type": "text/plain" } }, 15000);
+        if (response.ok) return "";
+        if (response.status === 404) return "Helper too old: update it";
+        return (await response.text()) || `Helper error ${response.status}`;
+    } catch (e) {
+        return "Helper offline";
+    }
+}

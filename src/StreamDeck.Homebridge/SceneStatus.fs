@@ -608,6 +608,13 @@ let fetchLights(helperUrl: string) : Async<Result<Lights, string>> =
 let learnLook (helperUrl: string) (light: string) (look: string) : Async<string> =
     learnLookJs(helperUrl, light, look) |> Async.AwaitPromise
 
+[<Import("postAuto", "./TableLight.js")>]
+let private postAutoJs(helperUrl: string, setup: string) : JS.Promise<string> = jsNative
+
+/// Hands the table light setup to the helper, which runs it by itself: "" or an error.
+let postAuto (helperUrl: string) (setup: string) : Async<string> =
+    postAutoJs(helperUrl, setup) |> Async.AwaitPromise
+
 /// "set", "off", "none" or an error.
 let applyLook (helperUrl: string) (light: string) (look: string) : Async<string> =
     applyLookJs(helperUrl, light, look) |> Async.AwaitPromise

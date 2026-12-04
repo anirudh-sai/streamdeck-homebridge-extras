@@ -346,6 +346,9 @@ let processDialRotate (state: PluginInnerState) (event: Dto.Event) (payload: Dto
 /// turns meanwhile, and the answer is applied when it arrives ("hbdata").
 let mutable private hbInFlight = false
 
+/// Each Homebridge service's iid on its bridge (the helper reads switches over HAP by it).
+let private serviceIids = System.Collections.Generic.Dictionary<string, int>()
+
 let mutable private hbPending: Result<StreamDeck.Homebridge.Client.AccessoryDetails[], string> option =
     None
 
@@ -420,6 +423,9 @@ let updateAccessories(state: PluginInnerState) =
                     accessories
                     |> Array.map(fun accessory -> accessory.uniqueId, accessory.serviceName)
                     |> Map.ofArray
+
+                for accessory in accessories do
+                    serviceIids[accessory.uniqueId] <- accessory.iid
 
                 return {
                     state with
@@ -2530,64 +2536,108 @@ let private sceneControlModel (state: PluginInnerState) (context: string) (actio
         )
     | _ -> None
 
-/// Table light: the scene set at the last poll ("" none), since when, and whether its look
-/// has been dealt with (the scene already set when the plugin starts is left alone).
-let mutable private tableSeen = ""
-let mutable private tableSince = DateTime.MinValue
-let mutable private tableHandled = true
-let mutable private tableStarted = false
+/// Table light: the setup last handed to the helper, and when.
+let mutable private tablePosted = ""
+let mutable private tableTried = ""
+let mutable private tableTriedAt = DateTime.MinValue
+let mutable private tablePosting = false
 
-/// How long after a scene is set its look may still be applied (the conditions coming true).
-let private tableWindow = TimeSpan.FromMinutes 2.0
+/// Hands the table light setup to the helper, which watches the switches and sets the light
+/// by itself (with or without Stream Deck): sent when it changes, and every 10 minutes.
+let private tablePush (state: PluginInnerState) (cfg: Domain.SceneConfig) =
+    let refOf(id: string) =
+        match state.serviceBridges |> Map.tryFind id, serviceIids.TryGetValue id with
+        | Some(bridge, aid), (true, iid) -> Some(bridge, aid, iid)
+        | _ -> None
 
-/// Sets the table light to the scene's saved look when a scene is newly set and every
-/// condition holds (the helper itself checks the light is already on).
-let private tableCheck (state: PluginInnerState) (cfg: Domain.SceneConfig) =
-    match cfg.TableLightId with
-    | Some light when light <> "" ->
-        let now = DateTime.Now
-        let on = SceneStatus.isOn state.characteristics
-        let scenesOn = cfg.Scenes |> Array.filter(fun s -> on(Some s.Id) = Some true)
+    let refJson(bridge: string, aid: int, iid: int) =
+        box {|
+            bridge = bridge
+            aid = aid
+            iid = iid
+        |}
 
-        let setScene =
-            if
-                scenesOn.Length = 1
-                && on cfg.SetId <> Some false
-                && on cfg.ExecutingId <> Some true
-            then
-                scenesOn[0].Id
+    let optRef(id: string option) =
+        match id with
+        | Some id -> refOf id |> Option.map refJson |> Option.toObj
+        | None -> null
+
+    let setup =
+        match cfg.TableLightId with
+        | Some light when light <> "" ->
+            let ids = [
+                yield! cfg.Scenes |> Array.map(fun s -> s.Id)
+                yield! [ cfg.SetId; cfg.ExecutingId; cfg.SupplyId ] |> List.choose id
+                yield! cfg.TableNeedOn |> Option.defaultValue [||]
+                yield! cfg.TableNeedOff |> Option.defaultValue [||]
+            ]
+
+            // Only once Homebridge has told where every switch is.
+            if ids |> List.forall(fun id -> (refOf id).IsSome) then
+                Some(
+                    JS.JSON.stringify(
+                        box {|
+                            light = light
+                            scenes =
+                                cfg.Scenes
+                                |> Array.map(fun s ->
+                                    box {|
+                                        look = s.Id
+                                        name = SceneStatus.sceneName state.characteristics state.serviceNames cfg s
+                                        ``ref`` = refJson (refOf s.Id).Value
+                                    |})
+                            set = optRef cfg.SetId
+                            executing = optRef cfg.ExecutingId
+                            supply = optRef cfg.SupplyId
+                            needOn =
+                                cfg.TableNeedOn
+                                |> Option.defaultValue [||]
+                                |> Array.map(fun id -> refJson (refOf id).Value)
+                            needOff =
+                                cfg.TableNeedOff
+                                |> Option.defaultValue [||]
+                                |> Array.map(fun id -> refJson (refOf id).Value)
+                        |}
+                    )
+                )
             else
-                ""
+                None
+        | _ -> Some "{}"
 
-        if setScene <> tableSeen then
-            tableSeen <- setScene
-            tableSince <- now
-            tableHandled <- setScene = "" || not tableStarted
+    match setup with
+    // A change at once; the same setup again every 10 minutes (the helper may have restarted
+    // without its file), or after a minute when sending it failed.
+    | Some text when
+        not tablePosting
+        && (text <> tableTried
+            || DateTime.Now - tableTriedAt > TimeSpan.FromMinutes(if tableTried = tablePosted then 10.0 else 1.0))
+        ->
+        let url = Domain.helperBase state.globals Domain.emptyActionSetting
 
-        tableStarted <- true
+        if url <> "" then
+            tablePosting <- true
+            tableTried <- text
+            tableTriedAt <- DateTime.Now
 
-        if not tableHandled && now - tableSince < tableWindow then
-            match SceneStatus.tableScene state.characteristics cfg with
-            | Some scene when scene.Id = setScene ->
-                tableHandled <- true
-                let url = Domain.helperBase state.globals Domain.emptyActionSetting
-                let name = SceneStatus.sceneName state.characteristics state.serviceNames cfg scene
+            async {
+                let! error = SceneStatus.postAuto url text
+                tablePosting <- false
 
-                async {
-                    let! result = SceneStatus.applyLook url light scene.Id
+                if error = "" then
+                    if text <> tablePosted then
+                        state.replyAgent.Post
+                        <| PluginCommand.LogMessage(
+                            if text = "{}" then
+                                "Table light: off"
+                            else
+                                "Table light: setup handed to the helper"
+                        )
 
-                    let text =
-                        match result with
-                        | "set" -> $"set to {name}"
-                        | "off" -> $"off, {name} not set"
-                        | "none" -> $"no look saved for {name}"
-                        | e -> $"{name} failed: {e}"
-
-                    state.replyAgent.Post
-                    <| PluginCommand.LogMessage $"Table light: {text}"
-                }
-                |> Async.StartImmediate
-            | _ -> ()
+                    tablePosted <- text
+                else
+                    tablePosted <- ""
+            }
+            |> Async.StartImmediate
     | _ -> ()
 
 /// Redraws each Scene Status dial and key whose image would change. The shared setup is
@@ -2595,7 +2645,7 @@ let private tableCheck (state: PluginInnerState) (cfg: Domain.SceneConfig) =
 let renderSceneStatus(state: PluginInnerState) =
     match sharedScene state with
     | Some cfg ->
-        tableCheck state cfg
+        tablePush state cfg
 
         SceneStatus.evaluate
             state.characteristics
