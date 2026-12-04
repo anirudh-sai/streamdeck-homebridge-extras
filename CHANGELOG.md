@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.42.2.0] - 2026-12-04
+
+- Smart Panels: in a power cut no plug readings and no Power Circuit total (the sockets are off; the inverter stays)
+- Smart Panels: the motion panel no longer shows beside the sensor status (it shows motion too)
+- Smart Panels: no empty keys: with nothing else to show, the bedroom and a key per scene
+
 ## [1.42.1.0] - 2026-12-04
 
 - Smart Panels: the purifier takes a dial only while it is on; off, the scene status takes the dial and the purifier goes to a key

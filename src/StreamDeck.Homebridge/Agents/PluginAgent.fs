@@ -5131,10 +5131,16 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         ]
 
         // The door status (all closed, or which are open) when there is nothing else.
+        // Never an empty key: then the bedroom and a key per scene.
+        let scenes =
+            match sharedScene state with
+            | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
+            | None -> []
+
         if fst smartLayouts[smartLayout] = "controls" then
-            controls @ readings @ [ "doors"; "supply"; "tvstatus" ]
+            controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
         else
-            readings @ controls @ [ "doors"; "supply"; "tvstatus" ]
+            readings @ controls @ [ "doors"; "supply"; "tvstatus" ] @ scenes
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -5240,13 +5246,20 @@ let private smartAssign(state: PluginInnerState) =
         | "power" -> [ "total" ]
         // The doors panel is the door part of the sensor status (open doors show there too).
         | "doors" -> [ "doors"; "sensors" ]
+        // Motion shows on the sensor status too (as a motion alert): never both.
+        | "motion" -> [ "motion"; "sensors" ]
         | k -> [ k ]
 
     // A power cut: a circuit total may take a dial (otherwise dials go to controls).
     let powerOut = ref false
 
+    // In a power cut the sockets are off: no plug readings, no Power Circuit total.
+    let deadInCut(kind: string) =
+        powerOut.Value && (kind = "power" || kind.StartsWith "meter:")
+
     let available (p: SmartPanelInfo) (kind: string) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
+        && not(deadInCut kind)
         && not(
             p.IsEncoder
             && (kind = "inverter" || kind = "power")
@@ -5570,6 +5583,7 @@ let private smartAssign(state: PluginInnerState) =
 
             if
                 not(used.Contains other)
+                && not(deadInCut other)
                 && smartSuits p other
                 && (smartSourceFor false other).IsSome
             then
