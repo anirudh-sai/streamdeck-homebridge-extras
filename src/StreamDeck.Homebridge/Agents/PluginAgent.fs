@@ -5413,6 +5413,10 @@ let private smartAssign(state: PluginInnerState) =
     // hot; Now Playing while something plays (not when the keys show it); TV Status while the TV
     // is on; then the air purifier and the sensor panel (the scene dial).
     // A dial already showing one of them keeps it.
+    let purifierRunning =
+        purifierLayoutFor state (smartSetting "purifier")
+        |> Option.exists(Purifier.isOn state.characteristics)
+
     let dialFirst = [
         if List.contains "inverter" live then
             "inverter"
@@ -5422,7 +5426,10 @@ let private smartAssign(state: PluginInnerState) =
             "nowplaying"
         if List.contains "tvstatus" live then
             "tvstatus"
-        "purifier"
+        // The purifier: a dial while it runs; off, the scene takes the dial and the purifier
+        // goes to a key.
+        if purifierRunning then
+            "purifier"
         "scene"
         "sensors"
     ]

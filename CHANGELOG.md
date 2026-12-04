@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.1.0] - 2026-12-04
+
+- Smart Panels: the purifier takes a dial only while it is on; off, the scene status takes the dial and the purifier goes to a key
+
 ## [1.42.0.0] - 2026-12-04
 
 - Smart Panels on several Stream Decks show the same: the helper keeps one shared state (the layout, a lone panel's flash, the slots remembered, scene / sensor / TV events), each Stream Deck sending its changes and taking the newer ones (helper 1.28.0)
