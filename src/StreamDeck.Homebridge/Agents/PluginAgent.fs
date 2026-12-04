@@ -4572,12 +4572,22 @@ let private smartLive(state: PluginInnerState) =
     // What a lone Smart Panel shows TV Status for: a change of input, app, sound output or a
     // badge (dynamic range, Game Optimizer, tone mapping). The TV coming on counts.
     match tv with
-    | Some t when t.On ->
+    | Some t ->
         let text(o: string option) =
             o |> Option.defaultValue ""
 
+        // Any change TV Status shows: on / off, the screen off, input, app, sound, picture
+        // badges and mode, mute and volume.
         let key =
             String.concat "|" [
+                string t.On
+                string t.ScreenOff
+                text t.PictureMode
+                text t.EArc
+                string t.Muted
+                (match t.Volume with
+                 | Some v -> string(int v)
+                 | None -> "")
                 text t.Input
                 text t.AtvApp
                 text t.SoundOutput
@@ -4591,7 +4601,7 @@ let private smartLive(state: PluginInnerState) =
         if key <> smartTvKey then
             smartTvKey <- key
             smartTvChangedAt <- now
-    | _ -> smartTvKey <- ""
+    | None -> ()
 
     // The layout for what is on: the TV off or its screen off with something playing → Now
     // Playing (whatever the input); on the Apple TV's input, Apple Music playing → Album art,
@@ -5348,7 +5358,7 @@ let private smartAssign(state: PluginInnerState) =
     if smartSceneUntil <> sceneMark && smartSceneUntil > now then
         flash "sensors" smartNewsSeconds
 
-    if smartTvChangedAt <> tvMark && List.contains "tvstatus" live then
+    if smartTvChangedAt <> tvMark && smartTvChangedAt > now.AddSeconds -5.0 then
         flash "tvstatus" (if playingNow then smartNewsSeconds else 30.0)
 
     if airPoor && not smartAirWasPoor then

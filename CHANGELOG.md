@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.4.0] - 2026-12-04
+
+- Smart Panel alone on its page: TV Status flashes on any change on the TV: on / off, the screen turning off or on, input, app, sound, picture badges and mode, mute and volume
+
 ## [1.42.3.0] - 2026-12-04
 
 - Smart Panel alone on its page: no longer flips between the sensor panel and the purifier every 30 s (an old rotation still ran underneath)
