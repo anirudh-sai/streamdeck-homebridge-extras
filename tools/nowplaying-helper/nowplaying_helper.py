@@ -104,7 +104,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.27.0"
+HELPER_VERSION = "1.27.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1240,7 +1240,7 @@ class PowerDevices:
     # Lights ----------------------------------------------------------------
 
     # What makes a light's look, as get_device_info reports it.
-    LOOK_KEYS = ("brightness", "hue", "saturation", "color_temp", "lighting_effect", "dynamic_light_effect_enable", "dynamic_light_effect_id")
+    LOOK_KEYS = ("brightness", "hue", "saturation", "color_temp", "lighting_effect", "segment_effect", "dynamic_light_effect_enable", "dynamic_light_effect_id")
 
     def _looks(self) -> dict:
         try:
@@ -1271,18 +1271,29 @@ class PowerDevices:
         if not info.get("device_on"):
             raise PlugError("the light is off: turn it on with the look first")
         saved = {key: info[key] for key in self.LOOK_KEYS if key in info}
+        # Light strips: the full effect definitions (get_device_info gives only their names):
+        # a segment effect (colours per segment, e.g. the Tapo app's moods) or a lighting effect.
+        for key, method in (("segment_effect", "get_segment_effect_rule"), ("lighting_effect", "get_lighting_effect")):
+            try:
+                rule = await light["plug"].call(session, method)
+                if rule:
+                    saved[key] = rule
+            except Exception:
+                pass  # not a strip, or no such effect on this model
         looks = self._looks()
         looks.setdefault(light_id, {})[look] = saved
         self.looks_file.parent.mkdir(parents=True, exist_ok=True)
         self.looks_file.write_text(json.dumps(looks, indent=2))
-        effect = saved.get("lighting_effect") or {}
-        LOG.info(
-            "Light %s: look %s saved (%s)",
-            light["name"],
-            look,
-            f"effect {effect.get('name') or effect.get('id')}" if effect.get("enable") else f"colour h{saved.get('hue')} s{saved.get('saturation')} b{saved.get('brightness')} ct{saved.get('color_temp')}",
-        )
+        LOG.info("Light %s: look %s saved (%s)", light["name"], look, self._describe(saved))
         return saved
+
+    @staticmethod
+    def _describe(look: dict) -> str:
+        for key, kind in (("segment_effect", "segment effect"), ("lighting_effect", "effect")):
+            effect = look.get(key) or {}
+            if effect.get("enable"):
+                return f"{kind} {effect.get('name') or effect.get('id')}"
+        return f"colour h{look.get('hue')} s{look.get('saturation')} b{look.get('brightness')} ct{look.get('color_temp')}"
 
     async def apply_look(self, session, light_id: str, look: str) -> bool:
         """Sets a saved look; only when the light is on (False: it is off, nothing done)."""
@@ -1295,8 +1306,12 @@ class PowerDevices:
         if not info.get("device_on"):
             LOG.info("Light %s: off, look %s not set", light["name"], look)
             return False
+        segments = saved.get("segment_effect") or {}
         effect = saved.get("lighting_effect") or {}
-        if effect.get("enable"):
+        if segments.get("enable"):
+            await plug.call(session, "set_segment_effect_rule", {**segments, "enable": 1})
+            what = f"segment effect {segments.get('name') or segments.get('id')}"
+        elif effect.get("enable"):
             await plug.call(session, "set_lighting_effect", {**effect, "enable": 1})
             what = f"effect {effect.get('name') or effect.get('id')}"
         else:

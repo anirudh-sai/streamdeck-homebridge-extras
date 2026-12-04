@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.2.0] - 2026-12-04
+
+- Table light: a light strip's segment effects (the Tapo app's multi-colour moods) and lighting effects are saved and set in full, not just the base colour (helper 1.27.1). Looks saved before need saving again
+
 ## [1.39.1.0] - 2026-12-04
 
 - Table light: the helper runs it by itself, with or without Stream Deck. The plugin hands it the setup; the helper watches the scene switches and conditions on the Homebridge bridges and keeps the setup across restarts (helper 1.27.0)
