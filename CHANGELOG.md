@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.41.2.0] - 2026-12-04
+
+- Smart Panel alone on its page: with nothing playing it stays on the sensor panel (the purifier panel while PM is above 50), no more taking turns
+
 ## [1.41.1.0] - 2026-12-04
 
 - Monitor priority: the monitor shows only while it is on (off: no icon, as Work from Home)

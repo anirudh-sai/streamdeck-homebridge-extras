@@ -5746,8 +5746,8 @@ let private smartAssign(state: PluginInnerState) =
                     "nowplaying"
                 if airPoor then
                     "purifier"
-                if first = 0 then "sensors" else "purifier"
-                if first = 0 then "purifier" else "sensors"
+                "sensors"
+                "purifier"
                 "aqi:0"
             ]
             |> List.tryFind can
