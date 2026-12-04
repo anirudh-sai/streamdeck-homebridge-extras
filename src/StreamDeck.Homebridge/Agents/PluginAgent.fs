@@ -4009,11 +4009,27 @@ let private smartTouchSeconds = 10.0
 let mutable private smartTvKey = ""
 let mutable private smartTvChangedAt = DateTime.MinValue
 
-/// A lone Smart Panel shows TV Status this long after a change on the TV.
-let private smartTvNewsSeconds = 15.0
+/// A lone Smart Panel: a change elsewhere shows this long after its last update...
+let private smartNewsSeconds = 10.0
+/// ...at once for a scene, a sensor event or a change on the TV; anything else (Now Playing,
+/// the air, a plug...) once what is shown has been on this long.
+let private smartNewsHoldSeconds = 15.0
+let private smartNewsAtOnce = set [ "scene"; "sensors"; "tvstatus" ]
+/// A lone Smart Panel: when each kind last had news, and the marks that tell of it.
+let private smartNewsAt = System.Collections.Generic.Dictionary<string, DateTime>()
+let mutable private smartNewsLive: string list = []
+
+let mutable private smartNewsMarks =
+    (DateTime.MinValue, DateTime.MinValue, DateTime.MinValue)
+
+/// A lone Smart Panel: what it shows, since when, and the news it shows (if any).
+let mutable private smartLoneKind = "" // "idle" for the sensor panel / air quality turns
+let mutable private smartLoneShown = ""
+let mutable private smartLoneSince = DateTime.MinValue
+let mutable private smartLoneNews = ""
 
 /// A lone Smart Panel with nothing else to show: the sensor panel and the air quality, in turn.
-let private smartRotateSeconds = 20.0
+let private smartRotateSeconds = 15.0
 
 /// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
 let private smartPausedSeconds = 15.0
@@ -5222,16 +5238,64 @@ let private smartAssign(state: PluginInnerState) =
         | Some i -> smartLayout <- i
         | None -> ()
 
+    // News, for a lone Smart Panel: something coming live, a scene or sensor event (again), a
+    // change on the TV.
+    for k in live do
+        if not(List.contains k smartNewsLive) then
+            smartNewsAt[k] <- now
+
+    smartNewsLive <- live
+    let sceneMark, sensorsMark, tvMark = smartNewsMarks
+
+    if smartSceneUntil <> sceneMark && smartSceneUntil > now then
+        smartNewsAt["scene"] <- now
+
+    if smartSensorsUntil <> sensorsMark && smartSensorsUntil > now then
+        smartNewsAt["sensors"] <- now
+
+    if smartTvChangedAt <> tvMark && List.contains "tvstatus" live then
+        smartNewsAt["tvstatus"] <- now
+
+    smartNewsMarks <- (smartSceneUntil, smartSensorsUntil, smartTvChangedAt)
+
+    // Alone: the power cut and Now Playing; news from elsewhere until 10 s after its last update:
+    // a scene, a sensor event or a TV change at once (a scene before its set confirmation shows),
+    // anything else once what is shown has been on for 15 s.
+    let news =
+        if panels.Length <> 1 then
+            None
+        else
+            let fresh =
+                smartNewsAt
+                |> Seq.filter(fun (KeyValue(k, at)) ->
+                    (now - at).TotalSeconds < smartNewsSeconds
+                    && List.contains k live
+                    && k <> "inverter")
+                |> Seq.sortByDescending(fun (KeyValue(_, at)) -> at)
+                |> Seq.map(fun (KeyValue(k, _)) -> k)
+                |> List.ofSeq
+
+            let held = (now - smartLoneSince).TotalSeconds >= smartNewsHoldSeconds
+
+            match fresh with
+            | k :: _ when smartNewsAtOnce.Contains k -> Some k
+            | _ when List.contains smartLoneNews fresh -> Some smartLoneNews
+            | k :: _ when k <> smartLoneShown && held -> Some k
+            | _ -> None
+
+    smartLoneNews <- news |> Option.defaultValue ""
+
     // One or two Smart Panels: only the power cut, Now Playing and TV Status.
     let live =
-        if panels.Length <= 2 then
+        if panels.Length = 1 then
+            // In a power cut the scene's news (the scene logic answering it) comes first.
+            match news with
+            | Some k when List.contains "inverter" live -> [ k; "inverter" ]
+            | Some k -> [ k ]
+            | None -> live |> List.filter(fun k -> k = "inverter" || k = "nowplaying")
+        elif panels.Length <= 2 then
             live
             |> List.filter(fun k -> k = "inverter" || k = "nowplaying" || k = "tvstatus")
-            // Alone: TV Status only for a moment after something on the TV changed.
-            |> List.filter(fun k ->
-                k <> "tvstatus"
-                || panels.Length > 1
-                || (DateTime.Now - smartTvChangedAt).TotalSeconds < smartTvNewsSeconds)
         else
             live
 
@@ -5607,6 +5671,22 @@ let private smartAssign(state: PluginInnerState) =
                     smartOrder[keyOf kind] <- p.Slot
                     smartDirty <- true
             | _ -> ()
+
+    match panels with
+    | [ p ] ->
+        let shown = result[p.Context]
+        smartLoneShown <- shown
+
+        let kind =
+            if news.IsNone && shown <> "nowplaying" && shown <> "inverter" then
+                "idle"
+            else
+                shown
+
+        if kind <> smartLoneKind then
+            smartLoneKind <- kind
+            smartLoneSince <- now
+    | _ -> ()
 
     all |> List.map(fun p -> p, result[p.Context])
 

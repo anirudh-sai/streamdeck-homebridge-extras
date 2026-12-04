@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.40.0.0] - 2026-12-04
+
+- Smart Panel alone on its page: changes elsewhere take it over until 10 s after their last update: a scene change (before its set confirmation shows), a sensor event or a change on the TV at once; Now Playing, the air or a plug once what is shown has been on for 15 s. In a power cut the scene shows first, then the inverter. Otherwise Now Playing while something plays, else the sensor panel and the air quality in turn (15 s each)
+
 ## [1.39.9.0] - 2026-12-04
 
 - Table light: segment effects are now applied with the command the L930 strip acts on (it accepted the earlier one but ignored it) (helper 1.27.5)
