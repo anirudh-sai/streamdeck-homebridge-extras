@@ -4086,6 +4086,9 @@ let mutable private smartLoneNews = ""
 let private smartRotateSeconds = 30.0
 /// ...but the air quality stays while the purifier reads PM above this.
 let private smartAirKeepPm = 50.0
+/// A lone panel: a turn on the purifier's air page (while something plays) holds Now Playing.
+let mutable private smartAirSwapHold = DateTime.MinValue
+let private smartAirSwapHoldSeconds = 60.0
 
 /// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
 let private smartPausedSeconds = 15.0
@@ -5413,9 +5416,10 @@ let private smartAssign(state: PluginInnerState) =
     // poor: the purifier. 10 s after the last update; the latest wins.
     let playingNow = List.contains "nowplaying" live
 
+    // The air is poor by PM2.5 (the AQI the purifier shows), not PM10.
     let airPoor =
         purifierLayoutFor state (smartSetting "purifier")
-        |> Option.bind(Purifier.pmHigh state.characteristics)
+        |> Option.bind(Purifier.pm25 state.characteristics)
         |> Option.exists(fun pm -> pm > smartAirKeepPm)
 
     let flash kind seconds =
@@ -5853,6 +5857,7 @@ let private smartAssign(state: PluginInnerState) =
                 if
                     playingNow
                     && airPoor
+                    && now >= smartAirSwapHold
                     && int(now.TimeOfDay.TotalSeconds / 10.0) % 2 = 1
                 then
                     if p.IsEncoder then "purifierair" else "aqi:1"
@@ -6102,7 +6107,10 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
                 $"""{p.Slot}{(if p.IsEncoder then "d" else "k")}={(if kind = "" then "-" else kind)}""")
             |> String.concat " "
 
-        $"""Smart Panels ({snd smartLayouts[smartLayout]}): {panels} | live: {String.concat "," smartLastLive} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome} | app: {smartWantApp} -> {smartWantLayout}"""
+        $"""Smart Panels ({snd smartLayouts[smartLayout]}): {panels} | live: {String.concat "," smartLastLive} | setups: {String.concat "," (smartSources.Keys |> Seq.sort)} | scene: {(sharedScene state).IsSome} | app: {smartWantApp} -> {smartWantLayout} | pm2.5: {(purifierLayoutFor state (smartSetting "purifier")
+                                                                                                                                                                                                                                                                         |> Option.bind(Purifier.pm25 state.characteristics)
+                                                                                                                                                                                                                                                                         |> Option.map string
+                                                                                                                                                                                                                                                                         |> Option.defaultValue "-")}"""
 
     if summary <> smartLogged then
         smartLogged <- summary
@@ -6384,6 +6392,18 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             | _ -> ()
 
             skip
+        // Alone, on the purifier's air page while something plays: a turn goes back to Now
+        // Playing (and holds it for a while) rather than changing the purifier.
+        | PluginEvent.DialRotate(e, _) when
+            isSmart e
+            && smartLoneShown = "purifierair"
+            && (match smartPanels.TryGetValue e.context with
+                | true, p -> p.Current = "purifierair"
+                | _ -> false)
+            && List.contains "nowplaying" smartNewsLive
+            ->
+            smartAirSwapHold <- DateTime.Now.AddSeconds smartAirSwapHoldSeconds
+            soon()
         | PluginEvent.DialRotate(e, payload) when isSmart e && sceneResting e ->
             toController e
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.15.0] - 2026-12-04
+
+- Smart Panel alone on its page: the air counts as poor by PM2.5 (the AQI the purifier shows) above 50, not PM10; a turn on the purifier's air page while something plays goes back to Now Playing and stays there for a minute
+
 ## [1.42.14.0] - 2026-12-04
 
 - Smart Panel alone on its page: while something plays and PM is above 50, Now Playing and the purifier's air page (PM2.5, PM10) take turns every 10 s

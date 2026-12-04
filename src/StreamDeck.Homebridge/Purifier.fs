@@ -249,6 +249,15 @@ let pmHigh (characteristics: Characteristics) (layout: PurifierLayout) =
         | [] -> None
         | values -> Some(List.max values)
 
+/// PM2.5 alone (the number the purifier's home screen shows).
+let pm25 (characteristics: Characteristics) (layout: PurifierLayout) =
+    match
+        layout.SensorId
+        |> Option.bind(fun id -> number characteristics id "PM2_5Density")
+    with
+    | Some v -> Some v
+    | None -> number characteristics layout.UniqueId "PM2_5Density"
+
 /// Changes whenever the image for this model would change.
 [<Import("signature", "./PurifierCanvas.js")>]
 let signature(model: obj) : string = jsNative
