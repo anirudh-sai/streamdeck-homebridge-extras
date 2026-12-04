@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.14.0] - 2026-12-04
+
+- Smart Panel alone on its page: while something plays and PM is above 50, Now Playing and the purifier's air page (PM2.5, PM10) take turns every 10 s
+
 ## [1.42.13.0] - 2026-12-04
 
 - TV Status: the SCREEN OFF chip is darker with red text, as the scene status's AUTO ON chip when off, so it reads on any background

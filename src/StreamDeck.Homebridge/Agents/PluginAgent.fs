@@ -5823,8 +5823,8 @@ let private smartAssign(state: PluginInnerState) =
             | _ -> ()
 
     // Alone: decided last, over anything else on the page (a Now Playing in a dial stack too).
-    // A flash on top; in a power cut the inverter; Now Playing while something plays; the
-    // purifier while the air is poor; else the sensor panel and the purifier in turn.
+    // A flash on top; in a power cut the inverter; Now Playing while something plays (taking
+    // turns with the purifier's air page while the air is poor); the purifier while the air is poor; else the sensor panel and the purifier in turn.
     match panels with
     | [ p ] ->
         // Now Playing on a lone key too (its cover; a press plays / pauses), and even with a Now
@@ -5848,6 +5848,15 @@ let private smartAssign(state: PluginInnerState) =
                         "nowplaying"
 
                     "inverter"
+                // Poor air while something plays: Now Playing and the purifier's air page (PM2.5,
+                // PM10) take turns every 10 s.
+                if
+                    playingNow
+                    && airPoor
+                    && int(now.TimeOfDay.TotalSeconds / 10.0) % 2 = 1
+                then
+                    if p.IsEncoder then "purifierair" else "aqi:1"
+
                 if playingNow then
                     "nowplaying"
                 if airPoor then
