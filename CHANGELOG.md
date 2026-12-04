@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.13.0] - 2026-12-04
+
+- TV Status: the SCREEN OFF chip is darker with red text, as the scene status's AUTO ON chip when off, so it reads on any background
+
 ## [1.42.12.0] - 2026-12-04
 
 - Now Playing: the Dolby Vision mark on the 2×2 cover keys is drawn as the Dolby Atmos one (Dolby's lockup on the same frosted tile, the same size and place); music formats are unchanged

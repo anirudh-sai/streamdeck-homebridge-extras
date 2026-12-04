@@ -16,7 +16,8 @@ const CHIP = {
     game: ["rgba(76,175,80,0.32)", "#a5d6a7"],
     hgig: ["rgba(0,188,212,0.32)", "#80deea"],
     tm: ["rgba(120,144,156,0.32)", "#cfd8dc"],
-    off: ["rgba(239,83,80,0.32)", "#ef9a9a"],
+    // SCREEN OFF as the scene status's AUTO ON off pill: dark under a red tint, red text.
+    off: [["rgba(0,0,0,0.65)", "rgba(255,69,58,0.22)"], "#ff453a"],
 };
 
 /**
@@ -221,8 +222,10 @@ function pill(ctx, x, y, w, h, fill) {
     ctx.arc(x + r, y + r, r, Math.PI / 2, (3 * Math.PI) / 2);
     ctx.arc(x + w - r, y + r, r, (3 * Math.PI) / 2, Math.PI / 2);
     ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
+    for (const f of Array.isArray(fill) ? fill : [fill]) {
+        ctx.fillStyle = f;
+        ctx.fill();
+    }
 }
 
 /** Lays chips out from x in rows of maxWidth. Returns nothing; draws. */
