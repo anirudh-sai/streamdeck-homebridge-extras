@@ -33,6 +33,10 @@ type PiModel = {
     Sensors: Result<Sensors.Sensor[], string> option
     /// TV Status: the TVs the helper reads (None: not asked yet).
     TvStatuses: Result<TvStatus.Tv[], string> option
+    /// Scene setup: the Tapo lights the helper reads, with their saved looks (None: not asked yet).
+    Lights: Result<SceneStatus.Lights, string> option
+    /// Scene setup: how saving a look went ("" for nothing to say).
+    LightNote: string
 }
 
 [<RequireQualifiedAccess>]
@@ -87,6 +91,11 @@ type PiMsg =
     | MoveStatusInput of inputId: string * delta: int
     | ToggleStatusInput of inputId: string
     | ChangeScene of Domain.SceneConfig
+    | LoadLights
+    | SetLights of Result<SceneStatus.Lights, string>
+    /// Saves the light's current look for a scene (light id, scene switch id).
+    | LearnLook of light: string * look: string
+    | LookLearned of result: string
     | EmitEvent of payload: int option
 
 let init isDevMode =
@@ -122,6 +131,8 @@ let init isDevMode =
             PowerDevicesLoading = false
             Sensors = None
             TvStatuses = None
+            Lights = None
+            LightNote = ""
         }
 
         state, Cmd.none

@@ -532,6 +532,31 @@ let update (msg: PiMsg) (model: PiModel) =
         else
             model, Cmd.OfAsync.perform (fun () -> Sensors.fetch url true) () PiMsg.SetSensors
     | PiMsg.SetSensors result -> { model with Sensors = Some result }, Cmd.none
+    | PiMsg.LoadLights ->
+        let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
+
+        if url = "" then
+            {
+                model with
+                    Lights = Some(Error "Set the helper URL first")
+            },
+            Cmd.none
+        else
+            model, Cmd.OfAsync.perform SceneStatus.fetchLights url PiMsg.SetLights
+    | PiMsg.SetLights result -> { model with Lights = Some result }, Cmd.none
+    | PiMsg.LearnLook(light, look) ->
+        let url = Domain.helperBase (Some model.ServerInfo) model.ActionSetting
+
+        {
+            model with
+                LightNote = "Saving the look…"
+        },
+        Cmd.OfAsync.perform (fun () -> SceneStatus.learnLook url light look) () PiMsg.LookLearned
+    | PiMsg.LookLearned result ->
+        if result = "" then
+            { model with LightNote = "Look saved" }, Cmd.ofMsg PiMsg.LoadLights
+        else
+            { model with LightNote = result }, Cmd.none
     | PiMsg.ToggleSensorInList sensor ->
         let current = model.ActionSetting.SensorList |> Option.defaultValue [||]
 

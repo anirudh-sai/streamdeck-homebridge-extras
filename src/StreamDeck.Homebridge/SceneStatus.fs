@@ -6,6 +6,7 @@ module StreamDeck.Homebridge.SceneStatus
 
 open System
 open Fable.Core
+open Fable.Core.JsInterop
 open StreamDeck.Homebridge
 
 /// The lock may be on this long while a scene is being set before it counts as stuck.
@@ -561,3 +562,78 @@ let renderDial(model: View) : string = jsNative
 
 [<Import("renderKey", "./SceneStatusCanvas.js")>]
 let renderKey(model: View) : string = jsNative
+
+// Table light ---------------------------------------------------------------------------
+
+/// The Tapo lights the helper reads, and the looks saved for each (by scene switch id).
+type Lights = {
+    Lights: (string * string)[]
+    Looks: Map<string, string[]>
+}
+
+[<Import("fetchLights", "./TableLight.js")>]
+let private fetchLightsJs(helperUrl: string) : JS.Promise<obj> = jsNative
+
+[<Import("learnLook", "./TableLight.js")>]
+let private learnLookJs(helperUrl: string, light: string, look: string) : JS.Promise<string> = jsNative
+
+[<Import("applyLook", "./TableLight.js")>]
+let private applyLookJs(helperUrl: string, light: string, look: string) : JS.Promise<string> = jsNative
+
+[<Emit("Object.keys($0 || {})")>]
+let private keysOf(o: obj) : string[] = jsNative
+
+let fetchLights(helperUrl: string) : Async<Result<Lights, string>> =
+    async {
+        let! result = fetchLightsJs helperUrl |> Async.AwaitPromise
+        let error: obj = result?error
+
+        match error with
+        | :? string as e when e <> "" -> return Error e
+        | _ ->
+            let lights: obj[] = result?lights
+            let looks: obj = result?looks
+
+            return
+                Ok {
+                    Lights = lights |> Array.map(fun l -> (l?id: string), (l?name: string))
+                    Looks =
+                        keysOf looks
+                        |> Array.map(fun k -> k, (looks?(k): string[]))
+                        |> Map.ofArray
+                }
+    }
+
+/// "" when saved, else why not.
+let learnLook (helperUrl: string) (light: string) (look: string) : Async<string> =
+    learnLookJs(helperUrl, light, look) |> Async.AwaitPromise
+
+/// "set", "off", "none" or an error.
+let applyLook (helperUrl: string) (light: string) (look: string) : Async<string> =
+    applyLookJs(helperUrl, light, look) |> Async.AwaitPromise
+
+/// Whether an accessory is on or detecting (a switch, outlet, light, occupancy or motion sensor).
+let isActive (characteristics: Climate.Characteristics) (id: string) =
+    [ "On"; "OccupancyDetected"; "MotionDetected"; "Active" ]
+    |> List.tryPick(fun c -> Climate.number characteristics id c)
+    |> Option.map(fun v -> v > 0.0)
+
+/// The scene whose look the table light should take now, if every condition holds: one scene
+/// on and set, not executing, mains power on, the needed accessories on and the others off.
+let tableScene (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
+    let on = isOn characteristics
+    let scenesOn = cfg.Scenes |> Array.filter(fun s -> on(Some s.Id) = Some true)
+
+    let conditions =
+        scenesOn.Length = 1
+        && on cfg.SetId <> Some false
+        && on cfg.ExecutingId <> Some true
+        && on cfg.SupplyId <> Some false
+        && (cfg.TableNeedOn
+            |> Option.defaultValue [||]
+            |> Array.forall(fun id -> isActive characteristics id = Some true))
+        && (cfg.TableNeedOff
+            |> Option.defaultValue [||]
+            |> Array.forall(fun id -> isActive characteristics id = Some false))
+
+    if conditions then Some scenesOn[0] else None

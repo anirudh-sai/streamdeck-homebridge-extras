@@ -117,6 +117,131 @@ let private nameInputs (placeholder: string) (entry: Domain.SceneEntry) (onChang
         ]
     ]
 
+/// Accessories a condition can be on: switches, outlets, lights, occupancy and motion sensors.
+let private conditionCandidates(model: PiModel) =
+    model.Accessories
+    |> Map.toArray
+    |> Array.map snd
+    |> Array.filter(fun s ->
+        [ "Switch"; "Outlet"; "Lightbulb"; "OccupancySensor"; "MotionSensor" ]
+        |> List.contains s.``type``)
+    |> Array.sortBy(fun s -> s.serviceName.ToLower(), s.aid)
+    |> Array.map(fun s -> s.uniqueId, s.serviceName)
+
+/// Up to three accessories in a list (a new slot shows once the last one is picked).
+let private idSlots
+    (all: (string * string)[])
+    (label: string)
+    (values: string[] option)
+    (onChange: string[] option -> unit)
+    =
+    let values = values |> Option.defaultValue [||]
+
+    [
+        for i in 0 .. min 2 values.Length do
+            let value = if i < values.Length then values[i] else ""
+
+            Pi.select (if i = 0 then label else "") [
+                prop.value value
+                prop.children [
+                    Html.option [ prop.value ""; prop.text "None" ]
+                    for id, text in all do
+                        Html.option [ prop.value id; prop.text text ]
+                ]
+                prop.onChange(fun (picked: string) ->
+                    let next =
+                        if i < values.Length then
+                            values |> Array.mapi(fun j v -> if j = i then picked else v)
+                        else
+                            Array.append values [| picked |]
+                        |> Array.filter(fun v -> v <> "")
+
+                    onChange(if next.Length = 0 then None else Some next))
+            ]
+    ]
+
+/// Table light: the Tapo light set to each scene's saved look when that scene is set.
+let private tableLight
+    (model: PiModel)
+    (dispatch: PiMsg -> unit)
+    (cfg: Domain.SceneConfig)
+    (change: Domain.SceneConfig -> unit)
+    (all: (string * string)[])
+    =
+    let nameOf id =
+        all
+        |> Array.tryFind(fun (i, _) -> i = id)
+        |> Option.map snd
+        |> Option.defaultValue id
+
+    Html.div [
+        heading "Table light"
+        match model.Lights with
+        | None -> Pi.button "Find lights" (fun _ -> dispatch PiMsg.LoadLights)
+        | Some(Error e) ->
+            hint e
+            Pi.button "Try again" (fun _ -> dispatch PiMsg.LoadLights)
+        | Some(Ok lights) ->
+            Pi.select "Light" [
+                prop.value(cfg.TableLightId |> Option.defaultValue "")
+                prop.children [
+                    Html.option [ prop.value ""; prop.text "None" ]
+                    for id, name in lights.Lights do
+                        Html.option [ prop.value id; prop.text name ]
+                ]
+                prop.onChange(fun (value: string) ->
+                    change {
+                        cfg with
+                            TableLightId = optionText value
+                    })
+            ]
+
+            match cfg.TableLightId with
+            | Some light ->
+                let saved = lights.Looks |> Map.tryFind light |> Option.defaultValue [||]
+
+                for entry in cfg.Scenes do
+                    let label =
+                        match entry.Name with
+                        | Some n when n.Trim() <> "" -> n
+                        | _ -> nameOf entry.Id
+
+                    Html.div [
+                        prop.className SdPi.Item
+                        prop.children [
+                            Html.div [ prop.className SdPi.ItemLabel; prop.text label ]
+                            Html.div [
+                                prop.className SdPi.ItemValue
+                                prop.style [ style.display.flex; style.gap 6; style.alignItems.center ]
+                                prop.children [
+                                    Html.button [
+                                        prop.text "Save current look"
+                                        prop.onClick(fun _ -> dispatch(PiMsg.LearnLook(light, entry.Id)))
+                                    ]
+                                    Html.span [
+                                        prop.style [ style.color "#9e9e9e"; style.fontSize 11 ]
+                                        prop.text(if Array.contains entry.Id saved then "saved" else "none")
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+
+                if model.LightNote <> "" then
+                    hint model.LightNote
+
+                let candidates = conditionCandidates model
+
+                yield! idSlots candidates "Needs on" cfg.TableNeedOn (fun ids -> change { cfg with TableNeedOn = ids })
+
+                yield!
+                    idSlots candidates "Needs off" cfg.TableNeedOff (fun ids -> change { cfg with TableNeedOff = ids })
+
+                hint
+                    "When a scene is set, the light takes that scene's saved look, only if the light is already on, the scene is set and not executing, mains power is on, and every Needs on accessory is on (or detecting) and every Needs off one is off. To save a look: set the light to it (e.g. its Tapo shortcut), then press Save current look on that scene."
+            | None -> ()
+    ]
+
 /// The shared setup; settings from 1.26.0.0 kept it in the action, and move over on the first edit.
 let private sharedConfig(model: PiModel) =
     match model.ServerInfo.Scene with
@@ -296,6 +421,8 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
 
     hint
         "Auto On: a lock (or switch) that is locked while the home turns lights and plugs back on by itself and its sensor automations run. An AUTO ON chip shows: green while on, red while off. Day / Night: a DAY or NIGHT chip."
+
+    tableLight model dispatch cfg change all
 ]
 
 let view (model: PiModel) (dispatch: PiMsg -> unit) =

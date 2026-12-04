@@ -28,6 +28,13 @@ playing over HTTP, for the plugin's Now Playing action:
                             switches the TV to that input
   POST /tv/volume?tv=<id>&level=<0-100>
                             sets the TV's own volume (TV Status, sound on the TV speakers)
+  GET  /lights              JSON: {"lights": [{id, name, model}], "looks": {id: [look, ...]}}
+                            Tapo lights (bulbs, light strips) and the looks saved for each
+  POST /lights/learn?light=<id>&look=<name>
+                            saves the light's current look (colour, brightness, effect) as <name>
+  POST /lights/apply?light=<id>&look=<name>
+                            sets that look again, only if the light is on: 204 set,
+                            409 the light is off, 404 no such look
 
 LG TVs are those of Homebridge's webostv platform (or --lgtv-ip). The first
 connection shows a pairing prompt on the TV: accept it with the remote. The key
@@ -92,7 +99,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.25.3"
+HELPER_VERSION = "1.26.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -926,6 +933,8 @@ class PowerDevices:
         self.motion_seen = {}  # sensor id -> when motion was last seen (epoch seconds)
         self.motion_log_read = {}  # sensor id -> (monotonic time its trigger log was read, detected then)
         self.motion_log_broken = set()  # sensors whose hub does not answer get_trigger_logs
+        self.lights = {}  # id -> {"name", "model", "plug"}: Tapo bulbs and light strips
+        self.looks_file = Path(args.lgtv_key_dir).expanduser() / "light-looks.json"
 
     def _config(self) -> dict:
         try:
@@ -961,7 +970,9 @@ class PowerDevices:
                 auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
                 known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
                 known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
+                known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
                 hubs = {}
+                lights = {}
 
                 async def try_tapo(host):
                     plug = known.get(host) or TapoPlug(host, auth)
@@ -976,6 +987,9 @@ class PowerDevices:
                     mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", host)).lower())
                     if "HUB" in str(info.get("type", "")).upper():
                         hubs[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "plug": plug}
+                        return None
+                    if "BULB" in str(info.get("type", "")).upper():
+                        lights[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "model": info.get("model"), "plug": plug}
                         return None
                     try:
                         await plug.call(session, "get_energy_usage")  # only plugs that measure power
@@ -996,6 +1010,11 @@ class PowerDevices:
                 self.hubs = hubs
                 if hubs:
                     LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
+                for key, light in self.lights.items():
+                    lights.setdefault(key, light)
+                self.lights = lights
+                if lights:
+                    LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
             else:
                 LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
 
@@ -1075,6 +1094,82 @@ class PowerDevices:
             except Exception as exc:
                 LOG.warning("Plug scan failed: %s", exc)
             await asyncio.sleep(POWER_RESCAN_SECONDS)
+
+    # Lights ----------------------------------------------------------------
+
+    # What makes a light's look, as get_device_info reports it.
+    LOOK_KEYS = ("brightness", "hue", "saturation", "color_temp", "lighting_effect", "dynamic_light_effect_enable", "dynamic_light_effect_id")
+
+    def _looks(self) -> dict:
+        try:
+            return json.loads(self.looks_file.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def light_listing(self) -> dict:
+        looks = self._looks()
+        return {
+            "lights": [
+                {"id": key, "name": light["name"], "model": light["model"]}
+                for key, light in sorted(self.lights.items(), key=lambda item: item[1]["name"].lower())
+            ],
+            "looks": {key: sorted(looks.get(key, {})) for key in self.lights},
+        }
+
+    def _light(self, light_id: str):
+        light = self.lights.get(light_id)
+        if light is None:
+            raise KeyError(light_id)
+        return light
+
+    async def learn_look(self, session, light_id: str, look: str) -> dict:
+        """Saves the light's current look (it must be on) under that name."""
+        light = self._light(light_id)
+        info = await light["plug"].call(session, "get_device_info")
+        if not info.get("device_on"):
+            raise PlugError("the light is off: turn it on with the look first")
+        saved = {key: info[key] for key in self.LOOK_KEYS if key in info}
+        looks = self._looks()
+        looks.setdefault(light_id, {})[look] = saved
+        self.looks_file.parent.mkdir(parents=True, exist_ok=True)
+        self.looks_file.write_text(json.dumps(looks, indent=2))
+        effect = saved.get("lighting_effect") or {}
+        LOG.info(
+            "Light %s: look %s saved (%s)",
+            light["name"],
+            look,
+            f"effect {effect.get('name') or effect.get('id')}" if effect.get("enable") else f"colour h{saved.get('hue')} s{saved.get('saturation')} b{saved.get('brightness')} ct{saved.get('color_temp')}",
+        )
+        return saved
+
+    async def apply_look(self, session, light_id: str, look: str) -> bool:
+        """Sets a saved look; only when the light is on (False: it is off, nothing done)."""
+        light = self._light(light_id)
+        saved = self._looks().get(light_id, {}).get(look)
+        if saved is None:
+            raise KeyError(look)
+        plug = light["plug"]
+        info = await plug.call(session, "get_device_info")
+        if not info.get("device_on"):
+            LOG.info("Light %s: off, look %s not set", light["name"], look)
+            return False
+        effect = saved.get("lighting_effect") or {}
+        if effect.get("enable"):
+            await plug.call(session, "set_lighting_effect", {**effect, "enable": 1})
+            what = f"effect {effect.get('name') or effect.get('id')}"
+        else:
+            if (info.get("lighting_effect") or {}).get("enable"):
+                try:
+                    await plug.call(session, "set_lighting_effect", {**info["lighting_effect"], "enable": 0})
+                except Exception as exc:
+                    LOG.info("Light %s: effect not turned off: %s", light["name"], exc)
+            params = {key: saved[key] for key in ("brightness", "hue", "saturation", "color_temp") if key in saved}
+            if saved.get("dynamic_light_effect_enable"):
+                params.update(dynamic_light_effect_enable=True, dynamic_light_effect_id=saved.get("dynamic_light_effect_id"))
+            await plug.call(session, "set_device_info", params)
+            what = "colour"
+        LOG.info("Light %s: look %s set (%s)", light["name"], look, what)
+        return True
 
     def listing(self) -> dict:
         return {
@@ -1820,6 +1915,41 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Bridge unreachable")
         return web.json_response(power_of(data, aid))
 
+    async def lights(request):
+        if plugs.scanned_at is None:
+            async with plugs.scan_lock:  # the first scan is running: wait for it
+                pass
+        return web.json_response(plugs.light_listing())
+
+    async def light_learn(request):
+        light_id, look = request.query.get("light", ""), request.query.get("look", "")
+        if not light_id or not look:
+            return web.Response(status=400, text="light and look needed")
+        try:
+            await plugs.learn_look(session_holder["plugs"], light_id, look)
+        except KeyError:
+            return web.Response(status=404, text="No such light")
+        except PlugError as exc:
+            return web.Response(status=409, text=str(exc))
+        except Exception as exc:
+            LOG.warning("Light %s: saving look failed: %s", light_id, exc)
+            return web.Response(status=502, text="Light unreachable")
+        return web.Response(status=204)
+
+    async def light_apply(request):
+        light_id, look = request.query.get("light", ""), request.query.get("look", "")
+        try:
+            done = await plugs.apply_look(session_holder["plugs"], light_id, look)
+        except KeyError:
+            return web.Response(status=404, text="No such light or look")
+        except PlugError as exc:
+            LOG.warning("Light %s: setting look %s failed: %s", light_id, look, exc)
+            return web.Response(status=502, text=str(exc))
+        except Exception as exc:
+            LOG.warning("Light %s: setting look %s failed: %s", light_id, look, exc)
+            return web.Response(status=502, text="Light unreachable")
+        return web.Response(status=204 if done else 409, text=None if done else "The light is off")
+
     async def on_startup(_app):
         session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
         session_holder["connector"] = asyncio.create_task(
@@ -1856,6 +1986,9 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     app.router.add_get("/tv/appicon", tv_appicon)
     app.router.add_post("/tv/input", tv_input)
     app.router.add_post("/tv/volume", tv_volume)
+    app.router.add_get("/lights", lights)
+    app.router.add_post("/lights/learn", light_learn)
+    app.router.add_post("/lights/apply", light_apply)
     app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)

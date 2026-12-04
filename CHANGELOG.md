@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.0.0] - 2026-12-04
+
+- Scene setup: Table light. A Tapo light (bulb or light strip) takes each scene's saved look when that scene is set, only if the light is already on, the scene is set and not executing, mains power is on, and the picked Needs on / Needs off accessories are on / off. Save a look per scene from the light's current state with Save current look (helper 1.26.0)
+
 ## [1.38.4.0] - 2026-12-04
 
 - Smart Panel dials, in order: Now Playing while something plays (not while the Album art / Now Playing keys show it), TV Status while the TV is on, then the air purifier and the sensor panel

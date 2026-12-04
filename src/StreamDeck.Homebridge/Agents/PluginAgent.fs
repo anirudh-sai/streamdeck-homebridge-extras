@@ -2530,11 +2530,73 @@ let private sceneControlModel (state: PluginInnerState) (context: string) (actio
         )
     | _ -> None
 
+/// Table light: the scene set at the last poll ("" none), since when, and whether its look
+/// has been dealt with (the scene already set when the plugin starts is left alone).
+let mutable private tableSeen = ""
+let mutable private tableSince = DateTime.MinValue
+let mutable private tableHandled = true
+let mutable private tableStarted = false
+
+/// How long after a scene is set its look may still be applied (the conditions coming true).
+let private tableWindow = TimeSpan.FromMinutes 2.0
+
+/// Sets the table light to the scene's saved look when a scene is newly set and every
+/// condition holds (the helper itself checks the light is already on).
+let private tableCheck (state: PluginInnerState) (cfg: Domain.SceneConfig) =
+    match cfg.TableLightId with
+    | Some light when light <> "" ->
+        let now = DateTime.Now
+        let on = SceneStatus.isOn state.characteristics
+        let scenesOn = cfg.Scenes |> Array.filter(fun s -> on(Some s.Id) = Some true)
+
+        let setScene =
+            if
+                scenesOn.Length = 1
+                && on cfg.SetId <> Some false
+                && on cfg.ExecutingId <> Some true
+            then
+                scenesOn[0].Id
+            else
+                ""
+
+        if setScene <> tableSeen then
+            tableSeen <- setScene
+            tableSince <- now
+            tableHandled <- setScene = "" || not tableStarted
+
+        tableStarted <- true
+
+        if not tableHandled && now - tableSince < tableWindow then
+            match SceneStatus.tableScene state.characteristics cfg with
+            | Some scene when scene.Id = setScene ->
+                tableHandled <- true
+                let url = Domain.helperBase state.globals Domain.emptyActionSetting
+                let name = SceneStatus.sceneName state.characteristics state.serviceNames cfg scene
+
+                async {
+                    let! result = SceneStatus.applyLook url light scene.Id
+
+                    let text =
+                        match result with
+                        | "set" -> $"set to {name}"
+                        | "off" -> $"off, {name} not set"
+                        | "none" -> $"no look saved for {name}"
+                        | e -> $"{name} failed: {e}"
+
+                    state.replyAgent.Post
+                    <| PluginCommand.LogMessage $"Table light: {text}"
+                }
+                |> Async.StartImmediate
+            | _ -> ()
+    | _ -> ()
+
 /// Redraws each Scene Status dial and key whose image would change. The shared setup is
 /// evaluated on every poll, shown or not, so its timers (how long the lock has been on) hold.
 let renderSceneStatus(state: PluginInnerState) =
     match sharedScene state with
     | Some cfg ->
+        tableCheck state cfg
+
         SceneStatus.evaluate
             state.characteristics
             state.serviceNames
