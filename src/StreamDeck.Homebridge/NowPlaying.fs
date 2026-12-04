@@ -18,6 +18,10 @@ let signature(info: obj, width: int) : string = jsNative
 let renderDial(info: obj, baseUrl: string, context: string, onFrame: string -> unit) : JS.Promise<string> = jsNative
 
 /// Stops a dial's title scroll and forgets its title.
+/// Timing of scrolls that just ended, for the log ("" when none).
+[<Import("takeScrollStats", "./NowPlayingCanvas.js")>]
+let takeScrollStats() : string = jsNative
+
 [<Import("forgetDial", "./NowPlayingCanvas.js")>]
 let forgetDial(context: string) : unit = jsNative
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.20.0] - 2026-12-05
+
+- Now Playing: title scrolling at 10 frames a second in slightly bigger steps (Stream Deck dropped frames at the faster rate); the plugin log notes each scroll's frame timing
+
 ## [1.42.19.0] - 2026-12-05
 
 - Now Playing: smoother title scrolling on the dial and the 2×2 cover keys (even whole-pixel steps; each frame only redraws the title, over the rest drawn once)

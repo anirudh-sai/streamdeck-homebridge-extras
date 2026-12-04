@@ -814,6 +814,10 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         replyAgent.Post
                         <| PluginCommand.SetFeedback(context, box {| canvas = frame |})
 
+                        match NowPlaying.takeScrollStats() with
+                        | "" -> ()
+                        | stats -> replyAgent.Post <| PluginCommand.LogMessage stats
+
                     let! image =
                         NowPlaying.renderDial(info, url, context, showFrame)
                         |> Async.AwaitPromise
@@ -832,6 +836,10 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                                 state = None
                             }
                         )
+
+                        match NowPlaying.takeScrollStats() with
+                        | "" -> ()
+                        | stats -> replyAgent.Post <| PluginCommand.LogMessage stats
 
                     let! image =
                         NowPlaying.renderKeyFor(info, url, display, command, seconds, context, showKey)

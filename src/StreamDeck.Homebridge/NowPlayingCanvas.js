@@ -430,10 +430,11 @@ const TITLE_W = 200 - TITLE_X - 6;
 const TITLE_FONT = `bold 15px ${FONT}`;
 const SCROLL_HOLD_MS = 1200; // title sits still this long before scrolling
 const SCROLL_GAP = 36; // space between the end of the title and its repeat
-// Even steps of whole pixels (about 32 px a second): a late frame slows the scroll a little
-// rather than making it jump.
-const SCROLL_FRAME_MS = 62;
-const SCROLL_STEP = 2;
+// Even steps of whole pixels (30 px a second): a late frame slows the scroll a little rather
+// than making it jump. 10 frames a second: about what Stream Deck shows evenly (faster, it
+// drops some, and the title stutters).
+const SCROLL_FRAME_MS = 100;
+const SCROLL_STEP = 3;
 const SCROLL_HOLD_TICKS = Math.ceil(SCROLL_HOLD_MS / SCROLL_FRAME_MS);
 
 // Scrolling frames: everything but the title is drawn once (it changes about once a second,
@@ -606,6 +607,28 @@ function workerTicker(ms, onTick) {
 const lastTitles = new Map(); // context -> title
 const scrolls = new Map(); // context -> { info, base, started, distance, onFrame, stop, busy }
 
+// Timing of the last scrolls, for the log: gaps between frames and render times.
+let scrollStats = [];
+function statFrame(scroll, renderMs) {
+    const now = Date.now();
+    const st = scroll.stat || (scroll.stat = { last: 0, gaps: [], renders: [] });
+    if (st.last) st.gaps.push(now - st.last);
+    st.last = now;
+    st.renders.push(renderMs);
+}
+function statDone(kind, scroll) {
+    const st = scroll.stat;
+    if (!st || !st.gaps.length) return;
+    const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
+    const sorted = [...st.gaps].sort((a, b) => a - b);
+    scrollStats.push(`${kind} scroll: ${st.renders.length} frames, gap avg ${avg(st.gaps)} ms p90 ${sorted[Math.floor(sorted.length * 0.9)]} max ${sorted[sorted.length - 1]}, render avg ${avg(st.renders)} max ${Math.max(...st.renders)} ms`);
+}
+export function takeScrollStats() {
+    const out = scrollStats.join(" / ");
+    scrollStats = [];
+    return out;
+}
+
 function scrollOffset(scroll) {
     return scroll.offset;
 }
@@ -631,9 +654,13 @@ async function scrollTick(context) {
         const offset = scroll.offset;
         const done = offset >= scroll.distance;
         if (done) stopScroll(context);
+        const t0 = performance.now();
         const [art, icon] = await loadImages(scroll.info, scroll.base);
         // Once round, the title is drawn static (ellipsised) again and stays that way.
-        scroll.onFrame(drawDial(scroll.info, art, icon, done ? 0 : offset));
+        const frame = drawDial(scroll.info, art, icon, done ? 0 : offset);
+        statFrame(scroll, Math.round(performance.now() - t0));
+        if (done) statDone("dial", scroll);
+        scroll.onFrame(frame);
     } finally {
         scroll.busy = false;
     }
@@ -742,7 +769,7 @@ export function keySignature(info, display, command, seconds) {
 const TILE_TITLE_X = 12;
 const TILE_TITLE_W = 264;
 const TILE_TITLE_FONT = `bold 30px ${FONT}`;
-const TILE_STEP = 4; // cover pixels a frame (2 on a key)
+const TILE_STEP = 6; // cover pixels a frame (3 on a key)
 // One scroll for the cover: its bottom keys (keys) move in step, frame by frame.
 let tileScroll = null; // { title, distance, offset, hold, keys: Map(context -> { info, base, part, onFrame }), stop, busy }
 const lastTileTitles = new Map(); // context -> title
@@ -784,7 +811,10 @@ async function tileTick() {
             if (tileScroll === scroll) tileScroll = null;
         }
         const keys = [...scroll.keys.values()];
+        const t0 = performance.now();
         const frames = await Promise.all(keys.map((k) => renderTile(k.info, k.base, k.part, done ? 0 : scroll.offset)));
+        statFrame(scroll, Math.round(performance.now() - t0));
+        if (done) statDone("cover", scroll);
         keys.forEach((k, i) => k.onFrame(frames[i]));
     } finally {
         scroll.busy = false;
