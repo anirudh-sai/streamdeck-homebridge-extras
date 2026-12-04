@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.38.3.0] - 2026-12-04
+
+- Smart Panel dials: the air purifier, Now Playing, the sensor panel and TV Status, in that order (after a power cut or the AC when hot); Now Playing also beside the album art keys; a circuit total takes a dial only during a power cut
+- Sensors: an open door no longer takes over the motion panel, and the doors panel is not shown beside the sensor status (it showed the same open door twice)
+
 ## [1.38.2.0] - 2026-12-04
 
 - Scene Controller: the home icons and chips (sleep, wake-up, Work from Home, Auto On, Day / Night) show only on the scene status (Scene Status, and the Dynamic controller's home page), not on Movie Mode or single-scene buttons

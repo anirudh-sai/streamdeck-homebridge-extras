@@ -4875,14 +4875,15 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
 
         // Then copies of what is there, held on another page or panel: the purifier's air
         // page, the sensors' motion, power supply and door panels.
+        // The circuit totals only during a power cut (see smartAssign).
         [
-            "scene"
             "purifier"
+            "nowplaying"
+            "scene"
+            "sensors"
+            "tvstatus"
             "airquality"
             smartTotalKind
-            "tvstatus"
-            "nowplaying"
-            "sensors"
             "supply"
             "purifierair"
             "motion"
@@ -4999,10 +5000,20 @@ let private smartAssign(state: PluginInnerState) =
         // One total.
         | "inverter"
         | "power" -> [ "total" ]
+        // The doors panel is the door part of the sensor status (open doors show there too).
+        | "doors" -> [ "doors"; "sensors" ]
         | k -> [ k ]
+
+    // A power cut: a circuit total may take a dial (otherwise dials go to controls).
+    let powerOut = ref false
 
     let available (p: SmartPanelInfo) (kind: string) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
+        && not(
+            p.IsEncoder
+            && (kind = "inverter" || kind = "power")
+            && not powerOut.Value
+        )
         && smartSuits p kind
         && (smartSourceFor p.IsEncoder kind).IsSome
         && (match kind with
@@ -5020,6 +5031,7 @@ let private smartAssign(state: PluginInnerState) =
 
     let live = smartLive state
     smartLastLive <- live
+    powerOut.Value <- List.contains "inverter" live
 
     // The layout the TV and Now Playing call for, when that changes.
     // It counts once it has held for 2.5 s (a start, not a skip through apps).
@@ -5084,8 +5096,6 @@ let private smartAssign(state: PluginInnerState) =
             for p, kind in keys do
                 give p kind
 
-            used.Add "nowplaying" |> ignore
-
     for p in panels do
         if
             not(result.ContainsKey p.Context)
@@ -5098,6 +5108,33 @@ let private smartAssign(state: PluginInnerState) =
 
     let free() =
         panels |> List.filter(fun p -> not(result.ContainsKey p.Context))
+
+    // Dials first, in this order: a power cut (the inverter total) and the AC when the room is
+    // hot, then the air purifier, Now Playing, the sensor panel (the scene dial) and TV Status.
+    // A dial already showing one of them keeps it.
+    let dialFirst = [
+        if List.contains "inverter" live then
+            "inverter"
+        if List.contains "ac" live then
+            "ac"
+        "purifier"
+        "nowplaying"
+        "scene"
+        "sensors"
+        "tvstatus"
+    ]
+
+    for kind in dialFirst do
+        let dials = free() |> List.filter(fun p -> p.IsEncoder && available p kind)
+
+        if not(used.Contains kind) then
+            match
+                dials
+                |> List.tryFind(fun p -> p.Current = kind)
+                |> Option.orElse(List.tryHead dials)
+            with
+            | Some p -> give p kind
+            | None -> ()
 
     let wanted =
         live
