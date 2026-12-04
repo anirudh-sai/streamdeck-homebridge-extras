@@ -4086,7 +4086,7 @@ let mutable private smartLoneNews = ""
 let private smartRotateSeconds = 30.0
 /// ...but the air quality stays while the purifier reads PM above this.
 let private smartAirKeepPm = 50.0
-/// A lone panel: a turn on the purifier's air page (while something plays) holds Now Playing.
+/// A lone panel: a turn on anything but Now Playing (while something plays) holds Now Playing.
 let mutable private smartAirSwapHold = DateTime.MinValue
 let private smartAirSwapHoldSeconds = 60.0
 
@@ -5843,6 +5843,9 @@ let private smartAssign(state: PluginInnerState) =
 
         let choice =
             [
+                // A turn while something plays: Now Playing, over a flash too.
+                if playingNow && now < smartAirSwapHold then
+                    "nowplaying"
                 if now < smartFlashUntil then
                     smartFlashKind
                 // A power cut: the inverter total; while something plays, it and Now Playing
@@ -6392,17 +6395,21 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             | _ -> ()
 
             skip
-        // Alone, on the purifier's air page while something plays: a turn goes back to Now
-        // Playing (and holds it for a while) rather than changing the purifier.
+        // Alone, while something plays: a turn on anything but Now Playing (the purifier's air
+        // page, a flash, the inverter) goes back to Now Playing and holds it for a while. The
+        // scene dial still turns to the scene switcher.
         | PluginEvent.DialRotate(e, _) when
             isSmart e
-            && smartLoneShown = "purifierair"
-            && (match smartPanels.TryGetValue e.context with
-                | true, p -> p.Current = "purifierair"
-                | _ -> false)
             && List.contains "nowplaying" smartNewsLive
+            && (match smartPanels.TryGetValue e.context with
+                | true, p ->
+                    p.Current = smartLoneShown
+                    && p.Current <> "nowplaying"
+                    && p.Current <> "scene"
+                | _ -> false)
             ->
             smartAirSwapHold <- DateTime.Now.AddSeconds smartAirSwapHoldSeconds
+            smartFlashUntil <- DateTime.Now
             soon()
         | PluginEvent.DialRotate(e, payload) when isSmart e && sceneResting e ->
             toController e

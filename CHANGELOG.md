@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.16.0] - 2026-12-04
+
+- Smart Panel alone on a dial: while something plays, a turn on anything but Now Playing (the purifier's air page, a flash, the inverter) goes back to Now Playing and keeps it for a minute; the scene dial still turns to the scene switcher
+
 ## [1.42.15.0] - 2026-12-04
 
 - Smart Panel alone on its page: the air counts as poor by PM2.5 (the AQI the purifier shows) above 50, not PM10; a turn on the purifier's air page while something plays goes back to Now Playing and stays there for a minute
