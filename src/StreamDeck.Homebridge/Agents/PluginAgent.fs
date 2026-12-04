@@ -4876,12 +4876,11 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         // Then copies of what is there, held on another page or panel: the purifier's air
         // page, the sensors' motion, power supply and door panels.
         // The circuit totals only during a power cut (see smartAssign).
+        // Now Playing and TV Status only while live (see dialFirst).
         [
             "purifier"
-            "nowplaying"
             "scene"
             "sensors"
-            "tvstatus"
             "airquality"
             smartTotalKind
             "supply"
@@ -5096,6 +5095,9 @@ let private smartAssign(state: PluginInnerState) =
             for p, kind in keys do
                 give p kind
 
+            // The keys show it: not on a dial too.
+            used.Add "nowplaying" |> ignore
+
     for p in panels do
         if
             not(result.ContainsKey p.Context)
@@ -5110,18 +5112,21 @@ let private smartAssign(state: PluginInnerState) =
         panels |> List.filter(fun p -> not(result.ContainsKey p.Context))
 
     // Dials first, in this order: a power cut (the inverter total) and the AC when the room is
-    // hot, then the air purifier, Now Playing, the sensor panel (the scene dial) and TV Status.
+    // hot; Now Playing while something plays (not when the keys show it); TV Status while the TV
+    // is on; then the air purifier and the sensor panel (the scene dial).
     // A dial already showing one of them keeps it.
     let dialFirst = [
         if List.contains "inverter" live then
             "inverter"
         if List.contains "ac" live then
             "ac"
+        if List.contains "nowplaying" live then
+            "nowplaying"
+        if List.contains "tvstatus" live then
+            "tvstatus"
         "purifier"
-        "nowplaying"
         "scene"
         "sensors"
-        "tvstatus"
     ]
 
     for kind in dialFirst do

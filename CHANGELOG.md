@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.38.4.0] - 2026-12-04
+
+- Smart Panel dials, in order: Now Playing while something plays (not while the Album art / Now Playing keys show it), TV Status while the TV is on, then the air purifier and the sensor panel
+- TV Status: text outlined more strongly, readable over any wallpaper
+
 ## [1.38.3.0] - 2026-12-04
 
 - Smart Panel dials: the air purifier, Now Playing, the sensor panel and TV Status, in that order (after a power cut or the AC when hot); Now Playing also beside the album art keys; a circuit total takes a dial only during a power cut
