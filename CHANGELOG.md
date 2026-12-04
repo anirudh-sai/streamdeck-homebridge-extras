@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.7.0] - 2026-12-04
+
+- Smart Panels: with the scene shown on the page (the scene dial or a scene status key) no scene buttons (Movie Mode, Bedroom, a scene) are added, but in the Controls layout; no scene status key beside the scene dial; spare keys show plug readings instead
+
 ## [1.42.6.0] - 2026-12-04
 
 - Smart Panel alone on a dial: the sensor panel is the scene dial again, so a turn switches the scene

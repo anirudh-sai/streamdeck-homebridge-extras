@@ -5152,11 +5152,13 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         ]
 
         // The door status (all closed, or which are open) when there is nothing else.
-        // Never an empty key: then the bedroom and a key per scene.
+        // Never an empty key: then every plug's reading, the bedroom and a key per scene (scene
+        // buttons only when the scene is not shown, see smartAssign).
         let scenes =
-            match sharedScene state with
-            | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
-            | None -> []
+            [ for id, _ in smartPlugs -> "meter:" + id ]
+            @ (match sharedScene state with
+               | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
+               | None -> [])
 
         if fst smartLayouts[smartLayout] = "controls" then
             controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
@@ -5254,7 +5256,7 @@ let private smartAssign(state: PluginInnerState) =
         // shows the sensor status.
         | "scenepanel"
         | "scenekey" -> [ "scenestatus" ]
-        | "scene" when isEncoder -> [ "scene"; "sensors" ]
+        | "scene" when isEncoder -> [ "scene"; "sensors"; "scenestatus" ]
         | "scene" -> [ "scenestatus" ]
         // The purifier's air rating: its main key, its first info page. A dial's home screen
         // shows the rating and PM2.5 too (not PM10 or the filter).
@@ -5278,9 +5280,19 @@ let private smartAssign(state: PluginInnerState) =
     let deadInCut(kind: string) =
         powerOut.Value && (kind = "power" || kind.StartsWith "meter:")
 
+    // With the scene shown on the page (the scene dial, a scene status key), no scene
+    // buttons (Movie Mode, Bedroom, a scene) but in the Controls layout.
+    let sceneButton(kind: string) =
+        kind = "movie" || kind = "bedroom" || kind.StartsWith "scene:"
+
+    let noSceneButtons() =
+        fst smartLayouts[smartLayout] <> "controls"
+        && (shows.Contains "scenestatus" || shows.Contains "scene")
+
     let available (p: SmartPanelInfo) (kind: string) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
         && not(deadInCut kind)
+        && not(sceneButton kind && noSceneButtons())
         && not(
             p.IsEncoder
             && (kind = "inverter" || kind = "power")
