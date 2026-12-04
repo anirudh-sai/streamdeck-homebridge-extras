@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.6.0] - 2026-12-04
+
+- Smart Panel: Now Playing gives up its panel 15 s after playback pauses or stops (was 10 minutes)
+
 ## [1.39.5.0] - 2026-12-04
 
 - Table light: the look is set only once the scene is completely set (the scene logic has run, its lock is off and the scene is set, plus 3 s), so the scene's own lights no longer overwrite it; once per scene change (helper 1.27.4)

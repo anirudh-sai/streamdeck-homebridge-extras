@@ -4005,8 +4005,8 @@ let mutable private smartPluginUuid = ""
 
 let private smartEventSeconds = 30.0
 let private smartTouchSeconds = 10.0
-/// Paused this long, Now Playing gives up its slot.
-let private smartPausedMinutes = 10.0
+/// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
+let private smartPausedSeconds = 15.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
 
@@ -4478,7 +4478,7 @@ let private smartLive(state: PluginInnerState) =
     let playing =
         npState = "playing"
         || npState = "paused"
-           && (now - smartLastPlaying).TotalMinutes < smartPausedMinutes
+           && (now - smartLastPlaying).TotalSeconds < smartPausedSeconds
 
     // TV Status: the TV is on (the same /tv answer TV Status and Now Playing use).
     let tvSetting = smartSetting "tvstatus"
