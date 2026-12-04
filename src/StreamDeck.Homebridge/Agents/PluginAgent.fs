@@ -4124,6 +4124,8 @@ let mutable private smartTotalKind = "inverter"
 
 /// Meters (kinds) of those plugs drawing over 200 W (kept 30 s): only they show.
 let mutable private smartActiveMeters: Set<string> = Set.empty
+/// Plugs drawing power now (over 2 W): the only ones a spare key shows (an off plug says nothing).
+let mutable private smartOnMeters: Set<string> = Set.empty
 
 let private smartMeterSeen =
     System.Collections.Generic.Dictionary<string, DateTime>()
@@ -4886,6 +4888,7 @@ let private smartLive(state: PluginInnerState) =
 
     if meterUrl <> "" then
         let mutable active = Set.empty
+        let mutable onMeters = Set.empty
 
         // An Energy meter's own Smart Panel mark replaces the 200 W one (e.g. 5 W: "while on").
         let marks =
@@ -4928,11 +4931,17 @@ let private smartLive(state: PluginInnerState) =
                 smartMeterSeen[id] <- now
             | _ -> ()
 
+            match energyResults.TryGetValue key with
+            | true, (Energy.Readings power, _) when power.Watts |> Option.exists(fun w -> w > 2.0) ->
+                onMeters <- onMeters.Add("meter:" + id)
+            | _ -> ()
+
             match smartMeterSeen.TryGetValue id with
             | true, at when (now - at).TotalSeconds < smartEventSeconds -> active <- active.Add("meter:" + id)
             | _ -> ()
 
         smartActiveMeters <- active
+        smartOnMeters <- onMeters
 
         // The two totals from their plugs' latest readings.
         let totalOf(prefix: string) =
@@ -5152,10 +5161,16 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         ]
 
         // The door status (all closed, or which are open) when there is nothing else.
-        // Never an empty key: then every plug's reading, the bedroom and a key per scene (scene
-        // buttons only when the scene is not shown, see smartAssign).
+        // Never an empty key: then the plugs drawing power (never an off one), the other
+        // circuit total (not in a power cut), the bedroom and a key per scene (scene buttons only
+        // when the scene is not shown, see smartAssign).
         let scenes =
-            [ for id, _ in smartPlugs -> "meter:" + id ]
+            [
+                for id, _ in smartPlugs do
+                    if smartOnMeters.Contains("meter:" + id) then
+                        "meter:" + id
+                if smartTotalKind = "inverter" then "power" else "inverter"
+            ]
             @ (match sharedScene state with
                | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
                | None -> [])
@@ -5256,7 +5271,7 @@ let private smartAssign(state: PluginInnerState) =
         // shows the sensor status.
         | "scenepanel"
         | "scenekey" -> [ "scenestatus" ]
-        | "scene" when isEncoder -> [ "scene"; "sensors"; "scenestatus" ]
+        | "scene" when isEncoder -> [ "scene"; "scenestatus" ]
         | "scene" -> [ "scenestatus" ]
         // The purifier's air rating: its main key, its first info page. A dial's home screen
         // shows the rating and PM2.5 too (not PM10 or the filter).
@@ -5304,11 +5319,8 @@ let private smartAssign(state: PluginInnerState) =
             | "scene" -> cfg.IsSome
             | "bedroom" -> cfg |> Option.exists(fun c -> c.BedroomOffId.IsSome)
             | "movie" -> cfg |> Option.exists(fun c -> c.Movie.IsSome)
-            // Filter life only when it is low (it barely changes).
-            | "aqi:3" ->
-                purifierLayoutFor state (smartSetting "purifier")
-                |> Option.bind(fun layout -> (Purifier.view state.characteristics layout).FilterLife)
-                |> Option.exists(fun life -> life < 15.0)
+            // Filter life: a hidden page of the purifier, so a spare key may show it.
+            | "aqi:3" -> true
             | "scenekey" -> cfg.IsSome
             | k when k.StartsWith "scene:" -> cfg.IsSome
             | _ -> true)

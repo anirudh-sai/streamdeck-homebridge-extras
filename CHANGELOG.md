@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.8.0] - 2026-12-04
+
+- Smart Panels: spare keys show what the panels on screen keep off their front page (the purifier's PM10 and filter, the sensor panel's climate, power supply, doors, motion), then only plugs drawing power (never an off one) and the other circuit total; the sensor panel key may show beside the scene dial (the dial shows the scene)
+
 ## [1.42.7.0] - 2026-12-04
 
 - Smart Panels: with the scene shown on the page (the scene dial or a scene status key) no scene buttons (Movie Mode, Bedroom, a scene) are added, but in the Controls layout; no scene status key beside the scene dial; spare keys show plug readings instead
