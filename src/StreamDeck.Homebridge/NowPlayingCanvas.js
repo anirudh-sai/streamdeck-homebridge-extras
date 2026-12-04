@@ -3,7 +3,7 @@
 // Every image is drawn on a canvas and sent to Stream Deck as one PNG.
 
 import { helperFetch } from "./HelperAuth.js";
-import { dolbyGlyph, speakerGlyph, wavesFor } from "./Glyphs.js";
+import { brandMark, dolbyGlyph, speakerGlyph, wavesFor } from "./Glyphs.js";
 import { dolbyArt } from "./DolbyMarks.js";
 
 const FONT = "-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
@@ -125,6 +125,7 @@ export function signature(info, width) {
         formatTime(info.position),
         volumeText(info),
         info.audioFormat || "",
+        info.videoFormat || "",
     ].join("|");
 }
 
@@ -723,7 +724,17 @@ async function renderTile(info, baseUrl, [sx, sy]) {
         }
         // The playing format (Lossless, Dolby Atmos) on the top-right key, left of a pause sign.
         // Right aligned; Dolby's wider logo may take up to nearly the key's full width (144-288).
-        drawFormatBadge(ctx, info.audioFormat, 14, 26, { right: paused ? 236 : 278, maxWidth: paused ? 88 : 130 });
+        // Video in Dolby Vision (the TV's picture): its mark there, the sound's format below.
+        const right = paused ? 236 : 278;
+        const room = paused ? 88 : 130;
+        let badgeY = 14;
+        if (info.videoFormat === "dv") {
+            const size = Math.min(14, 14 * room / Math.max(1, brandMark(ctx, "dv", 0, 0, 14, true)));
+            const w = brandMark(ctx, "dv", 0, 0, size, true);
+            brandMark(ctx, "dv", right - w, 27, size);
+            badgeY = 46;
+        }
+        drawFormatBadge(ctx, info.audioFormat, badgeY, 26, { right, maxWidth: room });
 
         // Title and details run across both bottom keys.
         drawText(ctx, info.title, 12, 240, 264, `bold 30px ${FONT}`, "#ffffff");

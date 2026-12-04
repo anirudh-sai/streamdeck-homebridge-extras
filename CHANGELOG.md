@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.11.0] - 2026-12-04
+
+- Now Playing: the 2×2 cover keys show the Dolby Vision mark on the top-right key while the TV plays Dolby Vision, as they show Lossless and Dolby Atmos (the sound's format moves below it)
+
 ## [1.42.10.0] - 2026-12-04
 
 - Smart Panels: muting or unmuting no longer brings up TV Status while Now Playing is on screen either (it shows mute already)

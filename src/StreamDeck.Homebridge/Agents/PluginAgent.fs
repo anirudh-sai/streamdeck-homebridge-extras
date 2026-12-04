@@ -646,6 +646,10 @@ let private npLastSkip = System.Collections.Generic.Dictionary<string, DateTime>
 let private withVolume (info: obj) (volume: float) : obj = jsNative
 
 /// A dial turn's volume estimate: turning unmutes.
+/// The picture's format on the TV ("dv": Dolby Vision), for the badge on the cover keys.
+[<Emit("Object.assign({}, $0, { videoFormat: $1 })")>]
+let private withVideoFormat (info: obj) (format: string) : obj = jsNative
+
 [<Emit("Object.assign({}, $0, { volume: $1, muted: false })")>]
 let private withTurnedVolume (info: obj) (volume: float) : obj = jsNative
 
@@ -737,6 +741,19 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                     | _ -> info
 
             let display = action.Setting.KeyDisplay |> Option.defaultValue "artwork"
+
+            // The 2 x 2 cover: Dolby Vision on the TV shows its mark on the top-right key.
+            let info =
+                match display with
+                | "tl"
+                | "tr"
+                | "bl"
+                | "br" when not action.IsEncoder ->
+                    match npTv state.updateInterval url action.Setting with
+                    | Some t when t.DynamicRange = Some "Dolby Vision" -> withVideoFormat info "dv"
+                    | _ -> info
+                | _ -> info
+
             let command = action.Setting.KeyCommand |> Option.defaultValue "play_pause"
             let seconds = action.Setting.SkipSeconds |> Option.defaultValue 10
 
