@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.38.2.0] - 2026-12-04
+
+- Scene Controller: the home icons and chips (sleep, wake-up, Work from Home, Auto On, Day / Night) show only on the scene status (Scene Status, and the Dynamic controller's home page), not on Movie Mode or single-scene buttons
+
 ## [1.38.1.0] - 2026-12-04
 
 - Scene: Auto On is an AUTO ON chip (green while on, red while off) instead of a lock; all chips (status, Auto On, Day / Night) share one row in the same style; the Work from Home briefcase is yellow

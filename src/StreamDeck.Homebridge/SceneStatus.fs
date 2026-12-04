@@ -449,11 +449,6 @@ let controlModel
                     else
                         ""
                 saver = powerCut
-                sleep = view.sleep
-                wake = view.wake
-                wfh = view.wfh
-                autoOn = view.autoOn
-                daypart = view.daypart
                 hint =
                     if kind = "movie" then
                         (if active then "Tap to turn off" else "Double tap or hold")
