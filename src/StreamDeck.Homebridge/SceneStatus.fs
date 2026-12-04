@@ -138,6 +138,39 @@ type View = {
     daypart: string
 }
 
+// When the scene was set, kept across plugin reloads (the browser page's storage): a reload
+// shows the same time rather than restarting it. Per scene setup: the switches then on, and when.
+[<Emit("(function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } })($0)")>]
+let private loadText(key: string) : string = jsNative
+
+[<Emit("(function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} })($0, $1)")>]
+let private saveText (key: string) (value: string) : unit = jsNative
+
+[<Emit("new Date($0)")>]
+let private ofEpochMs(ms: float) : DateTime = jsNative
+
+[<Emit("($0).getTime()")>]
+let private epochMs(time: DateTime) : float = jsNative
+
+let private savedSet(key: string) =
+    match loadText key with
+    | "" -> None
+    | text ->
+        match text.LastIndexOf '@' with
+        | -1 -> None
+        | i ->
+            match Double.TryParse(text.Substring(i + 1)) with
+            | true, ms -> Some(text.Substring(0, i), ofEpochMs ms)
+            | _ -> None
+
+/// A line for the log, once (what a reload restored).
+let mutable private note = ""
+
+let takeNote() =
+    let n = note
+    note <- ""
+    n
+
 /// Updates the tracking from the switches and works out what to show.
 let evaluate
     (characteristics: Climate.Characteristics)
@@ -153,6 +186,9 @@ let evaluate
         isOn characteristics id
 
     let scenesOn = cfg.Scenes |> Array.filter(fun s -> on(Some s.Id) = Some true)
+    // Homebridge has answered for the scene switches (right after a reload it may not have):
+    // only then do the switches count as seen, so a reload is not taken for a change.
+    let loaded = cfg.Scenes |> Array.exists(fun s -> (on(Some s.Id)).IsSome)
     let locked = on cfg.ExecutingId = Some true
     // Without a "scene is set" switch, a scene that is on counts as set.
     let isSet = on cfg.SetId |> Option.defaultValue true
@@ -219,19 +255,38 @@ let evaluate
 
     let pending = track.PendingSince.IsSome
 
+    let savedKey =
+        "sceneSet:" + String.Join(",", cfg.Scenes |> Array.map(fun s -> s.Id))
+
     track.SetSince <-
         if scenesOn.Length > 0 && isSet && not locked && not pending then
             match track.SetSince with
             | Some t when sameScene -> Some t
-            | _ when not track.Started -> Some DateTime.MinValue
+            | _ when not track.Started ->
+                // Just started: the time kept from before, if the same switches are on.
+                match savedSet savedKey with
+                | Some(saved, t) when saved = switches ->
+                    note <- $"Scene Status: set time kept from before the reload ({ago t now})"
+                    Some t
+                | _ ->
+                    note <- "Scene Status: no set time kept from before (shown once the scene changes)"
+                    Some DateTime.MinValue
             | _ -> Some now
         else
             None
 
+    match track.SetSince with
+    | Some t when t > DateTime.MinValue ->
+        let value = switches + "@" + string(epochMs t)
+
+        if loadText savedKey <> value then
+            saveText savedKey value
+    | _ -> ()
+
     if triggerOn then
         track.TriggerSeen <- now
 
-    track.Started <- true
+    track.Started <- track.Started || loaded
 
     let title =
         setting.Label

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.22.0] - 2026-12-05
+
+- Scene Status: a plugin reload no longer shows "Setting scene…" or restarts the time since the scene was set; only a real change of the scene switches does (the time is kept across reloads)
+
 ## [1.42.21.0] - 2026-12-05
 
 - Homebridge poll: the accessories list is read with the browser's own JSON parser (the old one took about a quarter of a second each poll and held up all drawing, so scrolling titles paused every 2 s); the plugin log notes slow polls

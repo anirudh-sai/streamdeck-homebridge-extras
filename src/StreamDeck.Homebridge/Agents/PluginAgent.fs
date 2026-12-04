@@ -7415,6 +7415,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let t3 = DateTime.Now
                         let total = (t3 - t0).TotalMilliseconds
 
+                        match SceneStatus.takeNote() with
+                        | "" -> ()
+                        | n -> state.replyAgent.Post <| PluginCommand.LogMessage n
+
                         // A slow tick stalls everything drawn in between (scrolling titles): logged
                         // now and then.
                         if total > 150.0 && (t3 - tickSlowLogged).TotalSeconds > 20.0 then
