@@ -5709,7 +5709,12 @@ let private smartAssign(state: PluginInnerState) =
             [
                 if now < smartFlashUntil then
                     smartFlashKind
+                // A power cut: the inverter total; while something plays, it and Now Playing
+                // take turns every 10 s.
                 if List.contains "inverter" live then
+                    if playingNow && int(now.TimeOfDay.TotalSeconds / 10.0) % 2 = 1 then
+                        "nowplaying"
+
                     "inverter"
                 if playingNow then
                     "nowplaying"
