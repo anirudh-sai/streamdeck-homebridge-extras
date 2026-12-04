@@ -2604,6 +2604,13 @@ let private tablePush (state: PluginInnerState) (cfg: Domain.SceneConfig) =
                 None
         | _ -> Some "{}"
 
+    // "Off" only when the light was taken out here: another Stream Deck (another Mac, its own
+    // settings) without a table light must not clear the setup this one gave the helper.
+    let setup =
+        match setup with
+        | Some "{}" when tablePosted = "" || tablePosted = "{}" -> None
+        | other -> other
+
     match setup with
     // A change at once; the same setup again every 10 minutes (the helper may have restarted
     // without its file), or after a minute when sending it failed.

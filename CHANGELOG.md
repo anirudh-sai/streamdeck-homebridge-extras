@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.3.0] - 2026-12-04
+
+- Table light: only the Stream Deck on the helper's own Mac sets it up; one on another Mac is ignored and can no longer turn it off (helper 1.27.2)
+
 ## [1.39.2.0] - 2026-12-04
 
 - Table light: a light strip's segment effects (the Tapo app's multi-colour moods) and lighting effects are saved and set in full, not just the base colour (helper 1.27.1). Looks saved before need saving again

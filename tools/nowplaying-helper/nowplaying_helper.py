@@ -35,7 +35,8 @@ playing over HTTP, for the plugin's Now Playing action:
   POST /lights/apply?light=<id>&look=<name>
                             sets that look again, only if the light is on: 204 set,
                             409 the light is off, 404 no such look
-  POST /lights/auto         JSON body: the table light setup (light, scenes and the switches
+  POST /lights/auto         (this Mac only; other machines are ignored)
+                            JSON body: the table light setup (light, scenes and the switches
                             it depends on, as bridge / aid / iid). The helper then watches
                             those switches itself, Stream Deck or not, and sets the scene's
                             look when a scene is newly set and every condition holds.
@@ -104,7 +105,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.27.1"
+HELPER_VERSION = "1.27.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -524,6 +525,7 @@ class TableAuto:
         self.since = 0.0
         self.handled = True
         self.warned = set()
+        self.ignored = set()  # other machines whose setup was ignored (logged once)
 
     def configure(self, setup: dict) -> None:
         if setup == self.setup:
@@ -2111,6 +2113,17 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     async def light_auto(request):
         if request.method == "GET":
             return web.json_response(table.setup)
+        # Only the Stream Deck on this Mac sets it up: one on another Mac (its own settings) is
+        # ignored, so it can neither change nor clear this setup.
+        try:
+            local = ipaddress.ip_address(request.remote or "").is_loopback
+        except ValueError:
+            local = False
+        if not local:
+            if request.remote not in table.ignored:
+                table.ignored.add(request.remote)
+                LOG.info("Table light: setup from %s ignored (only this Mac's Stream Deck sets it)", request.remote)
+            return web.Response(status=204)
         try:
             setup = await request.json()
             if not isinstance(setup, dict):
