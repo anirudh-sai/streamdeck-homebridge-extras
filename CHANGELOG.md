@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.9.0] - 2026-12-04
+
+- Smart Panels: a volume change alone no longer brings up TV Status while Now Playing is on screen (it shows the volume already)
+
 ## [1.42.8.0] - 2026-12-04
 
 - Smart Panels: spare keys show what the panels on screen keep off their front page (the purifier's PM10 and filter, the sensor panel's climate, power supply, doors, motion), then only plugs drawing power (never an off one) and the other circuit total; the sensor panel key may show beside the scene dial (the dial shows the scene)
