@@ -4005,6 +4005,16 @@ let mutable private smartPluginUuid = ""
 
 let private smartEventSeconds = 30.0
 let private smartTouchSeconds = 10.0
+/// A lone Smart Panel: the TV's state at the last look, and when it last changed.
+let mutable private smartTvKey = ""
+let mutable private smartTvChangedAt = DateTime.MinValue
+
+/// A lone Smart Panel shows TV Status this long after a change on the TV.
+let private smartTvNewsSeconds = 15.0
+
+/// A lone Smart Panel with nothing else to show: the sensor panel and the air quality, in turn.
+let private smartRotateSeconds = 20.0
+
 /// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
 let private smartPausedSeconds = 15.0
 
@@ -4506,6 +4516,30 @@ let private smartLive(state: PluginInnerState) =
         | _ -> None
 
     let tvOn = tv |> Option.exists(fun tv -> tv.On)
+
+    // What a lone Smart Panel shows TV Status for: a change of input, app, sound output or a
+    // badge (dynamic range, Game Optimizer, tone mapping). The TV coming on counts.
+    match tv with
+    | Some t when t.On ->
+        let text(o: string option) =
+            o |> Option.defaultValue ""
+
+        let key =
+            String.concat "|" [
+                text t.Input
+                text t.AtvApp
+                text t.SoundOutput
+                text t.DynamicRange
+                (match t.GameOptimizer with
+                 | Some g -> string g
+                 | None -> "")
+                text t.ToneMapping
+            ]
+
+        if key <> smartTvKey then
+            smartTvKey <- key
+            smartTvChangedAt <- now
+    | _ -> smartTvKey <- ""
 
     // The layout for what is on: the TV off or its screen off with something playing → Now
     // Playing (whatever the input); on the Apple TV's input, Apple Music playing → Album art,
@@ -5193,6 +5227,11 @@ let private smartAssign(state: PluginInnerState) =
         if panels.Length <= 2 then
             live
             |> List.filter(fun k -> k = "inverter" || k = "nowplaying" || k = "tvstatus")
+            // Alone: TV Status only for a moment after something on the TV changed.
+            |> List.filter(fun k ->
+                k <> "tvstatus"
+                || panels.Length > 1
+                || (DateTime.Now - smartTvChangedAt).TotalSeconds < smartTvNewsSeconds)
         else
             live
 
@@ -5313,6 +5352,25 @@ let private smartAssign(state: PluginInnerState) =
             match preferred with
             | Some p -> give p kind
             | None -> ()
+
+    // Alone with nothing live: the sensor panel and the air quality, in turn.
+    match panels, free() with
+    | [ _ ], [ p ] ->
+        let turns =
+            if p.IsEncoder then
+                [ (if cfg.IsSome then "scene" else "sensors"); "purifier" ]
+            else
+                [ "sensors"; "aqi:0" ]
+
+        let first = int(DateTime.Now.TimeOfDay.TotalSeconds / smartRotateSeconds) % 2
+
+        match
+            [ turns[first]; turns[1 - first] ]
+            |> List.tryFind(fun k -> not(used.Contains k) && available p k)
+        with
+        | Some kind -> give p kind
+        | None -> ()
+    | _ -> ()
 
     // Idle: a panel's own choice first; then the most useful things for a key or a dial, with
     // panels already showing one of those keeping it.
