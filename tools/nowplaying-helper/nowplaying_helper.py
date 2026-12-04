@@ -105,7 +105,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.27.4"
+HELPER_VERSION = "1.27.5"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1337,8 +1337,9 @@ class PowerDevices:
         segments = saved.get("segment_effect") or {}
         effect = saved.get("lighting_effect") or {}
         if segments.get("enable"):
-            # The L930 takes a segment effect through set_device_info (it has no setter of its own).
-            await plug.call(session, "set_device_info", {"segment_effect": {**segments, "enable": 1}})
+            # apply_segment_effect_rule, with the rule as flat params (the L930 accepts other
+            # setters too, but ignores them).
+            await plug.call(session, "apply_segment_effect_rule", {**segments, "enable": 1})
             what = f"segment effect {segments.get('name') or segments.get('id')}"
         elif effect.get("enable"):
             try:

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.39.9.0] - 2026-12-04
+
+- Table light: segment effects are now applied with the command the L930 strip acts on (it accepted the earlier one but ignored it) (helper 1.27.5)
+
 ## [1.39.8.0] - 2026-12-04
 
 - Smart Panel alone on its page: TV Status shows for 15 s after a change on the TV (input, app, sound output, SDR / HDR / Dolby Vision, Game Optimizer, tone mapping), Now Playing while something plays; otherwise the sensor panel and the air quality take turns every 20 s
