@@ -132,6 +132,9 @@ type PluginInnerState = {
 })($0, $1)""")>]
 let private startTicker (ms: int) (onTick: unit -> unit) : (unit -> unit) = jsNative
 
+/// When a slow timer tick was last logged.
+let mutable private tickSlowLogged = DateTime.MinValue
+
 /// Calls onDone once after ms milliseconds. Runs in a Web Worker for the same reason as
 /// startTicker: window.setTimeout in the hidden plugin page fires late. Short delays
 /// (double-tap window, temperature send) must be on time.
@@ -822,7 +825,9 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         NowPlaying.renderDial(info, url, context, showFrame)
                         |> Async.AwaitPromise
 
-                    showFrame image
+                    // Mid-scroll the scroll draws every frame (with this info).
+                    if not(NowPlaying.isScrolling context) then
+                        showFrame image
                 else
                     let replyAgent = state.replyAgent
 
@@ -851,7 +856,8 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                         state = None
                     }
 
-                    state.replyAgent.Post <| PluginCommand.SetImage(context, payload)
+                    if not(NowPlaying.isScrolling context) then
+                        state.replyAgent.Post <| PluginCommand.SetImage(context, payload)
 
                 actions.Value <-
                     actions.Value
@@ -7392,15 +7398,32 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.SystemDidWakeUp ->
                         // Fake action triggered by timer to update buttons state
+                        let t0 = DateTime.Now
                         let! state = updateActions(checkTickDelay state)
+                        let t1 = DateTime.Now
 
                         noteSupply state
 
                         if smartDirty || supplyDirty then
                             smartSave state
 
+                        let t2 = DateTime.Now
+
                         if smartPanels.Count > 0 then
                             smartApply state agent.Value.Post
+
+                        let t3 = DateTime.Now
+                        let total = (t3 - t0).TotalMilliseconds
+
+                        // A slow tick stalls everything drawn in between (scrolling titles): logged
+                        // now and then.
+                        if total > 150.0 && (t3 - tickSlowLogged).TotalSeconds > 20.0 then
+                            tickSlowLogged <- t3
+
+                            state.replyAgent.Post
+                            <| PluginCommand.LogMessage(
+                                $"Slow tick: {int total} ms (actions {int (t1 - t0).TotalMilliseconds}, save {int (t2 - t1).TotalMilliseconds}, smart {int (t3 - t2).TotalMilliseconds})"
+                            )
 
                         return! loop state
                     | PluginEvent.Timer(_, "npdata") ->
@@ -7409,11 +7432,27 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop state
                     | PluginEvent.Timer(_, "hbdata") ->
                         // The Homebridge poll's answer: apply it, redraw what changed.
+                        let t0 = DateTime.Now
                         let! state = updateActions state
+                        let t1 = DateTime.Now
                         noteSupply state
 
                         if smartPanels.Count > 0 then
                             smartApply state agent.Value.Post
+
+                        let t2 = DateTime.Now
+                        let total = (t2 - t0).TotalMilliseconds
+
+                        if
+                            (total > 150.0 || StreamDeck.Homebridge.Client.lastParseMs > 150.0)
+                            && (t2 - tickSlowLogged).TotalSeconds > 20.0
+                        then
+                            tickSlowLogged <- t2
+
+                            state.replyAgent.Post
+                            <| PluginCommand.LogMessage(
+                                $"Slow Homebridge update: {int total} ms (actions {int (t1 - t0).TotalMilliseconds}, smart {int (t2 - t1).TotalMilliseconds}) | last parse {int StreamDeck.Homebridge.Client.lastParseMs} ms of {StreamDeck.Homebridge.Client.lastParseBytes} bytes"
+                            )
 
                         return! loop state
                     | PluginEvent.Timer(_, "smart") ->

@@ -22,6 +22,10 @@ let renderDial(info: obj, baseUrl: string, context: string, onFrame: string -> u
 [<Import("takeScrollStats", "./NowPlayingCanvas.js")>]
 let takeScrollStats() : string = jsNative
 
+/// A title is moving on this dial or cover key (its frames come from the scroll alone).
+[<Import("isScrolling", "./NowPlayingCanvas.js")>]
+let isScrolling(context: string) : bool = jsNative
+
 [<Import("forgetDial", "./NowPlayingCanvas.js")>]
 let forgetDial(context: string) : unit = jsNative
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.42.21.0] - 2026-12-05
+
+- Homebridge poll: the accessories list is read with the browser's own JSON parser (the old one took about a quarter of a second each poll and held up all drawing, so scrolling titles paused every 2 s); the plugin log notes slow polls
+- Now Playing: while a title scrolls, only the scroll draws the dial or cover key (a regular redraw sent late put the title back a step, which looked like a dropped frame)
+
 ## [1.42.20.0] - 2026-12-05
 
 - Now Playing: title scrolling at 10 frames a second in slightly bigger steps (Stream Deck dropped frames at the faster rate); the plugin log notes each scroll's frame timing

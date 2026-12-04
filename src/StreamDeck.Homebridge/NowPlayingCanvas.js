@@ -611,8 +611,9 @@ const scrolls = new Map(); // context -> { info, base, started, distance, onFram
 let scrollStats = [];
 function statFrame(scroll, renderMs) {
     const now = Date.now();
-    const st = scroll.stat || (scroll.stat = { last: 0, gaps: [], renders: [] });
+    const st = scroll.stat || (scroll.stat = { first: now, last: 0, gaps: [], renders: [], lates: [] });
     if (st.last) st.gaps.push(now - st.last);
+    if (st.last && now - st.last > SCROLL_FRAME_MS * 1.5) st.lates.push(`${((now - st.first) / 1000).toFixed(1)}s:${now - st.last}`);
     st.last = now;
     st.renders.push(renderMs);
 }
@@ -621,8 +622,18 @@ function statDone(kind, scroll) {
     if (!st || !st.gaps.length) return;
     const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
     const sorted = [...st.gaps].sort((a, b) => a - b);
-    scrollStats.push(`${kind} scroll: ${st.renders.length} frames, gap avg ${avg(st.gaps)} ms p90 ${sorted[Math.floor(sorted.length * 0.9)]} max ${sorted[sorted.length - 1]}, render avg ${avg(st.renders)} max ${Math.max(...st.renders)} ms`);
+    scrollStats.push(`${kind} scroll: ${st.renders.length} frames, gap avg ${avg(st.gaps)} ms p90 ${sorted[Math.floor(sorted.length * 0.9)]} max ${sorted[sorted.length - 1]}, late ${st.lates.length} [${st.lates.join(" ")}], render avg ${avg(st.renders)} max ${Math.max(...st.renders)} ms`);
 }
+/**
+ * A title is moving on this dial or cover key: its frames come from the scroll alone (a
+ * regular redraw, posted late, would put the title back a step).
+ */
+export function isScrolling(context) {
+    const dial = scrolls.get(context);
+    if (dial && dial.offset > 0) return true;
+    return !!(tileScroll && tileScroll.offset > 0 && tileScroll.keys.has(context));
+}
+
 export function takeScrollStats() {
     const out = scrollStats.join(" / ");
     scrollStats = [];

@@ -72,6 +72,117 @@ and BridgeInfo = {
     pin: string
 }
 
+/// The accessories list read with the browser's own JSON.parse: Homebridge's answer is large
+/// (half a megabyte), and Fable.SimpleJson took about a quarter of a second for it, every
+/// poll, holding up everything drawn meanwhile (scrolling titles stuttered).
+module private FastJson =
+    // Numbers read as ints are floored, as Fable.SimpleJson did.
+    open Fable.Core
+    open Fable.Core.JsInterop
+
+    [<Emit("JSON.parse($0)")>]
+    let parse(text: string) : obj = jsNative
+
+    [<Emit("($0 == null)")>]
+    let private missing(value: obj) : bool = jsNative
+
+    [<Emit("(typeof $0 === 'number')")>]
+    let private isNumber(value: obj) : bool = jsNative
+
+    [<Emit("Array.isArray($0)")>]
+    let private isArray(value: obj) : bool = jsNative
+
+    let private field (o: obj) (key: string) : obj =
+        if missing o then null else o?(key)
+
+    let str o key =
+        let v = field o key
+        if missing v then "" else string v
+
+    let strOpt o key =
+        let v = field o key
+        if missing v then None else Some(string v)
+
+    let int' o key =
+        let v = field o key
+
+        if isNumber v then
+            int(System.Math.Floor(unbox<float> v))
+        else
+            0
+
+    let intOpt o key =
+        let v = field o key
+
+        if isNumber v then
+            Some(int(System.Math.Floor(unbox<float> v)))
+        else
+            None
+
+    let bool' o key =
+        match field o key with
+        | :? bool as b -> b
+        | _ -> false
+
+    let arr o key : obj[] =
+        let v = field o key
+        if isArray v then unbox v else [||]
+
+    let valueOpt o key =
+        let v = field o key
+        if missing v then None else Some v
+
+    let accessories(text: string) : AccessoryDetails[] =
+        parse text
+        |> unbox<obj[]>
+        |> Array.map(fun a ->
+            let instance = field a "instance"
+            let info = field a "accessoryInformation"
+
+            {
+                aid = int' a "aid"
+                iid = int' a "iid"
+                uuid = str a "uuid"
+                ``type`` = str a "type"
+                humanType = str a "humanType"
+                serviceName = str a "serviceName"
+                serviceCharacteristics =
+                    arr a "serviceCharacteristics"
+                    |> Array.map(fun c -> {
+                        uuid = str c "uuid"
+                        ``type`` = str c "type"
+                        description = str c "description"
+                        value = valueOpt c "value"
+                        format = str c "format"
+                        unit = strOpt c "unit"
+                        maxValue = intOpt c "maxValue"
+                        minValue = intOpt c "minValue"
+                        minStep = intOpt c "minStep"
+                        canWrite = bool' c "canWrite"
+                    })
+                instance = {
+                    name = str instance "name"
+                    username = str instance "username"
+                    ipAddress = str instance "ipAddress"
+                    port = int' instance "port"
+                    services = arr instance "services" |> Array.map string
+                    connectionFailedCount = int' instance "connectionFailedCount"
+                }
+                uniqueId = str a "uniqueId"
+                accessoryInformation =
+                    if missing info then
+                        None
+                    else
+                        Some {
+                            Manufacturer = strOpt info "Manufacturer"
+                            Model = strOpt info "Model"
+                        }
+            })
+
+/// How long the last accessories answer took to read, and its size (for the log).
+let mutable lastParseMs = 0.0
+let mutable lastParseBytes = 0
+
 module private Api =
     let inline private sendWithAuth (auth: AuthResult) (req: HttpRequest) =
         req
@@ -114,7 +225,17 @@ module private Api =
 
             return
                 if response.statusCode = 200 then
-                    Json.tryParseAs<AccessoryDetails[]> response.responseText
+                    let t0 = System.DateTime.Now
+
+                    let parsed =
+                        try
+                            Ok(FastJson.accessories response.responseText)
+                        with e ->
+                            Error $"Cannot read the accessories list: {e.Message}"
+
+                    lastParseMs <- (System.DateTime.Now - t0).TotalMilliseconds
+                    lastParseBytes <- response.responseText.Length
+                    parsed
                 else
                     Error $"Cannot get accessories list from {host}. {response.responseText}"
         }
