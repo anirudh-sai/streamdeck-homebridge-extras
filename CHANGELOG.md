@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.45.1.0] - 2026-12-05
+
+- Blackout: every key and dial strip also goes black while Someone home is off. All of it from Homebridge: scene setup, Screen blackout: Someone home (a switch or occupancy sensor) and Table light (its Homebridge accessory; without one, the helper's reading of the table light is used)
+
 ## [1.45.0.0] - 2026-12-05
 
 - Night: with Sleep on and the table light off, every key and dial strip of the plugin goes black (a plugin cannot turn Stream Deck's backlight off; black keys look off). The table light turning on, or Sleep going off, brings them back as they were. A press, touch or turn while black shows them again for 30 s (and does nothing else); using them keeps them on. On every Stream Deck. Needs helper 1.31.0 (it reads the table light)

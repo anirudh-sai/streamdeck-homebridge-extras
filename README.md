@@ -104,7 +104,7 @@ For AirPurifier accessories (tested with homebridge-dyson-pure-cool).
 
 ### General
 
-- **Night**: with Sleep on and the table light off, every key and dial strip of the plugin goes black; the table light turning on (or Sleep going off) brings them back. A touch shows them for 30 s.
+- **Blackout**: every key and dial strip of the plugin goes black while no one is home, or while Sleep is on and the table light is off (all read from Homebridge; picked in the scene setup under Screen blackout). Either ending brings them back; a touch shows them for 30 s.
 - Homebridge is polled in the background (presses never wait for it), with the browser's own JSON parser so drawing never stalls.
 - Images are drawn transparent with outlined text, so they read on any Stream Deck wallpaper.
 - The helper URL, user and password are set once for the whole plugin, like the Homebridge login.

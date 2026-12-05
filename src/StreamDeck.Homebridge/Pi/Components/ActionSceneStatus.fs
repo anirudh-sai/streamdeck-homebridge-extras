@@ -414,6 +414,17 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     hint
         "Sleep: on in sleep mode (a bed shows next to the scene). Wake-up set: on while a wake-up is set (a sunrise shows). Work from Home: on while working from home (a briefcase shows). Monitor priority: on while the lights behind the monitor turn off by themselves (a monitor shows). With no scene on, the state shows instead: Sleep Mode, or Wake-up not set."
 
+    heading "Screen blackout"
+
+    switchSelect (conditionCandidates model) "Someone home" cfg.SomeoneHomeId (fun id ->
+        change { cfg with SomeoneHomeId = id })
+
+    switchSelect (conditionCandidates model) "Table light" cfg.TableLightHbId (fun id ->
+        change { cfg with TableLightHbId = id })
+
+    hint
+        "Every key and dial strip of the plugin goes black while Someone home is off, or while Sleep is on and the Table light (its Homebridge accessory) is off. A touch shows them for 30 s."
+
     heading "Auto On and time of day"
 
     switchSelect (locksAndSwitches model) "Auto On" cfg.AutoOnId (fun id -> change { cfg with AutoOnId = id })

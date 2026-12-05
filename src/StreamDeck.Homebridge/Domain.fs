@@ -156,6 +156,10 @@ and SceneConfig = {
     TableNeedOn: string[] option
     /// Table light: accessories that must be off.
     TableNeedOff: string[] option
+    /// Someone home (a switch or occupancy sensor): off, every key and strip goes black.
+    SomeoneHomeId: string option
+    /// The table light in Homebridge: off while Sleep is on, every key and strip goes black.
+    TableLightHbId: string option
 }
 
 let emptyActionSetting = {
@@ -214,6 +218,8 @@ let emptySceneConfig = {
     TableLightId = None
     TableNeedOn = None
     TableNeedOff = None
+    SomeoneHomeId = None
+    TableLightHbId = None
 }
 
 module ActionName =

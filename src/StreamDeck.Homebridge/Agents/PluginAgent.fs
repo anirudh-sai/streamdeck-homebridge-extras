@@ -6429,9 +6429,9 @@ let private smartShare(state: PluginInnerState) =
         |> Async.StartImmediate
     | _ -> ()
 
-/// Night: with Sleep on and the table light off, every key and strip goes black (Stream Deck's
-/// backlight cannot be turned off by a plugin, but black keys look off). The table light
-/// turning on (or Sleep going off) brings them back; a touch wakes them for 30 s.
+/// Blackout: with no one home, or Sleep on and the table light off, every key and strip goes
+/// black (Stream Deck's backlight cannot be turned off by a plugin, but black keys look off).
+/// The end of either brings them back; a touch wakes them for 30 s. All from Homebridge.
 let private darkWakeSeconds = 30.0
 let mutable private darkOn = false
 let mutable private darkWakeUntil = DateTime.MinValue
@@ -6439,13 +6439,24 @@ let mutable private darkWakeUntil = DateTime.MinValue
 let private darkSwallow = System.Collections.Generic.HashSet<string>()
 
 let private darkCheck(state: PluginInnerState) =
-    let sleep =
-        sharedScene state
-        |> Option.bind(fun cfg -> SceneStatus.isOn state.characteristics cfg.SleepId)
+    let cfg = sharedScene state
+
+    let active(pick: Domain.SceneConfig -> string option) =
+        cfg
+        |> Option.bind pick
+        |> Option.bind(SceneStatus.isActive state.characteristics)
+
+    let sleep = active(fun c -> c.SleepId)
+    let someoneHome = active(fun c -> c.SomeoneHomeId)
+
+    // The table light from Homebridge; without one picked, the helper's reading.
+    let table =
+        match cfg |> Option.bind(fun c -> c.TableLightHbId) with
+        | Some _ -> active(fun c -> c.TableLightHbId)
+        | None -> tableLightOn
 
     let want =
-        sleep = Some true
-        && tableLightOn = Some false
+        (someoneHome = Some false || sleep = Some true && table = Some false)
         && DateTime.Now > darkWakeUntil
 
     if want <> darkOn then
@@ -6454,10 +6465,12 @@ let private darkCheck(state: PluginInnerState) =
 
         state.replyAgent.Post
         <| PluginCommand.LogMessage(
-            if want then
-                "Night: Sleep on, table light off: keys and strips black"
+            if want && someoneHome = Some false then
+                "Blackout: no one home: keys and strips black"
+            elif want then
+                "Blackout: Sleep on, table light off: keys and strips black"
             else
-                "Night: keys and strips shown again"
+                "Blackout: keys and strips shown again"
         )
 
 /// A press, touch or turn while black wakes the screen for 30 s and does nothing else; one
