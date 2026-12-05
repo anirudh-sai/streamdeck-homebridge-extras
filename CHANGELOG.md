@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.43.0.0] - 2026-12-05
+
+- Now Playing dial: a long touch on the strip opens Shuffle and Repeat (each with its state: ON / OFF, OFF / ALL / ONE); turn to pick, tap or press to change it (Repeat steps Off → All → One); a long touch again, or 6 s untouched, closes it. Only where the app playing supports them (Apple Music, Podcasts); press and turn still skips tracks. Captions cannot be controlled (the Apple TV's remote protocol has no command for them). Needs helper 1.29.0
+- Helper 1.29.0: /nowplaying reports shuffle, repeat and whether the app can change them; commands shuffle and repeat
+
 ## [1.42.32.0] - 2026-12-05
 
 - Now Playing: a live stream the Apple TV gives no title for (e.g. F1 TV) shows the app's name and "Live" instead of "Nothing playing"

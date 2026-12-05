@@ -1039,3 +1039,101 @@ function drawButton(command, seconds, info) {
     }
     return canvas.toDataURL("image/png");
 }
+
+// Shuffle and repeat picker ----------------------------------------------------
+
+const PICK_ACCENT = "#ff375f"; // Apple Music's pink
+
+/** Shuffle (two crossing arrows) or repeat (a loop; a small 1 for repeat one). */
+function pickGlyph(ctx, kind, x, y, s, color, one) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(1.6, s * 0.12);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const head = (hx, hy, dx) => {
+        ctx.beginPath();
+        ctx.moveTo(hx, hy);
+        ctx.lineTo(hx - dx * s * 0.2, hy - s * 0.16);
+        ctx.lineTo(hx - dx * s * 0.2, hy + s * 0.16);
+        ctx.closePath();
+        ctx.fill();
+    };
+    if (kind === "shuffle") {
+        ctx.beginPath();
+        ctx.moveTo(x, y + s * 0.22);
+        ctx.bezierCurveTo(x + s * 0.45, y + s * 0.22, x + s * 0.45, y + s * 0.78, x + s * 0.85, y + s * 0.78);
+        ctx.moveTo(x, y + s * 0.78);
+        ctx.bezierCurveTo(x + s * 0.45, y + s * 0.78, x + s * 0.45, y + s * 0.22, x + s * 0.85, y + s * 0.22);
+        ctx.stroke();
+        head(x + s, y + s * 0.22, 1);
+        head(x + s, y + s * 0.78, 1);
+    } else {
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.1, y + s * 0.62);
+        ctx.lineTo(x + s * 0.1, y + s * 0.42);
+        ctx.quadraticCurveTo(x + s * 0.1, y + s * 0.22, x + s * 0.3, y + s * 0.22);
+        ctx.lineTo(x + s * 0.82, y + s * 0.22);
+        ctx.moveTo(x + s * 0.9, y + s * 0.38);
+        ctx.lineTo(x + s * 0.9, y + s * 0.58);
+        ctx.quadraticCurveTo(x + s * 0.9, y + s * 0.78, x + s * 0.7, y + s * 0.78);
+        ctx.lineTo(x + s * 0.18, y + s * 0.78);
+        ctx.stroke();
+        head(x + s * 0.98, y + s * 0.22, 1);
+        head(x + s * 0.02, y + s * 0.78, -1);
+        if (one) {
+            ctx.font = `bold ${Math.round(s * 0.42)}px ${FONT}`;
+            ctx.textAlign = "center";
+            ctx.fillText("1", x + s * 0.5, y + s * 0.65);
+        }
+    }
+    ctx.restore();
+}
+
+/**
+ * Long touch: Shuffle and Repeat, the picked one ringed; each shows its state now (ON / OFF,
+ * OFF / ALL / ONE). Turn to pick, tap or press to change it.
+ * model: { title, rows: [{ kind: "shuffle" | "repeat", name, value, on, picked, available }], message }
+ */
+export function renderPicker(model) {
+    const [canvas, ctx] = newCanvas(200, 100);
+    ctx.textBaseline = "alphabetic";
+    drawText(ctx, model.title || "Now Playing", 8, 13, 184, `600 11px ${FONT}`, "#d0d0d0");
+    if (model.message) {
+        ctx.textAlign = "center";
+        drawText(ctx, model.message, 100, 56, 188, `bold 13px ${FONT}`, "#9e9e9e");
+        ctx.textAlign = "left";
+        return canvas.toDataURL("image/png");
+    }
+    const h = 30;
+    model.rows.forEach((r, i) => {
+        const y = 20 + i * (h + 2);
+        roundedPath(ctx, 6, y, 188, h - 2, 8);
+        ctx.fillStyle = r.picked ? "rgba(255,55,95,0.22)" : "rgba(255,255,255,0.07)";
+        ctx.fill();
+        if (r.picked) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = PICK_ACCENT;
+            ctx.stroke();
+        }
+        const color = !r.available ? "#616161" : r.on ? PICK_ACCENT : "#ffffff";
+        pickGlyph(ctx, r.kind, 14, y + 5, 18, color, r.value === "ONE");
+        drawText(ctx, r.name, 40, y + 19, 90, `bold 14px ${FONT}`, r.available ? "#ffffff" : "#757575");
+        // The state, as a chip at the right.
+        const text = r.available ? r.value : "N/A";
+        ctx.font = `bold 11px ${FONT}`;
+        const w = ctx.measureText(text).width + 14;
+        roundedPath(ctx, 186 - w, y + 6, w, 16, 8);
+        ctx.fillStyle = r.on && r.available ? PICK_ACCENT : "rgba(255,255,255,0.16)";
+        ctx.fill();
+        ctx.fillStyle = r.available ? "#ffffff" : "#9e9e9e";
+        ctx.textAlign = "center";
+        ctx.fillText(text, 186 - w / 2, y + 18);
+        ctx.textAlign = "left";
+    });
+    ctx.textAlign = "center";
+    drawText(ctx, "Turn to pick · tap to change", 100, 96, 188, `600 10px ${FONT}`, PICK_ACCENT);
+    ctx.textAlign = "left";
+    return canvas.toDataURL("image/png");
+}

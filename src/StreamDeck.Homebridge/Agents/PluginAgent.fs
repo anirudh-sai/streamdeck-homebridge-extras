@@ -629,6 +629,108 @@ let private npTv (updateInterval: int) (url: string) (setting: Domain.ActionSett
 let private npVolumeFlash =
     System.Collections.Generic.Dictionary<string, DateTime>()
 
+// Now Playing dials with the Shuffle / Repeat picker open (a long touch): the picked row
+// (0 Shuffle, 1 Repeat) and until when it stays open untouched.
+let private npPick = System.Collections.Generic.Dictionary<string, int * DateTime>()
+let private npPickSeconds = 6.0
+
+// A change just sent from the picker, shown until the helper reports it: (kind, value, until).
+let private npPickSent =
+    System.Collections.Generic.Dictionary<string, string * string * DateTime>()
+
+[<Emit("(typeof ($0 || {}).shuffle === 'string' ? $0.shuffle : '')")>]
+let private npShuffleOf(info: obj) : string = jsNative
+
+[<Emit("(typeof ($0 || {}).repeat === 'string' ? $0.repeat : '')")>]
+let private npRepeatOf(info: obj) : string = jsNative
+
+[<Emit("(($0 || {}).canShuffle === true)")>]
+let private npCanShuffle(info: obj) : bool = jsNative
+
+[<Emit("(($0 || {}).canRepeat === true)")>]
+let private npCanRepeat(info: obj) : bool = jsNative
+
+[<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
+let private npPickAppOf(info: obj) : string = jsNative
+
+/// Shuffle and repeat now: a change just sent wins until the helper reports it (4 s at most).
+let private npShuffleRepeat (context: string) (info: obj) =
+    let shuffle = npShuffleOf info
+    let repeat = npRepeatOf info
+
+    match npPickSent.TryGetValue context with
+    | true, (kind, value, until) when until > DateTime.Now ->
+        if kind = "shuffle" && shuffle <> value then
+            value, repeat
+        elif kind = "repeat" && repeat <> value then
+            shuffle, value
+        else
+            npPickSent.Remove context |> ignore
+            shuffle, repeat
+    | _ -> shuffle, repeat
+
+/// The picker's drawing model.
+let private npPickModel (context: string) (info: obj) (index: int) : obj =
+    let shuffle, repeat = npShuffleRepeat context info
+    let canShuffle = npCanShuffle info
+    let canRepeat = npCanRepeat info
+
+    let title =
+        match npPickAppOf info with
+        | "" -> "Now Playing"
+        | app -> app
+
+    if not canShuffle && not canRepeat then
+        box {|
+            title = title
+            rows = [||]
+            message = "No shuffle or repeat"
+        |}
+    else
+        box {|
+            title = title
+            message = ""
+            rows = [|
+                box {|
+                    kind = "shuffle"
+                    name = "Shuffle"
+                    value = (if shuffle = "on" then "ON" else "OFF")
+                    on = (shuffle = "on")
+                    picked = (index = 0)
+                    available = canShuffle
+                |}
+                box {|
+                    kind = "repeat"
+                    name = "Repeat"
+                    value =
+                        (match repeat with
+                         | "all" -> "ALL"
+                         | "one" -> "ONE"
+                         | _ -> "OFF")
+                    on = (repeat = "all" || repeat = "one")
+                    picked = (index = 1)
+                    available = canRepeat
+                |}
+            |]
+        |}
+
+/// The picker's picked row changed (Shuffle or Repeat): sends it and shows the new state at once.
+let private npPickToggle (context: string) (url: string) (info: obj) (index: int) =
+    let shuffle, repeat = npShuffleRepeat context info
+
+    if index = 0 && npCanShuffle info then
+        npPickSent[context] <- ("shuffle", (if shuffle = "on" then "off" else "on"), DateTime.Now.AddSeconds 4.0)
+        NowPlaying.sendCommand(url, "shuffle")
+    elif index = 1 && npCanRepeat info then
+        let next =
+            match repeat with
+            | "all" -> "one"
+            | "one" -> "off"
+            | _ -> "all"
+
+        npPickSent[context] <- ("repeat", next, DateTime.Now.AddSeconds 4.0)
+        NowPlaying.sendCommand(url, "repeat")
+
 // Now Playing dials: the last helper answer per URL (redraws right after a turn use it),
 // the volume a turn has just set (shown until the helper catches up), and the press state for
 // press-and-turn skipping.
@@ -766,10 +868,20 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                 else
                     NowPlaying.keySignature(info, display, command, seconds)
 
+            // The Shuffle / Repeat picker (a long touch), while it is open.
+            let picker =
+                match npPick.TryGetValue context with
+                | true, (index, until) when action.IsEncoder && until > DateTime.Now ->
+                    Some(npPickModel context info index)
+                | true, _ ->
+                    npPick.Remove context |> ignore
+                    None
+                | _ -> None
+
             // A turn shows the Volume screen for a moment (TV Status's), then the track again.
             let flash =
                 match npVolumeFlash.TryGetValue context with
-                | true, until when action.IsEncoder && until > DateTime.Now ->
+                | true, until when picker.IsNone && action.IsEncoder && until > DateTime.Now ->
                     // Where the sound goes, as on TV Status: the TV's eARC and output; with no
                     // TV on, the fan picked as the volume (a HomePod).
                     let earc, sound =
@@ -790,11 +902,26 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
                 | _ -> None
 
             let signature =
-                match flash with
-                | Some model -> "flash:" + TvStatus.signature model
-                | None -> signature
+                match picker, flash with
+                | Some model, _ -> "pick:" + JS.JSON.stringify model
+                | _, Some model -> "flash:" + TvStatus.signature model
+                | _ -> signature
 
-            if signature <> action.LastRendered && flash.IsSome then
+            if signature <> action.LastRendered && picker.IsSome then
+                NowPlaying.forgetDial context
+
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(
+                    context,
+                    box {|
+                        canvas = NowPlaying.renderPicker picker.Value
+                    |}
+                )
+
+                actions.Value <-
+                    actions.Value
+                    |> Map.add context { action with LastRendered = signature }
+            elif signature <> action.LastRendered && flash.IsSome then
                 // The track's scroll would draw over it; it starts again after the flash.
                 NowPlaying.forgetDial context
 
@@ -908,6 +1035,7 @@ let private showFanVolume (state: PluginInnerState) (accessoryId: string) (value
             action.IsEncoder
             && action.Setting.AccessoryId = Some accessoryId
             && not flashing
+            && not(npPick.ContainsKey context)
         then
             let url = Domain.helperBase state.globals action.Setting
 
@@ -6984,7 +7112,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         return! loop(renderPurifierActions state)
                     | PluginEvent.Timer(_, "tvsvol") -> return! loop(renderTvStatus state)
-                    | PluginEvent.Timer(_, "npvol") ->
+                    | PluginEvent.Timer(_, "npvol")
+                    | PluginEvent.Timer(_, "nppick") ->
                         let! state = renderNowPlayingWith true state
                         return! loop state
                     | PluginEvent.Timer(_, "tvstatus") ->
@@ -7282,12 +7411,69 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.TouchTap(event, _) when Domain.ActionName.isReadout event.action ->
                         let! state = updateActions(forceRefresh state)
                         return! loop state
-                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.NowPlaying ->
+                    | PluginEvent.TouchTap(event, payload) when event.action = Domain.ActionName.NowPlaying ->
+                        let pickOpen =
+                            match npPick.TryGetValue event.context with
+                            | true, (_, until) -> until > DateTime.Now
+                            | _ -> false
+
                         match state.nowPlaying |> Map.tryFind event.context with
                         | Some action ->
-                            NowPlaying.sendCommand(Domain.helperBase state.globals action.Setting, "play_pause")
+                            let url = Domain.helperBase state.globals action.Setting
+
+                            let info =
+                                match npInfos.TryGetValue url with
+                                | true, info -> info
+                                | _ -> null
+
+                            if payload.hold then
+                                // A long touch opens the Shuffle / Repeat picker, or closes it.
+                                if pickOpen then
+                                    npPick.Remove event.context |> ignore
+                                else
+                                    let first = if not(npCanShuffle info) && npCanRepeat info then 1 else 0
+                                    npPick[event.context] <- (first, DateTime.Now.AddSeconds npPickSeconds)
+                                    scheduleTimer.Value event.context "nppick" (int(npPickSeconds * 1000.0) + 100)
+                            elif pickOpen then
+                                // A tap changes the picked one.
+                                let index, _ = npPick[event.context]
+                                npPickToggle event.context url info index
+                                npPick[event.context] <- (index, DateTime.Now.AddSeconds npPickSeconds)
+                                scheduleTimer.Value event.context "nppick" (int(npPickSeconds * 1000.0) + 100)
+                            else
+                                NowPlaying.sendCommand(url, "play_pause")
                         | None -> ()
 
+                        let! state =
+                            if payload.hold || pickOpen then
+                                renderNowPlayingWith true state
+                            else
+                                async { return state }
+
+                        return! loop state
+                    | PluginEvent.DialDown(event, _) when
+                        event.action = Domain.ActionName.NowPlaying
+                        && (match npPick.TryGetValue event.context with
+                            | true, (_, until) -> until > DateTime.Now
+                            | _ -> false)
+                        ->
+                        // The picker open: a press changes the picked one, as a tap does.
+                        match state.nowPlaying |> Map.tryFind event.context with
+                        | Some action ->
+                            let url = Domain.helperBase state.globals action.Setting
+
+                            let info =
+                                match npInfos.TryGetValue url with
+                                | true, info -> info
+                                | _ -> null
+
+                            let index, _ = npPick[event.context]
+                            npPickToggle event.context url info index
+                            npPick[event.context] <- (index, DateTime.Now.AddSeconds npPickSeconds)
+                            scheduleTimer.Value event.context "nppick" (int(npPickSeconds * 1000.0) + 100)
+                        | None -> ()
+
+                        let! state = renderNowPlayingWith true state
                         return! loop state
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.NowPlaying ->
                         match state.nowPlaying |> Map.tryFind event.context with
@@ -7316,7 +7502,25 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             Domain.tryParse<Domain.ActionSetting> payload.settings
                             |> Option.defaultValue Domain.emptyActionSetting
 
-                        if payload.pressed && setting.PressTurnSkip = Some true then
+                        let pickOpen =
+                            match npPick.TryGetValue event.context with
+                            | true, (_, until) -> until > DateTime.Now
+                            | _ -> false
+
+                        if pickOpen && not payload.pressed then
+                            // The picker open: a turn picks Shuffle or Repeat.
+                            let index, _ = npPick[event.context]
+
+                            let index =
+                                if payload.ticks > 0 then 1
+                                elif payload.ticks < 0 then 0
+                                else index
+
+                            npPick[event.context] <- (index, DateTime.Now.AddSeconds npPickSeconds)
+                            scheduleTimer.Value event.context "nppick" (int(npPickSeconds * 1000.0) + 100)
+                            let! state = renderNowPlayingWith true state
+                            return! loop state
+                        elif payload.pressed && setting.PressTurnSkip = Some true then
                             // Press and turn: one skip per 400 ms, however fast the dial spins.
                             npPressTurned.Add event.context |> ignore
                             let now = DateTime.Now

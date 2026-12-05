@@ -14,6 +14,10 @@ let signature(info: obj, width: int) : string = jsNative
 
 /// 200 x 100 PNG data URL for the Stream Deck+ dial strip. When a new title is too
 /// long to fit, it scrolls through once: those frames are passed to onFrame.
+/// The Shuffle / Repeat picker on the dial strip (a long touch).
+[<Import("renderPicker", "./NowPlayingCanvas.js")>]
+let renderPicker(model: obj) : string = jsNative
+
 [<Import("renderDial", "./NowPlayingCanvas.js")>]
 let renderDial(info: obj, baseUrl: string, context: string, onFrame: string -> unit) : JS.Promise<string> = jsNative
 

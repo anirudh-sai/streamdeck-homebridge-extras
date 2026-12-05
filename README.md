@@ -41,6 +41,7 @@ What an Apple TV is playing, through the helper.
 - Format badges as Apple Music shows them: Lossless, Hi-Res Lossless, Dolby Atmos and Dolby Audio (the format actually playing), drawn from the real marks on a frosted tile; Dolby Vision on the cover keys while the TV plays Dolby Vision.
 - Titles too long to fit scroll through once, on the dial and across the bottom pair of 2 × 2 cover keys.
 - Dial: turn for volume (step configurable), press for play / pause, optional press and turn to skip tracks. The volume is a Homebridge fan's rotation speed if picked (e.g. a HomePod volume), else the LG TV's own (with the TV speakers). A turn shows a volume screen for 2 s with where the sound goes (eARC device or TV speakers). Muted shows too, including a mute from the Apple TV remote over eARC.
+- Long touch on the dial strip: Shuffle and Repeat (where the app supports them, e.g. Apple Music, Podcasts); turn to pick, tap or press to change. Captions cannot be controlled over the Apple TV's remote protocol.
 - Keys: play / pause, skip back / forward (seconds configurable), previous, next. A key shows the whole cover, one quarter of a cover across a 2 × 2 block, or a button icon.
 
 ### TV Status (key or dial, LG webOS)

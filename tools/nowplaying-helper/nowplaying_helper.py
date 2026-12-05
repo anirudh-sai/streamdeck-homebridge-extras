@@ -11,7 +11,8 @@ playing over HTTP, for the plugin's Now Playing action:
   GET  /artwork?v=<id>      current artwork, 404 if none
   GET  /appicon?v=<appId>   App Store icon of that app, 404 if none
   POST /command/<name>      play_pause | next | previous | volume_up | volume_down |
-                            skip_forward | skip_backward (?seconds=N, default 10)
+                            skip_forward | skip_backward (?seconds=N, default 10) |
+                            shuffle (on / off) | repeat (off → all → one → off)
   GET  /power/devices       JSON: {"devices": [{id, name, kind, model}], "scannedAt": ...}
                             plugs whose power the helper can read (?rescan=1 to look again)
   GET  /power?device=<id>   JSON: name, on, watts, volts, amps, kwh of one of those plugs
@@ -102,13 +103,13 @@ from aiohttp.web_log import AccessLogger
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from pyatv.const import DeviceState, Protocol
+from pyatv.const import DeviceState, FeatureName, FeatureState, Protocol, RepeatState, ShuffleState
 from pyatv.interface import AudioListener, DeviceListener, PushListener
 
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.28.1"
+HELPER_VERSION = "1.29.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -367,6 +368,32 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             "total": playing.total_time,
             "artworkId": self.artwork_id,
             "audioFormat": self.audio_format(),
+            **self.shuffle_repeat(),
+        }
+
+    def available(self, feature) -> bool:
+        try:
+            return self.atv.features.in_state(FeatureState.Available, feature)
+        except Exception:
+            return False
+
+    def shuffle_repeat(self) -> dict:
+        """Shuffle ("off" / "on") and repeat ("off" / "all" / "one"), with whether the app
+        playing can change them now (Apple Music, Podcasts; not most video apps)."""
+        playing = self.playing
+        try:
+            shuffle = playing.shuffle
+        except Exception:
+            shuffle = None
+        try:
+            repeat = playing.repeat
+        except Exception:
+            repeat = None
+        return {
+            "shuffle": None if shuffle is None else ("off" if shuffle == ShuffleState.Off else "on"),
+            "repeat": None if repeat is None else {RepeatState.Off: "off", RepeatState.All: "all", RepeatState.Track: "one"}.get(repeat),
+            "canShuffle": self.available(FeatureName.SetShuffle),
+            "canRepeat": self.available(FeatureName.SetRepeat),
         }
 
 
@@ -1990,6 +2017,10 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             "skip_backward": lambda: state.atv.remote_control.skip_backward(seconds),
             "volume_up": lambda: state.atv.audio.volume_up(),
             "volume_down": lambda: state.atv.audio.volume_down(),
+            "shuffle": lambda: state.atv.remote_control.set_shuffle(
+                ShuffleState.Songs if state.shuffle_repeat()["shuffle"] in (None, "off") else ShuffleState.Off),
+            "repeat": lambda: state.atv.remote_control.set_repeat(
+                {"off": RepeatState.All, "all": RepeatState.Track}.get(state.shuffle_repeat()["repeat"], RepeatState.Off)),
         }
         if name not in actions:
             return web.Response(status=404, text=f"Unknown command {name}")
