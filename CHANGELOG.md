@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.42.26.0] - 2026-12-05
+
+- Smart Panels: the scene dial stays the sensor panel with all its pages; with the temperature shown on another panel it starts on the scene page (taps still go through every page) rather than being held there
+- Smart Panels: with the scene shown on the page, the scene key and Movie Mode go only where space is left (after the readings); Bedroom and per-scene keys still not
+
 ## [1.42.25.0] - 2026-12-05
 
 - Smart Panels: with the scene shown on the page (the scene dial or a scene status key), no scene buttons (Movie Mode, Bedroom, a scene) in any layout, the Controls layout too

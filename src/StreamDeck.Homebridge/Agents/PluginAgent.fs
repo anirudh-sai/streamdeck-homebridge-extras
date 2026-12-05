@@ -2992,10 +2992,36 @@ let private sensorAutoSeconds = 30.0
 /// Sensors buttons set to one panel (Show: main, motion or scene), not Dynamic.
 let private sensorFixed = System.Collections.Generic.Dictionary<string, string>()
 
+/// "start:scene" (the Smart Panel scene dial beside a temperature shown elsewhere): starts on
+/// the scene page, taps still cycle the pages. Applied when it changes.
+let private sensorStart = System.Collections.Generic.Dictionary<string, string>()
+
 let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
     match setting.Control with
     | Some("main" | "motion" | "scene" | "doors" | "supply" as panel) -> sensorFixed[context] <- panel
     | _ -> sensorFixed.Remove context |> ignore
+
+    let start = setting.Control |> Option.defaultValue ""
+
+    let before =
+        match sensorStart.TryGetValue context with
+        | true, s -> s
+        | _ -> ""
+
+    if start.StartsWith "start:" && start <> before then
+        sensorMotionPanel.Remove context |> ignore
+        sensorSupplyPanel.Remove context |> ignore
+        sensorScenePanel.Remove context |> ignore
+
+        if start = "start:scene" then
+            sensorScenePanel.Add context |> ignore
+    elif not(start.StartsWith "start:") && before.StartsWith "start:" then
+        // Back to the sensor status.
+        sensorScenePanel.Remove context |> ignore
+        sensorMotionPanel.Remove context |> ignore
+        sensorSupplyPanel.Remove context |> ignore
+
+    sensorStart[context] <- start
 
 /// The panel a Sensors action picked with taps: "main", "motion" or "scene" (or its Show).
 let private sensorChosenPanel(context: string) =
@@ -4378,7 +4404,8 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
         smartSave state
 
 /// The scene dial at rest: the sensor status ("") or, with the sensor panel on another panel
-/// (temperature and humidity there), the scene status ("scene"), so the two never match.
+/// (temperature and humidity there), starting on the scene page ("scene"; taps still go
+/// through every page), so the two never match.
 let mutable private smartSceneRest = ""
 
 /// The action a Smart Panel uses to show a kind, with the settings it gets.
@@ -4388,7 +4415,7 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
     // The scene on a dial: the sensor status until the dial is touched, then the scene switcher
     // (see smartSceneDial).
     if kind = "scene" && isEncoder then
-        let control: obj = if smartSceneRest = "scene" then box "scene" else null
+        let control: obj = if smartSceneRest = "scene" then box "start:scene" else null
 
         match smartSources.TryGetValue "sensors:Encoder" with
         | true, (action, settings) -> Some(action, assignObj settings (box {| Control = control |}))
@@ -5179,6 +5206,9 @@ let private smartReadouts() =
     seen @ plugs
     |> List.filter(fun k -> not(k.StartsWith "meter:") || smartActiveMeters.Contains k)
 
+/// The scene is shown on the page (set while assigning, before the keys fall back).
+let mutable private smartSceneShown = false
+
 /// What idle panels fall back to, in order. Now Playing and TV Status only when picked: they
 /// give up their slot when nothing plays or the TV is off.
 let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
@@ -5246,7 +5276,10 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
                | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
                | None -> [])
 
-        if fst smartLayouts[smartLayout] = "controls" then
+        // The scene shown already: the scene key and Movie Mode only where space is left.
+        if smartSceneShown then
+            readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes @ controls
+        elif fst smartLayouts[smartLayout] = "controls" then
             controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
         else
             readings @ controls @ [ "doors"; "supply"; "tvstatus" ] @ scenes
@@ -5340,8 +5373,9 @@ let private smartAssign(state: PluginInnerState) =
         match kind with
         // The scene status: the Sensors scene panel, the scene key; the scene dial at rest
         // shows the sensor status.
-        | "scenepanel"
-        | "scenekey" -> [ "scenestatus" ]
+        | "scenepanel" -> [ "scenestatus" ]
+        // The scene key may sit beside the scene dial (where space is left).
+        | "scenekey" -> [ "scenekey"; "scenestatuskey" ]
         | "scene" when isEncoder -> [ "scene"; "scenestatus" ]
         | "scene" -> [ "scenestatus" ]
         // The purifier's air rating: its main key, its first info page. A dial's home screen
@@ -5366,13 +5400,16 @@ let private smartAssign(state: PluginInnerState) =
     let deadInCut(kind: string) =
         powerOut.Value && (kind = "power" || kind.StartsWith "meter:")
 
-    // With the scene shown on the page (the scene dial, a scene status key), no scene
-    // buttons (Movie Mode, Bedroom, a scene), in every layout.
+    // With the scene shown on the page (the scene dial, a scene status key), no Bedroom or
+    // per-scene buttons, in every layout; the scene key and Movie Mode only where space is
+    // left (last in the key fallback, see smartSceneShown).
     let sceneButton(kind: string) =
-        kind = "movie" || kind = "bedroom" || kind.StartsWith "scene:"
+        kind = "bedroom" || kind.StartsWith "scene:"
 
     let noSceneButtons() =
-        shows.Contains "scenestatus" || shows.Contains "scene"
+        shows.Contains "scenestatus"
+        || shows.Contains "scene"
+        || shows.Contains "scenestatuskey"
 
     let available (p: SmartPanelInfo) (kind: string) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
@@ -5647,6 +5684,7 @@ let private smartAssign(state: PluginInnerState) =
             give p idle
 
     for isEncoder in [ true; false ] do
+        smartSceneShown <- noSceneButtons()
         let open' = free() |> List.filter(fun p -> p.IsEncoder = isEncoder)
 
         let desired =
