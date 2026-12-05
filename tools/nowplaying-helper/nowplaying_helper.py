@@ -109,7 +109,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.29.0"
+HELPER_VERSION = "1.29.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1593,6 +1593,7 @@ class PowerDevices:
 TV_RECONNECT_SECONDS = 10
 TV_IDLE_SECONDS = 30  # silence before checking that the TV is still there
 TV_PAIR_SECONDS = 120  # how long the pairing prompt waits for Allow on the TV
+TV_INPUTS_SECONDS = 10  # how often the input list is read again (a device turning on or off)
 TV_OFF_STATES = {"Suspend", "Active Standby", "Power Off"}  # connected, but the TV is off
 
 # The standard manifest open-source webOS clients pair with (LG's public test signature).
@@ -1744,11 +1745,15 @@ class LgTv:
             self.picture.update(payload.get("settings") or {})
         elif req_id == "sound":
             self.sound.update(payload.get("settings") or {})
-        elif req_id == "inputs":
-            self.inputs = [
+        elif req_id == "inputs" and "devices" in payload:
+            inputs = [
                 {"id": d.get("id"), "label": d.get("label"), "appId": d.get("appId"), "connected": bool(d.get("connected"))}
                 for d in payload.get("devices", [])
             ]
+            live = [i["id"] for i in inputs if i["connected"]]
+            if self.inputs and live != [i["id"] for i in self.inputs if i["connected"]]:
+                LOG.info("TV %s: inputs connected: %s", self.name, ", ".join(live) or "none")
+            self.inputs = inputs
         elif req_id == "volume":
             status = payload.get("volumeStatus") or payload  # webOS 5+ nests it; older ones do not
             if isinstance(status.get("volume"), (int, float)):
@@ -1817,29 +1822,44 @@ class LgTv:
             await self._request(
                 ws, "settings/getSystemSettings", {"category": "sound", "keys": TV_SOUND_KEYS}, kind="subscribe", req_id="sound"
             )
-            await self._request(ws, "tv/getExternalInputList", req_id="inputs")
+            # The inputs, kept current: a device turning on or off (connected) changes the list.
+            await self._request(ws, "tv/getExternalInputList", kind="subscribe", req_id="inputs")
             await self._request(ws, "com.webos.applicationManager/listLaunchPoints", req_id="apps")
 
-            # A TV that loses power may not close the connection: after TV_IDLE_SECONDS of
-            # silence ask it something, and give up on it if that gets no answer either.
-            asked = False
-            while True:
-                try:
-                    message = await ws.receive(timeout=TV_IDLE_SECONDS)
-                except asyncio.TimeoutError:
-                    if asked:
-                        return
-                    asked = True
-                    await self._request(ws, "com.webos.service.tvpower/power/getPowerState", req_id="alive")
-                    continue
-                asked = False
-                if message.type != WSMsgType.TEXT:
-                    break
-                data = json.loads(message.data)
-                self._on_message(data)
-                # A new input may have been plugged in or renamed: read the list again.
-                if data.get("id") == "app":
+            # Read the list again now and then too, in case the TV does not tell of a change.
+            async def reread_inputs():
+                while True:
+                    await asyncio.sleep(TV_INPUTS_SECONDS)
                     await self._request(ws, "tv/getExternalInputList", req_id="inputs")
+
+            rereading = asyncio.ensure_future(reread_inputs())
+            try:
+                await self._receive(ws)
+            finally:
+                rereading.cancel()
+
+    async def _receive(self, ws) -> None:
+        """The TV's messages, until it closes or stops answering."""
+        # A TV that loses power may not close the connection: after TV_IDLE_SECONDS of
+        # silence ask it something, and give up on it if that gets no answer either.
+        asked = False
+        while True:
+            try:
+                message = await ws.receive(timeout=TV_IDLE_SECONDS)
+            except asyncio.TimeoutError:
+                if asked:
+                    return
+                asked = True
+                await self._request(ws, "com.webos.service.tvpower/power/getPowerState", req_id="alive")
+                continue
+            asked = False
+            if message.type != WSMsgType.TEXT:
+                break
+            data = json.loads(message.data)
+            self._on_message(data)
+            # A new input may have been plugged in or renamed: read the list again.
+            if data.get("id") == "app":
+                await self._request(ws, "tv/getExternalInputList", req_id="inputs")
 
     async def run(self, session) -> None:
         while True:
