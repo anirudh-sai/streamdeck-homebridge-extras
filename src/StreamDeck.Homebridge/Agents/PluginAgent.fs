@@ -2537,6 +2537,9 @@ let mutable private supplySince = DateTime.MinValue
 let mutable private supplyLastOutage = 0.0
 let mutable private supplyDirty = false
 let mutable private supplyStored: (bool * DateTime * float) option = None
+/// "since" is a guess (started without a stored time for this state): not shared, and a time
+/// another Stream Deck shares for the same state replaces it.
+let mutable private supplyGuessed = false
 
 /// Short "how long": 45s, 12m, 3h 12m, 2d 4h.
 let private shortDuration(seconds: float) =
@@ -2566,12 +2569,18 @@ let private noteSupply(state: PluginInnerState) =
         | None, Some(storedOn, since, last) ->
             // First reading after a start: the stored state goes on if it is the same.
             supplySince <- if storedOn = on then since else now
+            supplyGuessed <- storedOn <> on
             supplyLastOutage <- last
-        | None, None -> supplySince <- now
+        | None, None ->
+            supplySince <- now
+            supplyGuessed <- true
         | Some false, _ ->
             supplyLastOutage <- (now - supplySince).TotalSeconds
             supplySince <- now
-        | Some _, _ -> supplySince <- now
+            supplyGuessed <- false
+        | Some _, _ ->
+            supplySince <- now
+            supplyGuessed <- false
 
         supplyOn <- Some on
         supplyDirty <- true
@@ -6227,6 +6236,10 @@ let private smartShare(state: PluginInnerState) =
         [ "nowplaying"; "tvstatus"; "sensors"; "purifier" ]
         |> List.map(fun kind -> Domain.helperBase state.globals (smartSetting kind))
         |> List.tryFind(fun u -> u <> "")
+        |> Option.orElse(
+            Some(Domain.helperBase state.globals Domain.emptyActionSetting)
+            |> Option.filter(fun u -> u <> "")
+        )
 
     match url with
     | Some url when not smartSyncing && (DateTime.Now - smartSyncedAt).TotalSeconds >= 1.0 ->
@@ -6238,8 +6251,35 @@ let private smartShare(state: PluginInnerState) =
         for KeyValue(k, slot) in smartOrder do
             setProp order k (box slot)
 
+        // Times every Stream Deck shows the same: the power supply's, and when each scene setup's
+        // scene was set. The newest wins in the helper.
+        let times = emptyObj()
+
+        match supplyOn with
+        | Some on when not supplyGuessed && supplySince > DateTime.MinValue ->
+            setProp
+                times
+                "supply"
+                (box {|
+                    value = (if on then "on" else "off")
+                    since = msOf supplySince
+                    extra = supplyLastOutage
+                |})
+        | _ -> ()
+
+        for key, value, ms in SceneStatus.toShare() do
+            setProp
+                times
+                key
+                (box {|
+                    value = value
+                    since = ms
+                    extra = 0.0
+                |})
+
         let mine =
             box {|
+                times = times
                 layout =
                     box {|
                         value = smartLayout
@@ -6302,6 +6342,34 @@ let private smartShare(state: PluginInnerState) =
 
                     smartOrderAt <- ofEpochMs(prop order "at")
                     smartDirty <- true
+
+                let times: obj = (prop shared "times")
+
+                if not(isNull times) then
+                    for key in JS.Constructors.Object.keys times do
+                        let t: obj = prop times key
+
+                        match (prop t "value": obj), (prop t "since": obj) with
+                        | :? string as value, (:? float as since) ->
+                            if key = "supply" then
+                                // The same state, and newer (or this one only guessed): taken.
+                                match supplyOn with
+                                | Some on when
+                                    (if on then "on" else "off") = value
+                                    && (supplyGuessed || since > msOf supplySince)
+                                    ->
+                                    supplySince <- ofEpochMs since
+                                    supplyGuessed <- false
+
+                                    match (prop t "extra": obj) with
+                                    | :? float as last -> supplyLastOutage <- last
+                                    | _ -> ()
+
+                                    supplyDirty <- true
+                                | _ -> ()
+                            else
+                                SceneStatus.adoptShared key value since
+                        | _ -> ()
 
                 let marks: obj = (prop shared "marks")
 
@@ -7716,6 +7784,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         if smartPanels.Count > 0 then
                             smartApply state agent.Value.Post
+                        else
+                            // The shared times (power supply, scene set) still come and go.
+                            smartShare state
 
                         let t3 = DateTime.Now
                         let total = (t3 - t0).TotalMilliseconds

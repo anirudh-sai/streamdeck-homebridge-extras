@@ -165,6 +165,21 @@ let private savedSet(key: string) =
             | true, ms -> Some(text.Substring(0, i), ofEpochMs ms)
             | _ -> None
 
+/// When the scene was set, shared by every Stream Deck through the helper: per scene setup
+/// (the same key as the saved one), the switches then on and when (epoch ms). The newest
+/// one wins, so a Stream Deck that was off or just started takes the time from the others.
+let private sharedSet =
+    System.Collections.Generic.Dictionary<string, string * float>()
+
+let private mySet = System.Collections.Generic.Dictionary<string, string * float>()
+
+/// A time another Stream Deck shared (from the helper).
+let adoptShared (key: string) (value: string) (ms: float) =
+    sharedSet[key] <- (value, ms)
+
+/// This Stream Deck's times, to share: key, switches, epoch ms.
+let toShare() = [ for KeyValue(key, (value, ms)) in mySet -> key, value, ms ]
+
 /// A line for the log, once (what a reload restored).
 let mutable private note = ""
 
@@ -277,9 +292,17 @@ let evaluate
         else
             None
 
+    // A newer time for the same switches from another Stream Deck (or one known when this
+    // one is not): taken.
+    track.SetSince <-
+        match track.SetSince, sharedSet.TryGetValue savedKey with
+        | Some t, (true, (value, ms)) when value = switches && ms > epochMs t -> Some(ofEpochMs ms)
+        | since, _ -> since
+
     match track.SetSince with
     | Some t when t > DateTime.MinValue ->
         let value = switches + "@" + string(epochMs t)
+        mySet[savedKey] <- (switches, epochMs t)
 
         if loadText savedKey <> value then
             saveText savedKey value

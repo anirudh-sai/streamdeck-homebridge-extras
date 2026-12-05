@@ -31,7 +31,7 @@ One action that shows whatever matters now, drawn and controlled as the action i
   - While something plays and PM2.5 is above 50, Now Playing and the purifier's air page take turns 30 s each; a turn on the air page goes back to Now Playing for a minute.
   - In a power cut, the inverter total and Now Playing take turns.
   - For 10 s after the last change: TV Status on any change on the TV (power, screen, input, app, sound, picture badges; volume and mute only when Now Playing is not on screen), the sensor panel when a door opens, motion starts or the scene changes.
-- **Several Stream Decks** show the same: the helper keeps one shared state (layout, flashes, slots, events).
+- **Several Stream Decks** show the same: the helper keeps one shared state (layout, flashes, slots, events), and the power supply and scene-set times, so every Stream Deck on any Mac shows the same times.
 
 ### Now Playing (key or dial)
 

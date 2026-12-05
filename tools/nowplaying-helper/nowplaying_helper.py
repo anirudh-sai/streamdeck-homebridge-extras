@@ -37,7 +37,8 @@ playing over HTTP, for the plugin's Now Playing action:
                             sets that look again, only if the light is on: 204 set,
                             409 the light is off, 404 no such look
   POST /smart/sync          JSON body: a Stream Deck's Smart Panel state; answers the shared
-                            state, so every Stream Deck shows the same panels
+                            state, so every Stream Deck shows the same panels, and the
+                            shared times (power supply, when each scene was set)
   POST /lights/auto         (this Mac only; other machines are ignored)
                             JSON body: the table light setup (light, scenes and the switches
                             it depends on, as bridge / aid / iid). The helper then watches
@@ -109,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.29.1"
+HELPER_VERSION = "1.30.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -2236,6 +2237,16 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at", epoch
     # ms) keeps the newest; the event marks keep the latest of each.
     smart = {"layout": None, "flash": None, "order": None, "marks": {}}
+    # Times every Stream Deck shows the same (the power supply's since / last outage, when each
+    # scene setup's scene was set): {key: {value, since, extra}}, the newest since winning.
+    # Kept in a file, so a helper restart keeps them.
+    times_file = Path(args.lgtv_key_dir).expanduser() / "shared-times.json"
+    try:
+        smart["times"] = json.loads(times_file.read_text())
+        if not isinstance(smart["times"], dict):
+            smart["times"] = {}
+    except (OSError, ValueError):
+        smart["times"] = {}
 
     async def smart_sync(request):
         try:
@@ -2250,6 +2261,30 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 kept = smart[part]
                 if kept is None or mine["at"] > kept.get("at", 0):
                     smart[part] = mine
+        times = body.get("times")
+        if isinstance(times, dict):
+            changed = False
+            for key, mine in list(times.items())[:50]:
+                if not (isinstance(key, str) and isinstance(mine, dict)):
+                    continue
+                since, value = mine.get("since"), mine.get("value")
+                if not (isinstance(since, (int, float)) and since > 0 and isinstance(value, str)):
+                    continue
+                kept = smart["times"].get(key)
+                if kept is None or since > kept.get("since", 0):
+                    extra = mine.get("extra")
+                    smart["times"][key] = {
+                        "value": value[:500],
+                        "since": since,
+                        "extra": extra if isinstance(extra, (int, float)) else 0,
+                    }
+                    changed = True
+            if changed:
+                try:
+                    times_file.parent.mkdir(parents=True, exist_ok=True)
+                    times_file.write_text(json.dumps(smart["times"]))
+                except OSError as exc:
+                    LOG.warning("Shared times not saved: %s", exc)
         marks = body.get("marks")
         if isinstance(marks, dict):
             for key, value in marks.items():

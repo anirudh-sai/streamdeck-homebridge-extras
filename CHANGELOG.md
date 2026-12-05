@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.44.0.0] - 2026-12-05
+
+- Power supply and scene times are the same on every Stream Deck: "mains on for", the last outage and how long ago the scene was set are shared through the helper (the newest observation wins), so a Stream Deck that was off, restarted or is on another Mac shows the same times. The helper keeps them across its restarts. Needs helper 1.30.0
+
 ## [1.43.2.0] - 2026-12-05
 
 - Sensors power supply key: a dark tile tinted green (mains on) or red (power cut), so the text reads on a bright wallpaper
