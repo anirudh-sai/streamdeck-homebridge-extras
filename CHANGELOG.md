@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.30.0] - 2026-12-05
+
+- Sensors: while a door is open, a tap from the open doors goes to a climate page (temperature and humidity), then on to motion as before; a door opening still shows the doors by itself
+
 ## [1.42.29.0] - 2026-12-05
 
 - Smart Panel: with nothing playing for 30 s (paused or stopped) on the Apple TV's input, the layout goes back to Auto (a layout picked with the layout key afterwards stays); the next start switches it again

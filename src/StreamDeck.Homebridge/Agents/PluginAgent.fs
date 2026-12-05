@@ -2375,6 +2375,13 @@ let private sensorScenePanel = System.Collections.Generic.HashSet<string>()
 /// Sensors panels: contexts showing the power supply panel.
 let private sensorSupplyPanel = System.Collections.Generic.HashSet<string>()
 
+/// Sensors panels: contexts showing the climate page (temperature and humidity, even with a
+/// door open), the tap after the doors while a door is open.
+let private sensorClimatePanel = System.Collections.Generic.HashSet<string>()
+
+/// Sensors actions with a picked door open now (the tap cycle offers the climate page then).
+let private sensorDoorOpen = System.Collections.Generic.HashSet<string>()
+
 /// The setup and tracking a Scene Status action, or a Sensors scene panel, uses: the shared
 /// setup (one tracking for all), else the action's own (settings from 1.26.0.0).
 let private sceneSource (state: PluginInnerState) (context: string) =
@@ -3009,6 +3016,7 @@ let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
         | _ -> ""
 
     if start.StartsWith "start:" && start <> before then
+        sensorClimatePanel.Remove context |> ignore
         sensorMotionPanel.Remove context |> ignore
         sensorSupplyPanel.Remove context |> ignore
         sensorScenePanel.Remove context |> ignore
@@ -3017,6 +3025,7 @@ let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
             sensorScenePanel.Add context |> ignore
     elif not(start.StartsWith "start:") && before.StartsWith "start:" then
         // Back to the sensor status.
+        sensorClimatePanel.Remove context |> ignore
         sensorScenePanel.Remove context |> ignore
         sensorMotionPanel.Remove context |> ignore
         sensorSupplyPanel.Remove context |> ignore
@@ -3030,6 +3039,7 @@ let private sensorChosenPanel(context: string) =
     | _ when sensorSupplyPanel.Contains context -> "supply"
     | _ when sensorScenePanel.Contains context -> "scene"
     | _ when sensorMotionPanel.Contains context -> "motion"
+    | _ when sensorClimatePanel.Contains context -> "climate"
     | _ -> "main"
 
 /// The panel a Sensors action shows now: one with news, for a while, else the picked one.
@@ -3114,6 +3124,13 @@ let private sensorWatch
                 |> Array.filter(fun s -> s.Open = Some true)
                 |> Array.map(fun s -> s.Id)
                 |> Array.sort
+
+            // The climate page is offered only while a door is open (it shows the climate
+            // then); with the doors shut the main page shows the climate already.
+            if opened.Length > 0 && mine |> Array.exists(fun s -> s.Kind = "climate") then
+                sensorDoorOpen.Add context |> ignore
+            else
+                sensorDoorOpen.Remove context |> ignore
 
             sensorNews context "main" "door" (String.Join(",", opened)) (fun before now ->
                 let was = before.Split ',' |> set
@@ -3310,6 +3327,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                                 (match sensorPanel context with
                                  | "motion" -> "motion"
                                  | "doors" -> "doors"
+                                 | "climate" -> "climate"
                                  | _ -> "main")
                                 title
                                 picked
@@ -7215,7 +7233,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         sensorAutoPanel.Remove context |> ignore
 
-                        // Climate / doors, motion, scene, then the power supply.
+                        // Climate / doors, (the climate while a door is open), motion, scene,
+                        // then the power supply.
                         let hasSupply = sharedScene state |> Option.exists(fun cfg -> cfg.SupplyId.IsSome)
 
                         if auto || fixedPanel then
@@ -7230,6 +7249,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 sensorScenePanel.Add context |> ignore
                             elif hasSupply then
                                 sensorSupplyPanel.Add context |> ignore
+                        elif sensorClimatePanel.Remove context then
+                            sensorMotionPanel.Add context |> ignore
+                        // A door open: the doors, then the climate page, then motion.
+                        elif sensorDoorOpen.Contains context then
+                            sensorClimatePanel.Add context |> ignore
                         else
                             sensorMotionPanel.Add context |> ignore
 

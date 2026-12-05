@@ -180,8 +180,8 @@ let model
                 let shut = doors.Length - openDoors.Length
                 let motions = chosen |> Array.filter(fun s -> s.Kind = "motion")
 
-                // An open door is the news on every panel but the motion one.
-                if openDoors.Length > 0 && panel <> "motion" then
+                // An open door is the news on every panel but the motion and climate ones.
+                if openDoors.Length > 0 && panel <> "motion" && panel <> "climate" then
                     let pages, page, shown = page openDoors
 
                     box {|
