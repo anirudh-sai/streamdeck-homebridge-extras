@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.45.0.0] - 2026-12-05
+
+- Night: with Sleep on and the table light off, every key and dial strip of the plugin goes black (a plugin cannot turn Stream Deck's backlight off; black keys look off). The table light turning on, or Sleep going off, brings them back as they were. A press, touch or turn while black shows them again for 30 s (and does nothing else); using them keeps them on. On every Stream Deck. Needs helper 1.31.0 (it reads the table light)
+
 ## [1.44.1.0] - 2026-12-05
 
 - Power supply: the last cut's length is kept by the helper too and worked out there from when the cut started, so a Stream Deck that started (or was off) during a cut shows its full length, not just the part it saw. Needs helper 1.30.1

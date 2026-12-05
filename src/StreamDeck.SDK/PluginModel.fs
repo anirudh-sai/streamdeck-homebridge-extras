@@ -85,6 +85,9 @@ and [<RequireQualifiedAccess>] PluginCommand =
     | ShowOk of context: string
     /// Switches to the profile, as distributed by the plugin, on the specified device.
     | SwitchToProfile of device: string * profileName: string * page: string
+    /// Every key and dial strip of the plugin black (on), or back to what was last drawn (off).
+    /// While on, what is drawn is kept and shown again afterwards.
+    | SetBlackout of on: bool
 
 let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor<PluginCommand> =
     let inPluginUUID = args.UUID
@@ -92,6 +95,60 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
     MailboxProcessor.Start(fun inbox ->
         let sendJson(o: obj) =
             Utils.sendJson websocket o
+
+        // Blackout: what each key and strip last got, sent again when it ends.
+        let mutable blackout = false
+        let images = System.Collections.Generic.Dictionary<string, SetImagePayload>()
+        let feedbacks = System.Collections.Generic.Dictionary<string, obj>()
+        let titles = System.Collections.Generic.Dictionary<string, SetTitlePayload>()
+        let keys = System.Collections.Generic.HashSet<string>()
+
+        let blackKey =
+            "data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='144' height='144'%3E%3Crect width='144' height='144' fill='black'/%3E%3C/svg%3E"
+
+        let blackStrip =
+            "data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='100'%3E%3Crect width='200' height='100' fill='black'/%3E%3C/svg%3E"
+
+        // A strip's feedback, blacked out: images black, texts empty, bars hidden.
+        let darkFeedback(payload: obj) : obj =
+            let dark = Fable.Core.JsInterop.createEmpty<obj>
+
+            for key in Fable.Core.JS.Constructors.Object.keys payload do
+                let value: obj = Fable.Core.JsInterop.(?) payload key
+
+                Fable.Core.JsInterop.(?<-)
+                    dark
+                    key
+                    (match value with
+                     | :? string as text when text.StartsWith "data:image" -> box blackStrip
+                     | :? string -> box ""
+                     | _ -> box {| value = 0; opacity = 0 |})
+
+            if isNull(Fable.Core.JsInterop.(?) dark "canvas") then
+                Fable.Core.JsInterop.(?<-) dark "canvas" (box blackStrip)
+
+            dark
+
+        let sendImage (context: string) (payload: SetImagePayload) =
+            sendJson {|
+                event = "setImage"
+                context = context
+                payload = payload
+            |}
+
+        let sendFeedback (context: string) (payload: obj) =
+            sendJson {|
+                event = "setFeedback"
+                context = context
+                payload = payload
+            |}
+
+        let sendTitle (context: string) (payload: SetTitlePayload) =
+            sendJson {|
+                event = "setTitle"
+                context = context
+                payload = payload
+            |}
 
         let rec loop() =
             async {
@@ -127,12 +184,27 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
                         payload = payload
                     |}
                 | PluginCommand.SetFeedback(context, payload) ->
-                    sendJson {|
-                        event = "setFeedback"
-                        context = context
-                        payload = payload
-                    |}
+                    // Kept merged, as Stream Deck keeps the parts not sent again.
+                    let kept =
+                        match feedbacks.TryGetValue context with
+                        | true, kept ->
+                            Fable.Core.JS.Constructors.Object.assign(
+                                Fable.Core.JsInterop.createEmpty<obj>,
+                                kept,
+                                payload
+                            )
+                        | _ -> payload
+
+                    feedbacks[context] <- kept
+
+                    if blackout then
+                        sendFeedback context (darkFeedback payload)
+                    else
+                        sendFeedback context payload
                 | PluginCommand.SetFeedbackLayout(context, payload) ->
+                    // A new layout: its parts come with the next feedback.
+                    feedbacks.Remove context |> ignore
+
                     sendJson {|
                         event = "setFeedbackLayout"
                         context = context
@@ -145,11 +217,13 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
                         payload = payload
                     |}
                 | PluginCommand.SetImage(context, payload) ->
-                    sendJson {|
-                        event = "setImage"
-                        context = context
-                        payload = payload
-                    |}
+                    images[context] <- payload
+                    keys.Add context |> ignore
+
+                    if blackout then
+                        sendImage context { payload with image = blackKey }
+                    else
+                        sendImage context payload
                 | PluginCommand.SetSettings(context, payload) ->
                     sendJson {|
                         event = "setSettings"
@@ -157,17 +231,20 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
                         payload = payload
                     |}
                 | PluginCommand.SetState(context, state) ->
+                    keys.Add context |> ignore
+
                     sendJson {|
                         event = "setState"
                         context = context
                         payload = {| state = state |}
                     |}
                 | PluginCommand.SetTitle(context, payload) ->
-                    sendJson {|
-                        event = "setTitle"
-                        context = context
-                        payload = payload
-                    |}
+                    titles[context] <- payload
+
+                    if blackout then
+                        sendTitle context { payload with title = "" }
+                    else
+                        sendTitle context payload
                 | PluginCommand.SetTriggerDescription(context, payload) ->
                     sendJson {|
                         event = "setTriggerDescription"
@@ -184,6 +261,40 @@ let createReplyAgent (args: StartArgs) (websocket: WebSocket) : MailboxProcessor
                         event = "showOk"
                         context = context
                     |}
+                | PluginCommand.SetBlackout on when on <> blackout ->
+                    blackout <- on
+
+                    if on then
+                        for context in keys do
+                            sendImage context {
+                                image = blackKey
+                                target = None
+                                state = None
+                            }
+
+                        for KeyValue(context, payload) in feedbacks do
+                            sendFeedback context (darkFeedback payload)
+
+                        for KeyValue(context, payload) in titles do
+                            sendTitle context { payload with title = "" }
+                    else
+                        for context in keys do
+                            match images.TryGetValue context with
+                            | true, payload -> sendImage context payload
+                            | _ ->
+                                // Never drawn by the plugin: the manifest's image again.
+                                sendImage context {
+                                    image = null
+                                    target = None
+                                    state = None
+                                }
+
+                        for KeyValue(context, payload) in feedbacks do
+                            sendFeedback context payload
+
+                        for KeyValue(context, payload) in titles do
+                            sendTitle context payload
+                | PluginCommand.SetBlackout _ -> ()
                 | PluginCommand.SwitchToProfile(device, profile, page) ->
                     sendJson {|
                         event = "switchToProfile"

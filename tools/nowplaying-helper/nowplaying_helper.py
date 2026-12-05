@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.30.1"
+HELPER_VERSION = "1.31.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -521,6 +521,7 @@ def power_of(data: dict, aid: int) -> dict:
 # Table light ------------------------------------------------------------------
 
 TABLE_POLL_SECONDS = 2
+TABLE_LIGHT_SECONDS = 4  # how often the light's on / off is read (the Stream Decks' night blackout)
 TABLE_WINDOW_SECONDS = 180  # a scene's look may still be set this long after the scene changed
 TABLE_SETTLE_SECONDS = 3  # after the scene logic finished (lock off, scene set), before the look
 TABLE_NO_LOCK_SECONDS = 15  # the lock never seen: the look once the scene has been set this long
@@ -562,6 +563,8 @@ class TableAuto:
         self.warned = set()
         self.ignored = set()  # other machines whose setup was ignored (logged once)
         self.why = ""  # why the look is not on yet (logged if the window passes)
+        self.light_on = None  # the light on now (read every TABLE_LIGHT_SECONDS; None: unknown)
+        self.light_read_at = 0.0
 
     def configure(self, setup: dict) -> None:
         if setup == self.setup:
@@ -694,7 +697,28 @@ class TableAuto:
                 raise
             except Exception as exc:
                 LOG.warning("Table light: %s", exc)
+            await self.read_light(plug_session)
             await asyncio.sleep(TABLE_POLL_SECONDS)
+
+    async def read_light(self, plug_session) -> None:
+        """The light's on / off, for the Stream Decks (their night blackout)."""
+        light = self.setup.get("light")
+        if not light:
+            self.light_on = None
+            return
+        if time.monotonic() - self.light_read_at < TABLE_LIGHT_SECONDS:
+            return
+        self.light_read_at = time.monotonic()
+        try:
+            on = await self.plugs.light_is_on(plug_session, light)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.debug("Table light: state not read: %s", exc)
+            on = None
+        if on != self.light_on and on is not None:
+            LOG.info("Table light: %s", "on" if on else "off")
+        self.light_on = on
 
 
 # Direct plug readings --------------------------------------------------------
@@ -1337,6 +1361,11 @@ class PowerDevices:
         if light is None:
             raise KeyError(light_id)
         return light
+
+    async def light_is_on(self, session, light_id: str) -> bool:
+        """Whether the light is on now (KeyError: no such light)."""
+        info = await self._light(light_id)["plug"].call(session, "get_device_info")
+        return bool(info.get("device_on"))
 
     async def learn_look(self, session, light_id: str, look: str) -> dict:
         """Saves the light's current look (it must be on) under that name."""
@@ -2295,7 +2324,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             for key, value in marks.items():
                 if isinstance(value, (int, float)) and value > smart["marks"].get(key, 0):
                     smart["marks"][key] = value
-        return web.json_response(smart)
+        return web.json_response({**smart, "table": {"on": table.light_on}})
 
     async def on_startup(_app):
         session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))

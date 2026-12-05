@@ -4267,6 +4267,9 @@ let mutable private smartAirWasPoor = false
 let mutable private smartLayoutAt = DateTime.MinValue
 let mutable private smartFlashAt = DateTime.MinValue
 let mutable private smartOrderAt = DateTime.MinValue
+/// The table light on (from the helper, which reads it), None when not known.
+let mutable private tableLightOn: bool option = None
+
 let mutable private smartSyncing = false
 let mutable private smartSyncedAt = DateTime.MinValue
 
@@ -6351,6 +6354,17 @@ let private smartShare(state: PluginInnerState) =
                     smartOrderAt <- ofEpochMs(prop order "at")
                     smartDirty <- true
 
+                // The table light's state, read by the helper (for the night blackout).
+                let table: obj = (prop shared "table")
+
+                tableLightOn <-
+                    if isNull table then
+                        None
+                    else
+                        match (prop table "on": obj) with
+                        | :? bool as on -> Some on
+                        | _ -> None
+
                 let times: obj = (prop shared "times")
 
                 if not(isNull times) then
@@ -6414,6 +6428,62 @@ let private smartShare(state: PluginInnerState) =
         }
         |> Async.StartImmediate
     | _ -> ()
+
+/// Night: with Sleep on and the table light off, every key and strip goes black (Stream Deck's
+/// backlight cannot be turned off by a plugin, but black keys look off). The table light
+/// turning on (or Sleep going off) brings them back; a touch wakes them for 30 s.
+let private darkWakeSeconds = 30.0
+let mutable private darkOn = false
+let mutable private darkWakeUntil = DateTime.MinValue
+/// Keys / dials whose press woke the screen: their release is not acted on either.
+let private darkSwallow = System.Collections.Generic.HashSet<string>()
+
+let private darkCheck(state: PluginInnerState) =
+    let sleep =
+        sharedScene state
+        |> Option.bind(fun cfg -> SceneStatus.isOn state.characteristics cfg.SleepId)
+
+    let want =
+        sleep = Some true
+        && tableLightOn = Some false
+        && DateTime.Now > darkWakeUntil
+
+    if want <> darkOn then
+        darkOn <- want
+        state.replyAgent.Post <| PluginCommand.SetBlackout want
+
+        state.replyAgent.Post
+        <| PluginCommand.LogMessage(
+            if want then
+                "Night: Sleep on, table light off: keys and strips black"
+            else
+                "Night: keys and strips shown again"
+        )
+
+/// A press, touch or turn while black wakes the screen for 30 s and does nothing else; one
+/// while awake keeps it awake.
+let private darkFilter (state: PluginInnerState) (msg: PluginEvent) =
+    let wake(context: string option) =
+        darkWakeUntil <- DateTime.Now.AddSeconds darkWakeSeconds
+
+        if darkOn then
+            darkOn <- false
+            state.replyAgent.Post <| PluginCommand.SetBlackout false
+            context |> Option.iter(fun c -> darkSwallow.Add c |> ignore)
+            PluginEvent.Timer("", "smartnoop")
+        else
+            msg
+
+    let awake = DateTime.Now < darkWakeUntil
+
+    match msg with
+    | PluginEvent.KeyDown(e, _)
+    | PluginEvent.DialDown(e, _) when darkOn || awake -> wake(Some e.context)
+    | PluginEvent.TouchTap(_, _)
+    | PluginEvent.DialRotate(_, _) when darkOn || awake -> wake None
+    | PluginEvent.KeyUp(e, _)
+    | PluginEvent.DialUp(e, _) when darkSwallow.Remove e.context -> PluginEvent.Timer("", "smartnoop")
+    | _ -> msg
 
 let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
     smartShare state
@@ -6858,7 +6928,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     // Not logged: events arrive many times a second (dials, timers, background
                     // reads), and the console keeps every logged object, so the plugin's memory grew.
                     let! msg = inbox.Receive()
-                    let msg = smartRoute state msg
+                    let msg = darkFilter state (smartRoute state msg)
 
                     match msg with
                     | PluginEvent.DidReceiveGlobalSettings settings ->
@@ -7809,6 +7879,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         else
                             // The shared times (power supply, scene set) still come and go.
                             smartShare state
+
+                        darkCheck state
 
                         let t3 = DateTime.Now
                         let total = (t3 - t0).TotalMilliseconds
