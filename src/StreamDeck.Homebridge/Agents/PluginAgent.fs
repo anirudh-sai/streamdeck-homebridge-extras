@@ -4161,8 +4161,9 @@ let private smartAirKeepPm = 50.0
 let mutable private smartAirSwapHold = DateTime.MinValue
 let private smartAirSwapHoldSeconds = 60.0
 
-/// Nothing playing this long (paused or stopped), Now Playing gives up its slot.
-let private smartPausedSeconds = 15.0
+/// Nothing playing this long since the last play (paused or stopped), Now Playing gives up
+/// its slot: after the layout goes back to Auto (30 s), it stays on a dial until then.
+let private smartPausedSeconds = 120.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
 
@@ -4642,7 +4643,7 @@ let private smartLive(state: PluginInnerState) =
 
     let playing =
         npState = "playing"
-        || npState = "paused"
+        || npState <> ""
            && (now - smartLastPlaying).TotalSeconds < smartPausedSeconds
 
     // TV Status: the TV is on (the same /tv answer TV Status and Now Playing use).

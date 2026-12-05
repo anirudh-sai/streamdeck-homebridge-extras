@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.31.0] - 2026-12-05
+
+- Smart Panel: Now Playing keeps its dial for 2 minutes after the last play (paused or stopped; was 15 s, paused only), so after the layout goes back to Auto (30 s) it stays on a dial until then, and then gives the dial to something else
+
 ## [1.42.30.0] - 2026-12-05
 
 - Sensors: while a door is open, a tap from the open doors goes to a climate page (temperature and humidity), then on to motion as before; a door opening still shows the doors by itself
