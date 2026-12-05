@@ -72,7 +72,7 @@ Tapo hub sensors (T310 / T315 temperature and humidity, T110 doors, T100 motion)
 
 - Status: temperature and humidity with a comfort word (Comfortable, Warm, Hot, Cold, Humid, Dry); several sensors list a row each and take turns when too many. LOW BATT and offline sensors marked. Sensors can be renamed.
 - An open door shows the open doors in red; all shut shows Closed in green.
-- Dial pages (tap): status, Motion (detected or clear, and when last seen, from the hub's trigger log), Scene (the scene status), Doors, Power supply (mains on and for how long with the last outage, or how long a power cut has lasted).
+- Dial pages (tap): status, Climate (temperature even while a door is open, offered then), Motion (detected or clear, and when last seen, from the hub's trigger log), Scene (the scene status), Doors, Power supply (mains on and for how long with the last outage, or how long a power cut has lasted).
 - News shows by itself for 30 s: the motion page when motion starts, the status when a door opens, the scene page when the scene changes.
 - A Show setting fixes a button to one page.
 
