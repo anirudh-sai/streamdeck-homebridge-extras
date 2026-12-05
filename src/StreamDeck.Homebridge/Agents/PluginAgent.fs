@@ -4377,7 +4377,7 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
     if resave then
         smartSave state
 
-/// The scene dial at rest: the sensor status ("") or, with the sensor panel on another dial
+/// The scene dial at rest: the sensor status ("") or, with the sensor panel on another panel
 /// (temperature and humidity there), the scene status ("scene"), so the two never match.
 let mutable private smartSceneRest = ""
 
@@ -5247,14 +5247,7 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
                | None -> [])
 
         if fst smartLayouts[smartLayout] = "controls" then
-            // The Controls layout: the bedroom with the controls, ahead of the readings.
-            let bedroom = if (sharedScene state).IsSome then [ "bedroom" ] else []
-
-            controls
-            @ bedroom
-            @ readings
-            @ [ "doors"; "supply"; "tvstatus" ]
-            @ scenes
+            controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
         else
             readings @ controls @ [ "doors"; "supply"; "tvstatus" ] @ scenes
 
@@ -5374,13 +5367,12 @@ let private smartAssign(state: PluginInnerState) =
         powerOut.Value && (kind = "power" || kind.StartsWith "meter:")
 
     // With the scene shown on the page (the scene dial, a scene status key), no scene
-    // buttons (Movie Mode, Bedroom, a scene) but in the Controls layout.
+    // buttons (Movie Mode, Bedroom, a scene), in every layout.
     let sceneButton(kind: string) =
         kind = "movie" || kind = "bedroom" || kind.StartsWith "scene:"
 
     let noSceneButtons() =
-        fst smartLayouts[smartLayout] <> "controls"
-        && (shows.Contains "scenestatus" || shows.Contains "scene")
+        shows.Contains "scenestatus" || shows.Contains "scene"
 
     let available (p: SmartPanelInfo) (kind: string) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
@@ -6168,9 +6160,10 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
         smartLogged <- summary
         state.replyAgent.Post <| PluginCommand.LogMessage summary
 
-    // The sensor panel on a dial of its own: the scene dial rests on the scene status instead.
+    // The sensor panel on a panel of its own (a dial or a key): the scene dial rests on the
+    // scene status instead.
     let rest =
-        if assigned |> List.exists(fun (q, k) -> q.IsEncoder && k = "sensors") then
+        if assigned |> List.exists(fun (_, k) -> k = "sensors") then
             "scene"
         else
             ""

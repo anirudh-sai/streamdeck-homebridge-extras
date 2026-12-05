@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.42.25.0] - 2026-12-05
+
+- Smart Panels: with the scene shown on the page (the scene dial or a scene status key), no scene buttons (Movie Mode, Bedroom, a scene) in any layout, the Controls layout too
+- Smart Panels: with the sensor panel on a key, the scene dial rests on the scene status (it showed the same temperature and humidity)
+
 ## [1.42.24.0] - 2026-12-05
 
 - Smart Panels: the air purifier gives up its dial while it is off (it shows on a dial only when nothing else is left); the sensor panel (temperature and humidity) takes a dial, and the scene dial beside it rests on the scene status, so the two never show the same
