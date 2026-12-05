@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.43.2.0] - 2026-12-05
+
+- Sensors power supply key: a dark tile tinted green (mains on) or red (power cut), so the text reads on a bright wallpaper
+
 ## [1.43.1.0] - 2026-12-05
 
 - TV Status inputs: the list of connected inputs follows the TV as devices turn on or off (it was read again only when the app changed, so a device turned off stayed listed until an input switch); the helper log notes each change (helper 1.29.1)

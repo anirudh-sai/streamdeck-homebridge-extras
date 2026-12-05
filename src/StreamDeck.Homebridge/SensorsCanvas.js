@@ -512,7 +512,11 @@ export function renderSupplyKey(model) {
         return canvas.toDataURL("image/png");
     }
     const color = model.on ? GOOD : ALERT;
-    keyTile(ctx, !model.on, ALERT);
+    // A dark backing first, so the green / red reads on a bright wallpaper too.
+    roundedPath(ctx, 6, 6, 132, 132, 20);
+    ctx.fillStyle = "rgba(0,0,0,0.62)";
+    ctx.fill();
+    keyTile(ctx, true, model.on ? GOOD : ALERT);
     boltIcon(ctx, 72, 32, 40, color);
     fittedText(ctx, model.on ? "Mains on" : "Power cut", 72, 88, "bold", 26, 12, 124, color);
     const line = model.since ? (model.on ? `for ${model.since}` : `${model.since} outage`) : "";
