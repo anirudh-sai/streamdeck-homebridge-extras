@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.28.0] - 2026-12-05
+
+- Scene Status: the Movie Mode icon is a yellow clapperboard (the film strip read as a red box at that size)
+
 ## [1.42.27.0] - 2026-12-05
 
 - Scene Status: a film strip in the top corner while Movie Mode is on, beside the other home icons (on the scene key, dial and the sensor panel's scene page)

@@ -36,7 +36,7 @@ const WAKE = "#ff9f0a"; // orange, as Wake Up
 const WFH = "#ffcc00"; // yellow
 const MONITOR = "#0a84ff"; // blue
 const MONITOR_OFF = "#8e8e93"; // system grey
-const MOVIE = "#ff375f"; // pink
+const MOVIE = "#ffd60a"; // yellow
 const AUTO_ON = "#34c759";
 const AUTO_OFF = "#ff453a";
 const DAY = "#ffd60a";
@@ -171,23 +171,46 @@ function monitorGlyph(ctx, cx, cy, s, color, slashed) {
     ctx.restore();
 }
 
-/** Film strip (film.fill): a rounded strip with sprocket holes down both sides. */
-function filmGlyph(ctx, cx, cy, s, color) {
-    const w = s * 0.78;
-    const x = cx - w / 2;
+/**
+ * Clapperboard (film clapper): an outlined board with a striped band on top, and the striped
+ * clapper stick raised at an angle above it, hinged at the left.
+ */
+function clapperGlyph(ctx, cx, cy, s, color) {
+    const x = cx - s / 2;
     const y = cy - s / 2;
+    const w = Math.max(1.3, s * 0.09);
+    // A striped band: filled, with slanted gaps cut out.
+    const band = (bx, by, bw, bh) => {
+        rounded(ctx, bx, by, bw, bh, bh * 0.25);
+        ctx.globalCompositeOperation = "destination-out";
+        const gap = bw * 0.14;
+        const edge = w * 0.75;
+        for (let i = 0; i < 3; i++) {
+            const gx = bx + bw * (0.16 + i * 0.27);
+            ctx.beginPath();
+            ctx.moveTo(gx + bh * 0.5, by + edge);
+            ctx.lineTo(gx + bh * 0.5 + gap, by + edge);
+            ctx.lineTo(gx + gap - bh * 0.1, by + bh - edge);
+            ctx.lineTo(gx - bh * 0.1, by + bh - edge);
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.globalCompositeOperation = "source-over";
+    };
     ctx.save();
     ctx.fillStyle = color;
-    rounded(ctx, x, y, w, s, s * 0.12);
-    ctx.globalCompositeOperation = "destination-out";
-    // The frame in the middle, and three holes down each edge.
-    rounded(ctx, x + w * 0.26, y + s * 0.1, w * 0.48, s * 0.8, s * 0.04);
-    const hole = s * 0.13;
-    for (let i = 0; i < 3; i++) {
-        const hy = y + s * (0.16 + i * 0.29);
-        ctx.fillRect(x + w * 0.07, hy, w * 0.12, hole);
-        ctx.fillRect(x + w * 0.81, hy, w * 0.12, hole);
-    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.lineJoin = "round";
+    // The board: an outline under its striped band.
+    ctx.beginPath();
+    ctx.roundRect(x + s * 0.08 + w / 2, y + s * 0.42, s * 0.84 - w, s * 0.5, s * 0.08);
+    ctx.stroke();
+    band(x + s * 0.08, y + s * 0.42, s * 0.84, s * 0.24);
+    // The clapper stick, raised about 14 degrees from the hinge at the left.
+    ctx.translate(x + s * 0.08, y + s * 0.4);
+    ctx.rotate(-0.25);
+    band(0, -s * 0.24, s * 0.86, s * 0.24);
     ctx.restore();
 }
 
@@ -198,7 +221,7 @@ function filmGlyph(ctx, cx, cy, s, color) {
  */
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
-    if (model.movie) icons.push((g, c) => filmGlyph(g, c, c, s, MOVIE));
+    if (model.movie) icons.push((g, c) => clapperGlyph(g, c, c, s, MOVIE));
     if (model.monitor === "on") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR, false));
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
