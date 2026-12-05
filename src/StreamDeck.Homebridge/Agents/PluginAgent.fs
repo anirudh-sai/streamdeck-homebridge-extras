@@ -4795,11 +4795,12 @@ let private smartLive(state: PluginInnerState) =
                     if smartNotPlayingSince = DateTime.MinValue then
                         smartNotPlayingSince <- now
 
-                    // Stopped for 10 s: the next start switches the layout again (even the
-                    // same app), over a layout picked with the layout key.
-                    if (now - smartNotPlayingSince).TotalSeconds >= 10.0 then
-                        smartWantLayout <- ""
-                        smartWantKey <- ""
+                    // Nothing playing for 30 s: back to Auto (once; a layout picked with the
+                    // layout key then stays). The next start switches the layout again, even
+                    // for the same app.
+                    if (now - smartNotPlayingSince).TotalSeconds >= 30.0 then
+                        smartWantLayout <- "auto"
+                        smartWantKey <- "auto|idle"
 
     // The scene: any scene switch, Movie Mode or the scene logic changing.
     let sceneLive =

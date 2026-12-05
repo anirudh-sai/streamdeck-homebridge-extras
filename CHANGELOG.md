@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.29.0] - 2026-12-05
+
+- Smart Panel: with nothing playing for 30 s (paused or stopped) on the Apple TV's input, the layout goes back to Auto (a layout picked with the layout key afterwards stays); the next start switches it again
+
 ## [1.42.28.0] - 2026-12-05
 
 - Scene Status: the Movie Mode icon is a yellow clapperboard (the film strip read as a red box at that size)
