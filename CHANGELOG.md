@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.42.24.0] - 2026-12-05
+
+- Smart Panels: the air purifier gives up its dial while it is off (it shows on a dial only when nothing else is left); the sensor panel (temperature and humidity) takes a dial, and the scene dial beside it rests on the scene status, so the two never show the same
+- Smart Panels, Controls layout: the bedroom key comes with the controls, ahead of the readings
+
 ## [1.42.23.0] - 2026-12-05
 
 - Helper 1.28.1, table light: the same scene set again (a reset) puts the scene's look on again once it is set; when a look is not put on, the helper log says why (a power cut, or which needed switches were not on / off)

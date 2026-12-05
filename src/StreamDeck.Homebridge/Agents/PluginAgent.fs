@@ -4377,6 +4377,10 @@ let private smartLoad (state: PluginInnerState) (raw: obj) =
     if resave then
         smartSave state
 
+/// The scene dial at rest: the sensor status ("") or, with the sensor panel on another dial
+/// (temperature and humidity there), the scene status ("scene"), so the two never match.
+let mutable private smartSceneRest = ""
+
 /// The action a Smart Panel uses to show a kind, with the settings it gets.
 let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) option =
     // The scene: the scene switcher on a dial (Scene Controller, Dynamic); on a key the Sensors
@@ -4384,11 +4388,13 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
     // The scene on a dial: the sensor status until the dial is touched, then the scene switcher
     // (see smartSceneDial).
     if kind = "scene" && isEncoder then
+        let control: obj = if smartSceneRest = "scene" then box "scene" else null
+
         match smartSources.TryGetValue "sensors:Encoder" with
-        | true, (action, settings) -> Some(action, assignObj settings (box {| Control = null |}))
+        | true, (action, settings) -> Some(action, assignObj settings (box {| Control = control |}))
         | _ ->
             match smartSources.TryGetValue "sensors:Keypad" with
-            | true, (action, settings) -> Some(action, assignObj settings (box {| Control = null |}))
+            | true, (action, settings) -> Some(action, assignObj settings (box {| Control = control |}))
             | _ -> Some(Domain.ActionName.SceneController, emptyObj())
     // Purifier readings on keys: PM2.5, PM10, filter.
     elif kind.StartsWith "aqi:" then
@@ -5188,17 +5194,26 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         // page, the sensors' motion, power supply and door panels.
         // The circuit totals only during a power cut (see smartAssign).
         // Now Playing and TV Status only while live (see dialFirst).
+        // The purifier off: near the end (temperature and humidity, the scene before it).
+        let purifierOn =
+            purifierLayoutFor state (smartSetting "purifier")
+            |> Option.exists(Purifier.isOn state.characteristics)
+
         [
-            "purifier"
+            if purifierOn then
+                "purifier"
             "scene"
             "sensors"
             "airquality"
             smartTotalKind
             "supply"
-            "purifierair"
+            if purifierOn then
+                "purifierair"
             "motion"
             otherTotal
             "doors"
+            if not purifierOn then
+                "purifier"
             "ac"
         ]
     else
@@ -5232,7 +5247,14 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
                | None -> [])
 
         if fst smartLayouts[smartLayout] = "controls" then
-            controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
+            // The Controls layout: the bedroom with the controls, ahead of the readings.
+            let bedroom = if (sharedScene state).IsSome then [ "bedroom" ] else []
+
+            controls
+            @ bedroom
+            @ readings
+            @ [ "doors"; "supply"; "tvstatus" ]
+            @ scenes
         else
             readings @ controls @ [ "doors"; "supply"; "tvstatus" ] @ scenes
 
@@ -5327,7 +5349,7 @@ let private smartAssign(state: PluginInnerState) =
         // shows the sensor status.
         | "scenepanel"
         | "scenekey" -> [ "scenestatus" ]
-        | "scene" when isEncoder -> [ "scene"; "scenestatus"; "sensors" ]
+        | "scene" when isEncoder -> [ "scene"; "scenestatus" ]
         | "scene" -> [ "scenestatus" ]
         // The purifier's air rating: its main key, its first info page. A dial's home screen
         // shows the rating and PM2.5 too (not PM10 or the filter).
@@ -6145,6 +6167,28 @@ let private smartApply (state: PluginInnerState) (post: PluginEvent -> unit) =
     if summary <> smartLogged then
         smartLogged <- summary
         state.replyAgent.Post <| PluginCommand.LogMessage summary
+
+    // The sensor panel on a dial of its own: the scene dial rests on the scene status instead.
+    let rest =
+        if assigned |> List.exists(fun (q, k) -> q.IsEncoder && k = "sensors") then
+            "scene"
+        else
+            ""
+
+    if rest <> smartSceneRest then
+        smartSceneRest <- rest
+
+        for p, kind in assigned do
+            if
+                kind = "scene"
+                && p.Current = "scene"
+                && p.IsEncoder
+                && p.Action <> Domain.ActionName.SceneController
+            then
+                match smartSourceFor true "scene" with
+                | Some(action, settings) when action <> Domain.ActionName.SceneController ->
+                    smartSwap p action settings post
+                | _ -> ()
 
     for p, kind in assigned do
         // The scene dial, left alone for 10 s (and not picking): the sensor status again.
