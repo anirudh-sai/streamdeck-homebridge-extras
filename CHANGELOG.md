@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.44.1.0] - 2026-12-05
+
+- Power supply: the last cut's length is kept by the helper too and worked out there from when the cut started, so a Stream Deck that started (or was off) during a cut shows its full length, not just the part it saw. Needs helper 1.30.1
+
 ## [1.44.0.0] - 2026-12-05
 
 - Power supply and scene times are the same on every Stream Deck: "mains on for", the last outage and how long ago the scene was set are shared through the helper (the newest observation wins), so a Stream Deck that was off, restarted or is on another Mac shows the same times. The helper keeps them across its restarts. Needs helper 1.30.0

@@ -2540,6 +2540,8 @@ let mutable private supplyStored: (bool * DateTime * float) option = None
 /// "since" is a guess (started without a stored time for this state): not shared, and a time
 /// another Stream Deck shares for the same state replaces it.
 let mutable private supplyGuessed = false
+/// The last cut's length is to come from the helper (this Stream Deck saw only part of it).
+let mutable private supplyCutFromHelper = false
 
 /// Short "how long": 45s, 12m, 3h 12m, 2d 4h.
 let private shortDuration(seconds: float) =
@@ -2575,7 +2577,13 @@ let private noteSupply(state: PluginInnerState) =
             supplySince <- now
             supplyGuessed <- true
         | Some false, _ ->
-            supplyLastOutage <- (now - supplySince).TotalSeconds
+            // A cut seen from its start is measured here; one this Stream Deck only saw part
+            // of (it started during it) is left to the helper's, which knows its start.
+            if not supplyGuessed then
+                supplyLastOutage <- (now - supplySince).TotalSeconds
+            else
+                supplyCutFromHelper <- true
+
             supplySince <- now
             supplyGuessed <- false
         | Some _, _ ->
@@ -6354,6 +6362,20 @@ let private smartShare(state: PluginInnerState) =
                             if key = "supply" then
                                 // The same state, and newer (or this one only guessed): taken.
                                 match supplyOn with
+                                | Some on when
+                                    supplyCutFromHelper
+                                    && on
+                                    && value = "on"
+                                    && abs(since - msOf supplySince) < 120000.0
+                                    ->
+                                    // The same return of power: the cut's length as the helper
+                                    // worked it out.
+                                    match (prop t "extra": obj) with
+                                    | :? float as last when last > 0.0 ->
+                                        supplyLastOutage <- last
+                                        supplyCutFromHelper <- false
+                                        supplyDirty <- true
+                                    | _ -> ()
                                 | Some on when
                                     (if on then "on" else "off") = value
                                     && (supplyGuessed || since > msOf supplySince)

@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.30.0"
+HELPER_VERSION = "1.30.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -2273,6 +2273,11 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 kept = smart["times"].get(key)
                 if kept is None or since > kept.get("since", 0):
                     extra = mine.get("extra")
+                    # The power back after a cut some Stream Deck saw start: the cut's length is
+                    # worked out here, from when it started (a Stream Deck that started during
+                    # the cut only knows part of it).
+                    if key == "supply" and kept and kept.get("value") == "off" and value == "on":
+                        extra = round((since - kept.get("since", since)) / 1000, 2)
                     smart["times"][key] = {
                         "value": value[:500],
                         "since": since,
