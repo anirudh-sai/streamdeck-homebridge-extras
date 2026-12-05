@@ -132,6 +132,8 @@ type View = {
     wfh: bool
     /// Monitor priority: "on" (a monitor), "off" (a greyed, slashed monitor) or "" (not set up).
     monitor: string
+    /// Movie Mode is on (a film strip in the top corner).
+    movie: bool
     /// Auto On: "on" (a green lock), "off" (a red open lock) or "" (not configured).
     autoOn: string
     /// "day" | "night" | "": a DAY / NIGHT chip.
@@ -350,6 +352,7 @@ let evaluate
             | Some true -> "on"
             | Some false -> "off"
             | None -> ""
+        movie = movie.IsSome
         autoOn = autoOnOf characteristics cfg
         daypart = daypartOf characteristics cfg
     }

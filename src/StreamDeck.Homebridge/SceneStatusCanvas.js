@@ -36,6 +36,7 @@ const WAKE = "#ff9f0a"; // orange, as Wake Up
 const WFH = "#ffcc00"; // yellow
 const MONITOR = "#0a84ff"; // blue
 const MONITOR_OFF = "#8e8e93"; // system grey
+const MOVIE = "#ff375f"; // pink
 const AUTO_ON = "#34c759";
 const AUTO_OFF = "#ff453a";
 const DAY = "#ffd60a";
@@ -170,6 +171,26 @@ function monitorGlyph(ctx, cx, cy, s, color, slashed) {
     ctx.restore();
 }
 
+/** Film strip (film.fill): a rounded strip with sprocket holes down both sides. */
+function filmGlyph(ctx, cx, cy, s, color) {
+    const w = s * 0.78;
+    const x = cx - w / 2;
+    const y = cy - s / 2;
+    ctx.save();
+    ctx.fillStyle = color;
+    rounded(ctx, x, y, w, s, s * 0.12);
+    ctx.globalCompositeOperation = "destination-out";
+    // The frame in the middle, and three holes down each edge.
+    rounded(ctx, x + w * 0.26, y + s * 0.1, w * 0.48, s * 0.8, s * 0.04);
+    const hole = s * 0.13;
+    for (let i = 0; i < 3; i++) {
+        const hy = y + s * (0.16 + i * 0.29);
+        ctx.fillRect(x + w * 0.07, hy, w * 0.12, hole);
+        ctx.fillRect(x + w * 0.81, hy, w * 0.12, hole);
+    }
+    ctx.restore();
+}
+
 /**
  * The home state icons in the top corner, right-aligned to right: Work from Home, Wake-up set,
  * Sleep. Each icon is drawn on its own canvas (cut-outs stay inside it). Returns the width
@@ -177,6 +198,7 @@ function monitorGlyph(ctx, cx, cy, s, color, slashed) {
  */
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
+    if (model.movie) icons.push((g, c) => filmGlyph(g, c, c, s, MOVIE));
     if (model.monitor === "on") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR, false));
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
@@ -201,8 +223,8 @@ function cornerIcons(ctx, model, right, cy, s) {
 
 /** Keys: smaller icons when three or more share the corner. */
 function keyIconSize(model) {
-    const n = [model.monitor === "on", model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
-    return n >= 4 ? 13 : n >= 3 ? 15 : 18;
+    const n = [model.movie, model.monitor === "on", model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
+    return n >= 5 ? 11 : n >= 4 ? 13 : n >= 3 ? 15 : 18;
 }
 
 /** The home chips, like the TV's SDR / HGIG ones: AUTO ON (green on, red off), DAY / NIGHT. */

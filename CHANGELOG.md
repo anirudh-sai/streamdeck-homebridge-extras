@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.27.0] - 2026-12-05
+
+- Scene Status: a film strip in the top corner while Movie Mode is on, beside the other home icons (on the scene key, dial and the sensor panel's scene page)
+
 ## [1.42.26.0] - 2026-12-05
 
 - Smart Panels: the scene dial stays the sensor panel with all its pages; with the temperature shown on another panel it starts on the scene page (taps still go through every page) rather than being held there
