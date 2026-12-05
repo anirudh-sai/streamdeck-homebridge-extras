@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.42.32.0] - 2026-12-05
+
+- Now Playing: a live stream the Apple TV gives no title for (e.g. F1 TV) shows the app's name and "Live" instead of "Nothing playing"
+
 ## [1.42.31.0] - 2026-12-05
 
 - Smart Panel: Now Playing keeps its dial for 2 minutes after the last play (paused or stopped; was 15 s, paused only), so after the layout goes back to Auto (30 s) it stays on a dial until then, and then gives the dial to something else

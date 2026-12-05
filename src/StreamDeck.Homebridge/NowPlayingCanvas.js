@@ -49,6 +49,16 @@ function loadImage(url) {
     return entry.promise;
 }
 
+/**
+ * Something playing or paused without a title (a live stream, e.g. F1 TV: the Apple TV names
+ * no item, as the iPhone's player shows only LIVE): the app's name as the title, and "Live"
+ * when it has no length, instead of "Nothing playing".
+ */
+function untitled(info) {
+    if (info.title || (info.state !== "playing" && info.state !== "paused")) return info;
+    return { ...info, title: info.app || "Playing", live: !info.total };
+}
+
 /** Current state from the helper. Never rejects: problems come back as flags. */
 export async function fetchNowPlaying(baseUrl) {
     const base = trimBase(baseUrl);
@@ -58,7 +68,7 @@ export async function fetchNowPlaying(baseUrl) {
         const response = await fetchWithTimeout(base + "/nowplaying");
         if (response.status === 401) return { configured: true, reachable: false, unauthorized: true };
         if (!response.ok) return { configured: true, reachable: false };
-        return { configured: true, reachable: true, ...(await response.json()) };
+        return untitled({ configured: true, reachable: true, ...(await response.json()) });
     } catch (e) {
         return { configured: true, reachable: false };
     }
@@ -92,7 +102,7 @@ function details(info) {
             .join(" ");
         return episode ? `${info.series} · ${episode}` : info.series;
     }
-    return info.artist || info.album || "";
+    return info.artist || info.album || (info.live ? "Live" : "");
 }
 
 function progress(info) {
