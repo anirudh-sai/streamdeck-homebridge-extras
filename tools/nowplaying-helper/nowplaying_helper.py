@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.47.0"
+HELPER_VERSION = "1.47.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -906,7 +906,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         b = sum(p[3] for p in group) / len(group)
         vivid.append({
             "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
-            "weight": max(0.12, len(group) / len(pixels)), "accent": True,
+            "weight": max(0.12, len(group) / len(pixels)), "accent": True, "share": len(group) / len(pixels),
             **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
         })
         added += 1
@@ -960,6 +960,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "y": c["y"],
             "lit": round(lit, 3),
             "accent": bool(c.get("accent")),
+            "share": round(c.get("share", c["weight"]), 4),
         }
         for c in merged
     ]
@@ -1172,10 +1173,17 @@ EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of ful
 ALBUM_STRIP_BRIGHTNESS = 90  # the Table strip's own brightness during the glow, at least
 
 
+NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover stay highlights
+NEUTRAL_LEVEL = 0.3  # white and grey glow at this share (a grey cover is a soft background)
+
+
 def led_hue(hue: float) -> int:
     """A screen hue as the lights' hue: their LEDs show greens to blues bluer than a screen does
     (a teal green comes out cyan), so hues from yellow-green to blue are drawn toward green."""
     h = hue % 360
+    if h >= 340 or h <= 10:
+        # Reds as pure red (a screen's slightly blue reds show as pink on the LEDs).
+        h = 0
     if 100 <= h <= 230:
         t = (h - 100) / 130
         h = 100 + 130 * t ** 1.35
@@ -1240,8 +1248,13 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     main = [c for c in palette if c not in highlights]
     if not [c for c in main if c["sat"] > 0]:
-        # The accents are the cover's only colours: they fill the runs instead.
-        highlights, main = [], palette
+        if highlights and sum(c.get("share", 1) for c in highlights) < NEUTRAL_ACCENT_SHARE:
+            # A black-and-white cover with a small strong colour (a red logo): the desk in a soft
+            # neutral, the colour only as highlights, as Apple's grey background with its streak.
+            main = [{"hue": 0, "sat": 0, "weight": 1.0, "x": 0.5, "y": 0.5, "lit": highlights[0].get("lit", 1.0)}]
+        else:
+            # The accents are the cover's only colours: they fill the runs instead.
+            highlights, main = [], palette
     coloured = [c for c in main if c["sat"] > 0]
     dominant = max(coloured or main, key=lambda c: c["weight"])
     colours = sorted(main, key=lambda c: -c["weight"])[:5]
@@ -1317,7 +1330,7 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
     level = cover_level(palette)
     states = [
-        [led_hue(c["hue"]), c["sat"], max(5, round(c.get("v", 100) * level)), 0]
+        [led_hue(c["hue"]), c["sat"], max(5, round(c.get("v", 100) * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     return states, pinned
