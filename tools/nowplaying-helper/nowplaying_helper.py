@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.58.3"
+HELPER_VERSION = "1.58.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1483,7 +1483,7 @@ LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover 
 BACK_SHARE_MIN = 0.2  # a main colour with this share of the cover gets its share of the back run
 
 
-def share_back(by_segment: dict, palette: list, positions: dict, upper: set) -> None:
+def share_back(by_segment: dict, palette: list, positions: dict, upper: set, landmarks: dict = None) -> None:
     """Behind the monitor each main colour takes about its share of the cover (as the Apple TV's
     own background spreads it): a colour short of its share grows outwards from where it is (or
     from its place across the cover), over the run's commonest colour."""
@@ -1505,9 +1505,17 @@ def share_back(by_segment: dict, palette: list, positions: dict, upper: set) -> 
         have = [i for i, g in enumerate(back) if same(by_segment[g], col["hue"])]
         if len(have) >= want:
             continue
+        src = dict(by_segment[back[have[len(have) // 2]]]) if have else {"hue": col["hue"], "sat": col["sat"], "v": 100}
+        span = centred_span(back, have, col, want, positions, landmarks or {})
+        if span:
+            # Centred on the cover: a symmetrical patch behind the TV (between its stands, or
+            # out to the Stream Deck and the phone stand for a bigger share).
+            for g in span:
+                if same(by_segment[g], ground["hue"]) or same(by_segment[g], col["hue"]):
+                    by_segment[g] = dict(src)
+            continue
         if have:
             lo, hi = min(have), max(have)
-            src = dict(by_segment[back[have[len(have) // 2]]])
             middle = (positions[back[lo]] + positions[back[hi]]) / 2
         else:
             lo = hi = min(range(len(back)), key=lambda i: abs(positions[back[i]] - col["x"]))
@@ -1527,6 +1535,24 @@ def share_back(by_segment: dict, palette: list, positions: dict, upper: set) -> 
             by_segment[back[j]] = dict(src)
             lo, hi = (j, hi) if left else (lo, j)
             count += 1
+
+
+CENTRED_REACH = 0.15  # a colour whose patch is centred within this of the middle is shown symmetrical
+
+
+def centred_span(back: list, have: list, col: dict, want: int, positions: dict, landmarks: dict):
+    """The saved symmetrical span behind the TV for a colour centred on the cover: between the
+    TV stands, or (for a share bigger than that) from the Stream Deck to the phone stand."""
+    stands = (landmarks.get("_spans") or {}).get("tvstands")
+    if not stands or len(stands) != 2:
+        return None
+    middle = (positions[back[min(have)]] + positions[back[max(have)]]) / 2 if have else col["x"]
+    if abs(middle - 0.5) > CENTRED_REACH:
+        return None
+    lo, hi = sorted(stands)
+    if want > hi - lo + 1 and landmarks.get("streamdeck") is not None and landmarks.get("phonestand") is not None:
+        lo, hi = sorted((landmarks["streamdeck"], landmarks["phonestand"]))
+    return [g for g in back if lo <= g <= hi]
 
 
 def widen_leg_spots(by_segment: dict, heights: dict) -> None:
@@ -1650,7 +1676,7 @@ def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set,
 
 
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
-               angle: float = 0.0, total: int = STRIP_SEGMENTS):
+               angle: float = 0.0, total: int = STRIP_SEGMENTS, spans: dict = None):
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
     behind the monitor reads its upper half, the run under the desk its lower middle, each leg its
     edge from the top down. Accents are spots at the saved places; a slow sway moves it all."""
@@ -1704,7 +1730,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     fill_empty(by_segment, palette, pixels)
     ensure_colours(by_segment, palette, positions, upper, heights)
     companion_share(by_segment, palette, positions, upper, heights)
-    share_back(by_segment, palette, positions, upper)
+    share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
     blend_back(by_segment, positions, upper, heights)
     vary_legs(by_segment, palette, positions, heights)
     widen_leg_spots(by_segment, heights)
@@ -2336,11 +2362,18 @@ class AlbumLight:
         except (OSError, ValueError, AttributeError):
             return {}
 
+    def _spans(self) -> dict:
+        """strip-map.json "spans": name -> [first, last] segment (tvstands: between the TV's stands)."""
+        try:
+            return {str(k): [int(v[0]), int(v[1])] for k, v in (json.loads(self.map_file.read_text()).get("spans") or {}).items()}
+        except (OSError, ValueError, AttributeError, TypeError, IndexError):
+            return {}
+
     def _states(self, palette: list, field=None, phase: float = 0.0) -> list:
         positions = self._positions()
         if positions:
             heights, upper = self._heights(), self._upper()
-            states, pinned = map_states(palette, field, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
+            states, pinned = map_states(palette, field, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING, spans=self._spans())
             if not states:
                 states, pinned = desk_states(palette, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
             if states:
