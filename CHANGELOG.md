@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.48.3.0] - 2026-12-06
+
+- Album colours (helper 1.37.0): a glow of the cover like a light show of its artwork: the cover read in 16 columns per half, each column's strongest colour, every segment blended at its place across the desk (the map's "upper" segments from the cover's top half, the rest from its bottom half), swaying slowly; full saturation so colours never wash out; light covers keep white and small strong accents (a logo) are kept. Other lights follow too (album-lights.json: a rank of the cover's colours, or a slice of its height), and every light changed is put back as it was afterwards
+
 ## [1.48.2.0] - 2026-12-06
 
 - Album colours (helper 1.34.0): the strip map can give each segment its place across the desk ("positions", 0 left to 1 right from the seat, 0.5 the centre), so strips that run up legs, along the back and back again take the cover's colours where they are seen; new calibration patterns: split (red left half, white right half) and spots (single segments in their own colours)
