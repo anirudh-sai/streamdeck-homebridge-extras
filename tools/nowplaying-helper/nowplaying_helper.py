@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.3"
+HELPER_VERSION = "1.56.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1494,8 +1494,13 @@ def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set,
     for c in sorted((c for c in palette if c["sat"] > 0), key=lambda c: -c["weight"]):
         if shown(c):
             continue
-        width = max(1, min(4, round(c["weight"] * len(back))))
-        near = [seg for seg in sorted(back, key=lambda seg: abs(positions[seg] - c["x"])) if free(seg)][:width]
+        # An odd number of segments, centred on the one nearest where the colour sits (a colour
+        # in the cover's middle is centred on the IR blaster, not off to one side).
+        width = max(1, min(5, round(c["weight"] * len(back))))
+        width += 1 - width % 2
+        middle = min(range(len(back)), key=lambda i: abs(positions[back[i]] - c["x"]))
+        near = [back[i] for i in range(middle - width // 2, middle + width // 2 + 1)
+                if 0 <= i < len(back) and free(back[i])]
         for seg in near:
             by_segment[seg] = {"hue": c["hue"], "sat": max(c["sat"], 85), "v": 100}
             taken.add(seg)
