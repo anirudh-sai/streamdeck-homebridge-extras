@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.1"
+HELPER_VERSION = "1.59.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1713,6 +1713,52 @@ QUAD_SIZE = 0.4     # each corner of the cover read this far in (of its width an
 QUAD_APART = 35     # four corners this far apart in hue (each pair) make the four-quarter look
 
 
+FIGURE_MIN_SAT = 0.35  # a figure's pixels at least this vivid
+
+
+def figure_row(pixels: list):
+    """For a cover that is mostly plain (white, grey or black) with three or more coloured
+    shapes across it: x -> the colour of the nearest shape, so each keeps its own place and hue."""
+    import math
+
+    coloured = [(x, h) for x, y, h, s_, v in pixels if s_ >= FIGURE_MIN_SAT and v >= 0.15]
+    if not pixels or len(coloured) > 0.4 * len(pixels) or len(coloured) < 12:
+        return None
+    # The rest plain: white / light grey or black, not a photo's soft tones.
+    plain = sum(1 for x, y, h, s_, v in pixels if s_ < 0.15 and (v > 0.75 or v < 0.12))
+    if plain < 0.55 * len(pixels):
+        return None
+    bins = {}
+    for x, h in coloured:
+        bins.setdefault(min(19, int(x * 20)), []).append(h)
+    groups = []
+    for b, hues in sorted(bins.items()):
+        if len(hues) < 3:
+            continue
+        cx = sum(math.cos(math.radians(h)) for h in hues)
+        cy = sum(math.sin(math.radians(h)) for h in hues)
+        groups.append(((b + 0.5) / 20, round(math.degrees(math.atan2(cy, cx))) % 360))
+    if not groups or groups[-1][0] - groups[0][0] < 0.5:
+        return None
+    # Separate shapes, with plain gaps between them (not one framed picture).
+    first, last = min(bins), max(bins)
+    if sum(1 for b in range(first, last + 1) if len(bins.get(b, [])) < 3) < 2:
+        return None
+    # Distinct shapes: neighbouring bins of one hue are one shape.
+    distinct = [groups[0][1]]
+    for _, h in groups[1:]:
+        if min(abs(h - distinct[-1]), 360 - abs(h - distinct[-1])) >= 20:
+            distinct.append(h)
+    if len(distinct) < 3:
+        return None
+
+    def colour(x: float) -> dict:
+        _, h = min(groups, key=lambda g: abs(g[0] - x))
+        return {"hue": h, "sat": 100, "v": 100}
+
+    return colour
+
+
 def quadrant_colours(pixels: list, palette: list):
     """The cover's four corners, when each is its own distinct colour: {(top, left): colour}."""
     quads = {}
@@ -1786,7 +1832,15 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                 c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
     quads = quadrant_colours(pixels, palette)
-    if quads:
+    row = None if quads else figure_row(pixels)
+    if row:
+        # A plain (white / black) cover with figures across it in their own colours: the whole
+        # desk is that row, left to right (each leg its side's figure).
+        for seg, x in positions.items():
+            if seg in heights:
+                x = 0.0 if x < 0.5 else 1.0
+            by_segment[seg] = row(x)
+    elif quads:
         # Four distinct corners: the desk in four quarters, as the cover's (the run behind the
         # monitor its top half, the run under the desk its bottom half, each leg its side's top
         # corner above and bottom corner below), split at the desk's middle.
