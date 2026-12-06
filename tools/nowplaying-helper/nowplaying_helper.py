@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.48.0"
+HELPER_VERSION = "1.48.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1007,6 +1007,31 @@ def _band_colour(pixels):
     return {"hue": 0, "sat": 0} if len(bright) >= 0.3 * len(pixels) else None
 
 
+EASE_DRIFT = (10, 10, 8)  # most a segment moves in one drift step: hue degrees, saturation, brightness
+EASE_NEW_COVER = (60, 45, 40)  # and in the first step to a new cover
+
+
+def ease_states(previous: list, target: list, limits: tuple) -> list:
+    """Each segment moved from its previous colour toward its target by at most the limits, so
+    the light changes smoothly instead of flashing."""
+    if not previous or len(previous) != len(target):
+        return target
+    hue_step, sat_step, v_step = limits
+
+    def toward(a, b, step):
+        return b if abs(b - a) <= step else a + (step if b > a else -step)
+
+    out = []
+    for (h0, s0, v0, *rest), (h1, s1, v1, *_) in zip(previous, target):
+        if s0 == 0 or s1 == 0:
+            h = h1  # white has no hue to turn from
+        else:
+            d = (h1 - h0 + 540) % 360 - 180
+            h = round(h0 + max(-hue_step, min(hue_step, d))) % 360
+        out.append([h, toward(s0, s1, sat_step), toward(v0, v1, v_step), *(rest or [0])])
+    return out
+
+
 def cover_map(data: bytes) -> dict:
     """The cover's pixels as (x, y, hue, sat, value), x and y 0-1 from its top left: the desk is
     drawn from it place by place."""
@@ -1097,7 +1122,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     return states, shown
 
 
-MAP_SWAY = 0.04  # how far the cover drifts side to side under the desk's places (of its width)
+MAP_SWAY = 0.015  # how far the cover drifts side to side under the desk's places (of its width)
 
 
 def cover_field(data: bytes) -> dict:
@@ -1258,7 +1283,7 @@ def anchor_palette(palette: list, places: list) -> list:
 UNDER_BASE = 0.2  # how strongly the dominant colour holds the run under the desk against the pools
 UNDER_POOL = 0.13  # a pool's half-width under the desk (of the desk's width)
 UNDER_WAVE_LENGTH = 0.5  # the brightness wave under the desk: one bright and one dim stretch this long
-UNDER_WAVE_DEPTH = 0.3  # how dim its dim stretches get
+UNDER_WAVE_DEPTH = 0.15  # how dim its dim stretches get
 UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
 
 
@@ -1844,6 +1869,9 @@ class AlbumLight:
         self.drift_at = now
         phase = ALBUM_DRIFT_SWING * math.sin(2 * math.pi * now / ALBUM_DRIFT_PERIOD)
         states = self._states(self.palettes.get(cover) or [], field, phase)
+        if states and self.sent_states:
+            # Never a jump: each segment moves only a little toward where it is going.
+            states = ease_states(self.sent_states, states, EASE_DRIFT)
         if not states or states == self.sent_states:
             return
         try:
@@ -1926,6 +1954,9 @@ class AlbumLight:
             self.fields[cover] = field
         self.drift_at = now
         states = self._states(palette, field)
+        if self.active and self.sent_states:
+            # A new cover while the glow is on: a first step toward it, the drift eases the rest.
+            states = ease_states(self.sent_states, states, EASE_NEW_COVER)
         self.sent_states = states
         if not states:
             return
