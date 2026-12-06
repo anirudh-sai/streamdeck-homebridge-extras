@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.45.0"
+HELPER_VERSION = "1.45.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -822,6 +822,19 @@ def _hsv(r, g, b):
     return h * 360, s, v
 
 
+def _hotspot(places: list) -> tuple:
+    """Where a colour mostly sits on the cover: the middle of its largest patch (on a 3 x 3 grid),
+    not the average of all its spots (two spots in opposite corners would average to the middle,
+    or to the wrong side)."""
+    if not places:
+        return 0.5, 0.5
+    cells = {}
+    for x, y in places:
+        cells.setdefault((min(int(x * 3), 2), min(int(y * 3), 2)), []).append((x, y))
+    best = max(cells.values(), key=len)
+    return sum(p[0] for p in best) / len(best), sum(p[1] for p in best) / len(best)
+
+
 def cover_palette(data: bytes, most: int = 8) -> list:
     """The cover's dominant colours, as light colours: [{hue, sat, weight, x}], 3-6 of them
     (fewer only when the cover has fewer), x being where the colour sits across the cover."""
@@ -853,8 +866,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         h, s, v = _hsv(r, g, b)
         clusters.append({
             "lab": _lab(r, g, b), "hue": h, "s": s, "v": v,
-            "weight": len(grp) / len(points), "x": sum(p[1] for p in grp) / len(grp),
-            "y": sum(p[3] for p in grp) / len(grp),
+            "weight": len(grp) / len(points),
+            **dict(zip(("x", "y"), _hotspot([(p[1], p[3]) for p in grp]))),
         })
     # Colours that work as light: no near-black or grey; a cover mostly white keeps white.
     vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03]
@@ -880,8 +893,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             b = sum(p[3] for p in strong) / len(strong)
             vivid.append({
                 "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
-                "weight": max(0.12, len(strong) / len(pixels)), "x": sum(p[0] for p in strong) / len(strong),
-                "y": sum(p[4] for p in strong) / len(strong),
+                "weight": max(0.12, len(strong) / len(pixels)),
+                **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in strong]))),
             })
     if not vivid:
         # A dark cover: its colours even when dark (the light shows them bright).
