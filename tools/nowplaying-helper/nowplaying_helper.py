@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.58.4"
+HELPER_VERSION = "1.59.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1675,6 +1675,30 @@ def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set,
             taken.add(seg)
 
 
+QUAD_SIZE = 0.4     # each corner of the cover read this far in (of its width and height)
+QUAD_APART = 35     # four corners this far apart in hue (each pair) make the four-quarter look
+
+
+def quadrant_colours(pixels: list, palette: list):
+    """The cover's four corners, when each is its own distinct colour: {(top, left): colour}."""
+    quads = {}
+    for top in (True, False):
+        for left in (True, False):
+            x0, x1 = (0.0, QUAD_SIZE) if left else (1.0 - QUAD_SIZE, 1.0001)
+            y0, y1 = (0.0, QUAD_SIZE) if top else (1.0 - QUAD_SIZE, 1.0001)
+            c = map_colour(pixels, palette, x0, x1, y0, y1)
+            if c.get("empty") or c["sat"] <= 0:
+                return None
+            quads[(top, left)] = {"hue": c["hue"], "sat": c["sat"], "v": 100}
+    hues = [c["hue"] for c in quads.values()]
+    for i in range(4):
+        for j in range(i + 1, 4):
+            d = abs(hues[i] - hues[j])
+            if min(d, 360 - d) < QUAD_APART:
+                return None
+    return quads
+
+
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
                angle: float = 0.0, total: int = STRIP_SEGMENTS, spans: dict = None):
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
@@ -1727,17 +1751,31 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                 wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
                 c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
-    fill_empty(by_segment, palette, pixels)
-    ensure_colours(by_segment, palette, positions, upper, heights)
-    companion_share(by_segment, palette, positions, upper, heights)
-    share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
-    blend_back(by_segment, positions, upper, heights)
-    vary_legs(by_segment, palette, positions, heights)
-    widen_leg_spots(by_segment, heights)
-    shade_gradient(by_segment, pixels, positions, upper, heights)
-    highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-    for seg, c in view_spots(highlights, positions, landmarks).items():
-        by_segment[seg] = c
+    quads = quadrant_colours(pixels, palette)
+    if quads:
+        # Four distinct corners: the desk in four quarters, as the cover's (the run behind the
+        # monitor its top half, the run under the desk its bottom half, each leg its side's top
+        # corner above and bottom corner below), split at the desk's middle.
+        for seg, x in positions.items():
+            left = x < 0.5
+            if seg in heights:
+                top = heights[seg] < 0.5
+            else:
+                top = seg in upper
+            by_segment[seg] = dict(quads[(top, left)])
+        LOG.debug("Table light: four corners %s", {k: v["hue"] for k, v in quads.items()})
+    else:
+        fill_empty(by_segment, palette, pixels)
+        ensure_colours(by_segment, palette, positions, upper, heights)
+        companion_share(by_segment, palette, positions, upper, heights)
+        share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
+        blend_back(by_segment, positions, upper, heights)
+        vary_legs(by_segment, palette, positions, heights)
+        widen_leg_spots(by_segment, heights)
+        shade_gradient(by_segment, pixels, positions, upper, heights)
+        highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
+        for seg, c in view_spots(highlights, positions, landmarks).items():
+            by_segment[seg] = c
     level = cover_level(palette)
     states = [
         # Every segment at full brightness: the strip renders colours true only at 100%.
