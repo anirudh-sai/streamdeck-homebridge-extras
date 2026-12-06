@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.53.1"
+HELPER_VERSION = "1.53.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -896,7 +896,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
     added = 0
     for group in sorted(bins.values(), key=len, reverse=True):
-        if added >= 2 or len(group) < ACCENT_SHARE * len(pixels):
+        if added >= 3 or len(group) < ACCENT_SHARE * len(pixels):
             break
         ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
         hue = math.degrees(ang) % 360
@@ -1097,7 +1097,12 @@ def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
         return
     whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
     if whole.get("empty") or whole["sat"] == 0:
-        return
+        # The cover's colours are many small ones (no one hue covers much of it): its biggest
+        # colour from the palette instead.
+        coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: (c.get("accent", False), -c["weight"]))
+        if not coloured:
+            return
+        whole = {"hue": coloured[0]["hue"], "sat": coloured[0]["sat"]}
     for seg in empty:
         by_segment[seg] = {"hue": whole["hue"], "sat": max(whole["sat"], 70), "v": by_segment[seg].get("v", 100)}
 
