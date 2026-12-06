@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.50.0"
+HELPER_VERSION = "1.50.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1114,8 +1114,9 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         return [], []
     sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
     by_segment = {}
-    # The run under the desk and the legs are seen only as a wash of light: one colour, the
-    # cover's biggest. All the cover's detail goes to the run behind the monitor, the one in view.
+    # The run under the desk is seen only as a wash of light: one colour, the cover's biggest.
+    # The cover's detail goes where it is seen: the run behind the monitor (left to right) and the
+    # legs, lighting the wall at the desk's sides (each its edge of the cover, top to bottom).
     wash = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
     if wash.get("empty"):
         wash = {"hue": 0, "sat": 0, "v": wash.get("v", 100)}
@@ -1123,7 +1124,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         wash = {"hue": wash["hue"], "sat": max(wash["sat"], 70), "v": 100}
     for seg, x in positions.items():
         cx = min(max(x + sway, 0.0), 1.0)
-        if not WASH_DETAIL and seg not in upper:
+        if not WASH_DETAIL and seg not in upper and seg not in heights:
             by_segment[seg] = dict(wash)
             continue
         if seg in heights:
@@ -1157,7 +1158,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
 
 MAP_SWAY = 0.015
 BACK_DEPTH = 0.6  # the run behind the monitor reads the cover from its top down to this
-WASH_DETAIL = False  # the run under the desk and the legs as one colour (True: drawn from the cover too)  # how far the cover drifts side to side under the desk's places (of its width)
+WASH_DETAIL = False  # the run under the desk as one colour (True: drawn from the cover too)  # how far the cover drifts side to side under the desk's places (of its width)
 
 
 def cover_field(data: bytes) -> dict:
