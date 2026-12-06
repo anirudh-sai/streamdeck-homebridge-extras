@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.1.0] - 2026-12-07
+
+- Scene Status (and the Sensors panel's scene page): purple music notes in the top corner while the album glow switch is on, beside the Sleep, wake-up, Work from Home, monitor and Movie Mode icons
+
 ## [1.50.0.0] - 2026-12-07
 
 - Scene Controller: Album glow on / off, as an entry in the picker (turn, or the Dynamic key's presses) and as a button of its own; it toggles the Album colours switch picked in Scene setup, Table light (shown only when one is picked)

@@ -134,6 +134,8 @@ type View = {
     monitor: string
     /// Movie Mode is on (a film strip in the top corner).
     movie: bool
+    /// The album glow switch is on (music notes in the top corner).
+    glow: bool
     /// Auto On: "on" (a green lock), "off" (a red open lock) or "" (not configured).
     autoOn: string
     /// "day" | "night" | "": a DAY / NIGHT chip.
@@ -376,6 +378,7 @@ let evaluate
             | Some false -> "off"
             | None -> ""
         movie = movie.IsSome
+        glow = on cfg.AlbumLightId = Some true
         autoOn = autoOnOf characteristics cfg
         daypart = daypartOf characteristics cfg
     }

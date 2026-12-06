@@ -10,6 +10,7 @@
 //   sleep    sleep mode on: a bed in the top corner
 //   wake     "set": a sunrise in the top corner; "unset" | "" nothing
 //   wfh      Work from Home on: a briefcase in the top corner
+//   glow     the album glow switch on: music notes in the top corner
 //   monitor  "on": a monitor in the top corner; "off" | "" nothing (as Work from Home)
 //   autoOn   "on" | "off" | "" (not configured): an AUTO ON chip, green or red
 //   daypart  "day" | "night" | "": a DAY / NIGHT chip
@@ -37,6 +38,7 @@ const WFH = "#ffcc00"; // yellow
 const MONITOR = "#0a84ff"; // blue
 const MONITOR_OFF = "#8e8e93"; // system grey
 const MOVIE = "#ffd60a"; // yellow
+const GLOW = "#bf5af2"; // purple, as the album glow control
 const AUTO_ON = "#34c759";
 const AUTO_OFF = "#ff453a";
 const DAY = "#ffd60a";
@@ -49,6 +51,32 @@ function rounded(ctx, x, y, w, h, r) {
 }
 
 /** Double bed, front view (bed.double.fill): two pillows on a mattress, short legs. */
+/** Music notes (two beamed eighth notes): the album glow. */
+function notesGlyph(ctx, cx, cy, s, color) {
+    const x = cx - s / 2;
+    const y = cy - s / 2;
+    ctx.save();
+    ctx.fillStyle = color;
+    // Beam across the stems' tops, rising to the right.
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.3, y + s * 0.12);
+    ctx.lineTo(x + s * 0.92, y + s * 0.02);
+    ctx.lineTo(x + s * 0.92, y + s * 0.2);
+    ctx.lineTo(x + s * 0.3, y + s * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    // Stems.
+    ctx.fillRect(x + s * 0.3, y + s * 0.14, s * 0.1, s * 0.62);
+    ctx.fillRect(x + s * 0.82, y + s * 0.04, s * 0.1, s * 0.62);
+    // Heads, tilted.
+    for (const [hx, hy] of [[x + s * 0.2, y + s * 0.8], [x + s * 0.72, y + s * 0.7]]) {
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, s * 0.2, s * 0.14, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
 function bedGlyph(ctx, cx, cy, s, color) {
     const x = cx - s / 2;
     const y = cy - s / 2;
@@ -222,6 +250,7 @@ function clapperGlyph(ctx, cx, cy, s, color) {
 function cornerIcons(ctx, model, right, cy, s) {
     const icons = [];
     if (model.movie) icons.push((g, c) => clapperGlyph(g, c, c, s, MOVIE));
+    if (model.glow) icons.push((g, c) => notesGlyph(g, c, c, s, GLOW));
     if (model.monitor === "on") icons.push((g, c) => monitorGlyph(g, c, c, s, MONITOR, false));
     if (model.wfh) icons.push((g, c) => briefcaseGlyph(g, c, c, s, WFH));
     if (model.wake === "set") icons.push((g, c) => sunriseGlyph(g, c, c, s, WAKE));
@@ -246,8 +275,8 @@ function cornerIcons(ctx, model, right, cy, s) {
 
 /** Keys: smaller icons when three or more share the corner. */
 function keyIconSize(model) {
-    const n = [model.movie, model.monitor === "on", model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
-    return n >= 5 ? 11 : n >= 4 ? 13 : n >= 3 ? 15 : 18;
+    const n = [model.movie, model.glow, model.monitor === "on", model.wfh, model.wake === "set", model.sleep].filter(Boolean).length;
+    return n >= 6 ? 9 : n >= 5 ? 11 : n >= 4 ? 13 : n >= 3 ? 15 : 18;
 }
 
 /** The home chips, like the TV's SDR / HGIG ones: AUTO ON (green on, red off), DAY / NIGHT. */
