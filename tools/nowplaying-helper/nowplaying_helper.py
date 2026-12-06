@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.3"
+HELPER_VERSION = "1.54.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1119,15 +1119,39 @@ def companion_colour(palette: list):
     return {"hue": (hue + 25) % 360, "sat": 100}
 
 
+def cover_tint(pixels: list):
+    """The tint of a mostly colourless cover (a sepia photo's brown), or None for true black
+    and white: the hue its faintly coloured pixels share, if most of them share one."""
+    import math
+
+    xs = ys = n = 0.0
+    for _, _, h, s_, v in pixels:
+        if v >= 0.12 and 0.08 <= s_:
+            xs += math.cos(math.radians(h)) * s_
+            ys += math.sin(math.radians(h)) * s_
+            n += s_
+    if n == 0 or n / max(1, len(pixels)) < 0.06:
+        return None
+    if math.hypot(xs, ys) / n < 0.6:
+        return None  # faint colours of every hue: grey, not a tint
+    return {"hue": round(math.degrees(math.atan2(ys, xs)) % 360), "sat": 85}
+
+
 def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
     """Places reading only the cover's white or grey (its border, its background) take the
     cover's biggest colour, the same on both sides: as Apple's background spreads a cover's
     colours over its whole width, rather than lighting white. A cover without real colour (black
     and white with a small logo) stays neutral."""
-    if not any(c["sat"] > 0 and not c.get("accent") for c in palette):
-        return
     empty = [seg for seg, c in by_segment.items() if c.get("empty")]
     if not empty:
+        return
+    if not any(c["sat"] > 0 for c in palette) or neutral_cover(palette):
+        # A sepia or tinted photo (brown, not true black and white): its tint, as Apple's
+        # background warms it to a red-orange. A true black-and-white cover stays white.
+        t = cover_tint(pixels)
+        if t:
+            for seg in empty:
+                by_segment[seg] = {"hue": t["hue"], "sat": t["sat"], "v": 100}
         return
     whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
     if whole.get("empty") or whole["sat"] == 0:
@@ -1285,7 +1309,8 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         by_segment[seg] = c
     level = cover_level(palette)
     states = [
-        [led_hue(c["hue"]), c["sat"], max(3, round(c.get("v", 100) * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))), 0]
+        # Every segment at full brightness: the strip renders colours true only at 100%.
+        [led_hue(c["hue"]), c["sat"], STRIP_LEVEL, 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
@@ -1467,7 +1492,8 @@ ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow
 
 
 NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover stay highlights
-NEUTRAL_LEVEL = 0.5  # white and grey glow at this share (a grey cover is a soft background)
+STRIP_LEVEL = 100  # the strip's segments always at full brightness (colours render true only there)
+NEUTRAL_LEVEL = 1.0  # white and grey glow at this share (a grey cover is a soft background)
 
 
 LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 238), (250, 250)]
