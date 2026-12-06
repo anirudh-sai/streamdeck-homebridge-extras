@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.4"
+HELPER_VERSION = "1.56.5"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1560,7 +1560,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     level = cover_level(palette)
     states = [
         # Every segment at full brightness: the strip renders colours true only at 100%.
-        [led_hue(c["hue"]), c["sat"], STRIP_LEVEL, 0]
+        [strip_hue(led_hue(c["hue"])), c["sat"], STRIP_LEVEL, 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
@@ -1747,6 +1747,22 @@ NEUTRAL_LEVEL = 1.0  # white and grey glow at this share (a grey cover is a soft
 
 
 LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 238), (250, 250)]
+
+
+STRIP_YELLOWS = [(25, 27), (43, 53), (55, 60), (70, 72)]  # the table strip (L930) shows yellows orange
+
+
+def strip_hue(h: int) -> int:
+    """The table strip's own correction (on top of led_hue): its yellows and golds come out
+    orange (a gold sent as 43 shows orange; the bulbs show it right), so they are sent further
+    towards yellow."""
+    pts = STRIP_YELLOWS
+    if h <= pts[0][0] or h >= pts[-1][0]:
+        return h
+    for (a, a2), (b, b2) in zip(pts, pts[1:]):
+        if a <= h <= b:
+            return round(a2 + (b2 - a2) * (h - a) / (b - a))
+    return h
 
 
 def led_hue(hue: float) -> int:
