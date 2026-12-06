@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.6"
+HELPER_VERSION = "1.54.7"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1852,6 +1852,26 @@ def _row_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list
     return states
 
 
+def floor_colour(bottom: dict, front: dict, palette: list):
+    """The Footwell's colour: a layer of its own under the desk's glow. The cover's bottom if that
+    differs from the table front's colour; else the cover's next colour (Led Zeppelin II's
+    yellow under its blue); else the bottom's colour as it is. None if there is none."""
+    def far(a, b):
+        return min(abs(a - b), 360 - abs(a - b)) > 40
+
+    has_bottom = not bottom.get("empty") and bottom.get("sat", 0) > 0
+    has_front = not front.get("empty") and front.get("sat", 0) > 0
+    if has_bottom and (not has_front or far(bottom["hue"], front["hue"])):
+        return {"hue": bottom["hue"], "sat": bottom["sat"]}
+    if has_front:
+        for c in sorted((c for c in palette if c["sat"] > 0), key=lambda c: -c["weight"]):
+            if far(c["hue"], front["hue"]) and c["weight"] >= 0.05:
+                return {"hue": c["hue"], "sat": max(c["sat"], 85 if 35 <= c["hue"] <= 75 else 70)}
+    if has_bottom:
+        return {"hue": bottom["hue"], "sat": bottom["sat"]}
+    return None
+
+
 class AlbumLight:
     """The table light in the colours of the Apple Music cover, under the scene look's conditions.
 
@@ -2239,10 +2259,12 @@ class AlbumLight:
                         except Exception as exc:
                             LOG.info("Table light: %s not turned off: %s", light_id, exc)
                     continue
+                front = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+                other = floor_colour(bottom, front, palette)
                 if neutral:
                     pass
-                elif not bottom.get("empty") and bottom["sat"] > 0:
-                    c = {"hue": bottom["hue"], "sat": bottom["sat"]}
+                elif other:
+                    c = other
                 elif field and field.get("pixels"):
                     whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
                     if not whole.get("empty") and whole["sat"] > 0:
