@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.39.1"
+HELPER_VERSION = "1.40.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1046,18 +1046,29 @@ def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
         w = (max(c["weight"], 0.1) * math.exp(-d2 / (2 * reach * reach))) ** 4
         weights.append(w)
         total += w
-    if total <= 0:
-        best = max(palette, key=lambda c: c["weight"])
-        return {"hue": best["hue"], "sat": best["sat"]}
-    r = sum(w * _rgb_of(c)[0] for w, c in zip(weights, palette)) / total
-    g = sum(w * _rgb_of(c)[1] for w, c in zip(weights, palette)) / total
-    b = sum(w * _rgb_of(c)[2] for w, c in zip(weights, palette)) / total
-    h, s_, v = colorsys.rgb_to_hsv(r, g, b)
-    # Blends of two colours lose saturation; the strip shows them as pale, so they are lifted
-    # back to the saturation of the colours being blended (white stays white).
-    want = sum(w * c["sat"] for w, c in zip(weights, palette)) / total
-    sat = min(100, max(round(s_ * 100), round(want)))
-    return {"hue": round(h * 360) % 360, "sat": sat}
+    order = sorted(range(len(palette)), key=lambda i: -weights[i])
+    i = order[0]
+    first = palette[i]
+    if total <= 0 or len(order) == 1:
+        return {"hue": first["hue"], "sat": first["sat"], "v": 100}
+    j = order[1]
+    second = palette[j]
+    wi, wj = weights[i], weights[j]
+    share = wj / (wi + wj)  # 0: deep in the first colour, 0.5: on the border
+    hue_gap = min(abs(first["hue"] - second["hue"]), 360 - abs(first["hue"] - second["hue"]))
+    close = hue_gap < 70 or first["sat"] == 0 or second["sat"] == 0
+    if close:
+        # Neighbouring hues (or white): a smooth blend, full brightness.
+        if first["sat"] == 0 or second["sat"] == 0:
+            c = {"hue": (first if first["sat"] else second)["hue"],
+                 "sat": round(first["sat"] + (second["sat"] - first["sat"]) * share)}
+        else:
+            c = _mix(first, second, share)
+        c["v"] = 100
+        return c
+    # Contrasting hues never mix (orange and blue would make magenta): each keeps its own colour
+    # and dims toward the border, as Apple's backgrounds go dark between their colours.
+    return {"hue": first["hue"], "sat": first["sat"], "v": round(15 + 85 * (1 - 2 * share) ** 0.7)}
 
 
 def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle: float = 0.0,
@@ -1077,7 +1088,7 @@ def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle
     if not by_segment:
         return []
     return [
-        [c["hue"], c["sat"], 100, 0]
+        [c["hue"], c["sat"], c.get("v", 100), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
 
