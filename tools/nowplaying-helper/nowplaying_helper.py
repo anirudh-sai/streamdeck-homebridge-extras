@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.57.2"
+HELPER_VERSION = "1.57.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -390,7 +390,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             repeat = playing.repeat
         except Exception:
             repeat = None
-        return {
+        out = {
             "shuffle": None if shuffle is None else ("off" if shuffle == ShuffleState.Off else "on"),
             "repeat": None if repeat is None else {RepeatState.Off: "off", RepeatState.All: "all", RepeatState.Track: "one"}.get(repeat),
             "canShuffle": self.available(FeatureName.SetShuffle),
@@ -398,6 +398,15 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             # AutoPlay (read only: the Apple TV takes no command for it from a remote).
             "autoplay": self._autoplay(),
         }
+        # Paused, the Apple TV stops offering shuffle and repeat: the same app keeps what it had
+        # while playing (so the picker still shows them).
+        if out["canShuffle"] or out["canRepeat"]:
+            self._sr_last = (self.app_id, dict(out))
+        else:
+            last = getattr(self, "_sr_last", None)
+            if last and last[0] == self.app_id and self.app_id:
+                out = {**last[1], **{k: v for k, v in out.items() if v is not None and k not in ("canShuffle", "canRepeat")}}
+        return out
 
     def _autoplay(self):
         info = queue_end_info(self.atv)
