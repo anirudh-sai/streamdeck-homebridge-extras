@@ -1576,9 +1576,9 @@ class AlbumLight:
             if states:
                 if pinned != self.pinned_logged:
                     self.pinned_logged = pinned
-                    dominant = max([c for c in palette if c["sat"] > 0] or palette, key=lambda c: c["weight"])
-                    LOG.info("Table light: behind the monitor %s; under the desk h%s",
-                             ", ".join(f"{c['place']} h{c['hue']}" for c in pinned), dominant["hue"])
+                    under = states[min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))]
+                    LOG.info("Table light: behind the monitor %s; under the desk h%s s%s",
+                             ", ".join(f"{c['place']} h{c['hue']}" for c in pinned), under[0], under[1])
                 return states
             places = desk_anchors(self._landmarks(), positions, heights, upper)
             pinned = anchor_palette(palette, places)
