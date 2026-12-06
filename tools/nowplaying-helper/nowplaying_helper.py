@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.44.0"
+HELPER_VERSION = "1.45.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1138,6 +1138,16 @@ UNDER_WAVE_DEPTH = 0.3  # how dim its dim stretches get
 UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
 
 
+EXTRA_LEVEL = 0.6  # the other lights (table front, Footwell) at this share of their brightness
+
+
+def cover_level(palette: list) -> float:
+    """How bright the glow is for a cover: full for a bright cover, down to an eighth for a mostly
+    black one (Apple's background for it is dark too)."""
+    lit = (palette[0].get("lit", 1.0) if palette else 1.0)
+    return min(1.0, 0.12 + 0.88 * (lit / 0.6) ** 1.5)
+
+
 def desk_states(palette: list, positions: dict, heights: dict, upper: set, landmarks: dict,
                 angle: float = 0.0, total: int = STRIP_SEGMENTS):
     """The desk's look for a cover: the run behind the monitor carries all the cover's colours,
@@ -1158,7 +1168,7 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
         # single green into deep and light greens), so the desk is never one flat wash.
         base = max(colours, key=lambda c: c["sat"])
         colours = [dict(base, hue=(base["hue"] + turn) % 360, weight=base["weight"] / 3, x=x)
-                   for turn, x in ((-22, 0.1), (0, 0.5), (24, 0.9))] + [c for c in colours if c["sat"] == 0]
+                   for turn, x in ((-14, 0.1), (0, 0.5), (-6, 0.9))] + [c for c in colours if c["sat"] == 0]
     # The back run's places: its landmarks, then midpoints until every colour has one.
     xs = sorted({positions[seg] for seg in (landmarks or {}).values() if seg in back})
     if not xs:
@@ -1214,8 +1224,7 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
         else:
             by_segment[seg] = under_colour(seg, x)
     # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
-    lit = palette[0].get("lit", 1.0)
-    level = min(1.0, 0.35 + 0.65 * lit / 0.6)
+    level = cover_level(palette)
     states = [
         [c["hue"], c["sat"], max(5, round(c.get("v", 100) * level)), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
@@ -1510,7 +1519,9 @@ class AlbumLight:
             if light:
                 band = entry.get("band")
                 band = (float(band[0]), float(band[1])) if isinstance(band, list) and len(band) == 2 else None
-                out.append((light, max(1, int(entry.get("colour", 1))), band))
+                level = entry.get("level")
+                level = min(1.0, max(0.05, float(level))) if isinstance(level, (int, float)) else EXTRA_LEVEL
+                out.append((light, max(1, int(entry.get("colour", 1))), band, level))
         return out
 
     async def _hand_back(self, plug_session, table, why) -> None:
@@ -1723,12 +1734,16 @@ class AlbumLight:
                 except Exception as exc:
                     LOG.info("Table light: %s look not read: %s", light_id, exc)
         by_weight = sorted(palette, key=lambda c: -c["weight"])
-        for light_id, rank, band in extras:
+        level = cover_level(palette)
+        for light_id, rank, band, extra_level in extras:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
             c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
+            # Kept below the table light (each light's "level" of its own brightness), and dimmer
+            # still for a dark cover.
+            own = (self.saved[light_id] or {}).get("brightness") or 100
             try:
-                await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"])
+                await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"], round(own * extra_level * level))
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", light_id, exc)
         try:
@@ -2410,8 +2425,8 @@ class PowerDevices:
         """A light's id by its name (case ignored), or None."""
         return next((key for key, light in self.lights.items() if light["name"].lower() == name.lower()), None)
 
-    async def set_colour(self, session, light_id: str, hue: int, sat: int) -> bool:
-        """One colour on a light that is on (its brightness kept; an effect turned off)."""
+    async def set_colour(self, session, light_id: str, hue: int, sat: int, brightness: int = None) -> bool:
+        """One colour on a light that is on (its brightness kept unless given; an effect turned off)."""
         plug = self._light(light_id)["plug"]
         info = await plug.call(session, "get_device_info")
         if not info.get("device_on"):
@@ -2422,6 +2437,8 @@ class PowerDevices:
             except Exception:
                 pass
         params = {"hue": hue, "saturation": sat, "color_temp": 0}
+        if brightness is not None:
+            params["brightness"] = max(1, min(100, int(brightness)))
         if info.get("dynamic_light_effect_enable"):
             params["dynamic_light_effect_enable"] = False
         await plug.call(session, "set_device_info", params)
