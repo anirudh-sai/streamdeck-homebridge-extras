@@ -1,0 +1,58 @@
+# Glow helper
+
+Works out the **album glow**: the colours the desk lights take from the Apple Music cover
+that is playing. It reads the cover and returns the light strip's segment colours, plus the
+colours (or off) for the other lights that follow the cover.
+
+It runs beside the [Now Playing helper](../nowplaying-helper/README.md), which does all the
+talking to the Apple TV and the lights. The two talk over a socket file in
+`~/.nowplaying-helper/` (only your user can open it). The glow helper opens no network port,
+needs no password and holds no credentials.
+
+The point of the split: changing how the glow looks never restarts the Now Playing helper.
+Copy in a new `glow_helper.py` and it reloads by itself within a few seconds (after checking
+the new file compiles). The cover on the lights is then drawn again.
+
+## Needs
+
+- macOS (it reads covers with the built-in `sips`)
+- The same Python as the Now Playing helper (it uses `aiohttp`, already installed there)
+- The Now Playing helper 1.60.0 or later
+- The desk files the Now Playing helper uses, in `~/.nowplaying-helper/`:
+  `strip-map.json` (the strip's calibration) and `album-lights.json` (the other lights).
+  A change to either redraws the cover too.
+
+## Install
+
+```sh
+mkdir -p ~/glow-helper
+cp glow_helper.py ~/glow-helper/
+```
+
+Edit `local.streamdeck.glow.plist`: replace `YOU` (and the Python path if yours differs). Then:
+
+```sh
+cp local.streamdeck.glow.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/local.streamdeck.glow.plist
+tail -f /tmp/glow-helper.log
+```
+
+The log starts with `Glow helper <version> on ~/.nowplaying-helper/glow.sock`.
+
+To stop it: `launchctl unload ~/Library/LaunchAgents/local.streamdeck.glow.plist`.
+The Now Playing helper then leaves the lights as they are and tries again every 10 seconds.
+
+## Update
+
+Copy the new `glow_helper.py` over `~/glow-helper/glow_helper.py`. Nothing to restart.
+
+## Check it
+
+```sh
+curl --unix-socket ~/.nowplaying-helper/glow.sock http://glow/health
+curl --unix-socket ~/.nowplaying-helper/glow.sock --data-binary @cover.jpg http://glow/render
+```
+
+`/render` returns `states` (one `[hue, saturation, brightness, 0]` per strip segment),
+`lights` (per light name: `hue`, `sat`, `brightness`, or `off` with the reason) and the
+cover's `palette`. The last cover read is kept in `~/.nowplaying-helper/last-cover.img`.

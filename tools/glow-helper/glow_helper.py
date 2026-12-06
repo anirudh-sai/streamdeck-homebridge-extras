@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Glow engine: turns an Apple Music cover into the desk's album glow (the Table strip's 50
+"""Glow helper: turns an Apple Music cover into the desk's album glow (the Table strip's 50
 segments, and the colours of the other lights that follow the cover).
 
-Run beside the Now Playing helper (its own launchd agent). The helper sends each new cover here
+Runs beside the Now Playing helper (tools/nowplaying-helper), as its own launchd agent. The helper sends each new cover here
 over a Unix socket and applies what comes back; this process has no network access to devices
 and holds no credentials. It reloads itself when this file changes (after checking it compiles),
 so a change to the glow needs no restart of anything.
@@ -1965,10 +1965,10 @@ async def watch_self(started: float) -> None:
         try:
             py_compile.compile(__file__, doraise=True)
         except py_compile.PyCompileError as exc:
-            LOG.warning("new engine not loaded (it does not compile): %s", exc)
+            LOG.warning("new glow helper not loaded (it does not compile): %s", exc)
             started = now
             continue
-        LOG.info("new engine file: reloading")
+        LOG.info("new glow helper file: reloading")
         logging.shutdown()
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
@@ -1993,7 +1993,7 @@ def main() -> None:
         app_["watch"] = asyncio.create_task(watch_self(_own_mtime()))
 
     app.on_startup.append(start)
-    LOG.info("Glow engine %s on %s", ENGINE_VERSION, sock)
+    LOG.info("Glow helper %s on %s", ENGINE_VERSION, sock)
     old = os.umask(0o077)  # the socket: this user only
     try:
         web.run_app(app, path=str(sock), print=None, access_log=None)

@@ -949,7 +949,7 @@ def _is_apple_music(app_id) -> bool:
     return app.startswith("com.apple.") and "music" in app
 
 
-# The colours themselves come from the glow engine (glow_engine.py, its own process): the cover
+# The colours themselves come from the glow helper (tools/glow-helper, its own process): the cover
 # goes to it over a Unix socket and the segment states and light colours come back.
 GLOW_SOCKET = "glow.sock"  # in the helper's folder
 GLOW_TIMEOUT = 10  # seconds for the engine to read a new cover

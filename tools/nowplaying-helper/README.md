@@ -76,22 +76,11 @@ tail -f /tmp/nowplaying-helper.log
 
 To stop it: `launchctl unload ~/Library/LaunchAgents/local.streamdeck.nowplaying.plist`.
 
-### The glow engine (album colours on the lights)
+### The glow helper (album colours on the lights)
 
-The album glow's colours come from a second, small process, `glow_engine.py`. The helper
-sends it each new cover over a socket in `~/.nowplaying-helper/` (no network port, no
-password) and sets the lights from its answer. Copy `glow_engine.py` next to the helper,
-edit `local.streamdeck.glow.plist` (replace `YOU`), then:
-
-```sh
-cp local.streamdeck.glow.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/local.streamdeck.glow.plist
-tail -f /tmp/glow-engine.log
-```
-
-To update it, copy a new `glow_engine.py` over the old one: it reloads by itself in a few
-seconds and the showing cover is drawn again. Nothing else restarts. If the engine is not
-running, the helper leaves the lights as they are.
+The album glow's colours come from a separate helper in `tools/glow-helper/`. Install it
+too if you use the album glow (see its README). Without it, the helper leaves the lights
+as they are.
 
 ## 4. Point the Stream Deck at it
 
@@ -105,8 +94,8 @@ new needs installing.
 
 1. Copy the new `nowplaying_helper.py` over `~/nowplaying-helper/nowplaying_helper.py`
    (from the release's `nowplaying-helper.zip`, or `tools/nowplaying-helper/` after a `git pull`).
-   Copy `glow_engine.py` too (it reloads by itself); from helper 1.60.0 on it needs its own
-   launchd agent once (see "The glow engine" above).
+   From helper 1.60.0 on, the album glow also needs the glow helper (`tools/glow-helper/`,
+   installed once; it updates without a restart).
 2. Restart it. If it starts at login:
 
    ```sh

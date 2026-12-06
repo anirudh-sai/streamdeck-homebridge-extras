@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Keeps the glow engine (album colours for the desk lights) running beside the Now Playing helper.
-  Replace YOU, then see README.md. It needs no password: it only talks to the helper, over a
-  socket in the helper's folder. Copying a new glow_engine.py in place reloads it by itself.
+  Keeps the glow helper (album colours for the desk lights) running beside the Now Playing helper.
+  Replace YOU, then see README.md. It needs no password: it only talks to the Now Playing helper,
+  over a socket in ~/.nowplaying-helper. Copying a new glow_helper.py in place reloads it by itself.
 -->
 <plist version="1.0">
 <dict>
@@ -12,7 +12,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/Users/YOU/.homebridge/appletv-enhanced/.venv/bin/python3</string>
-        <string>/Users/YOU/nowplaying-helper/glow_engine.py</string>
+        <string>/Users/YOU/glow-helper/glow_helper.py</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -21,8 +21,8 @@
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
-    <string>/tmp/glow-engine.log</string>
+    <string>/tmp/glow-helper.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/glow-engine.log</string>
+    <string>/tmp/glow-helper.log</string>
 </dict>
 </plist>
