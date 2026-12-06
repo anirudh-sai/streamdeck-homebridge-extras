@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.41.0"
+HELPER_VERSION = "1.42.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1128,6 +1128,64 @@ def anchor_palette(palette: list, places: list) -> list:
     return [dict(owner[i], x=places[i][1], y=places[i][2], anchor=i, place=places[i][0]) for i in sorted(owner)]
 
 
+def desk_states(palette: list, positions: dict, heights: dict, upper: set, landmarks: dict,
+                angle: float = 0.0, total: int = STRIP_SEGMENTS):
+    """The desk's look for a cover: the run behind the monitor carries all the cover's colours,
+    pinned to the saved places along it (Stream Deck, IR blaster, phone stand), with extra places
+    between them so every colour has one; the run under the desk is a downglow of the dominant
+    colour; each leg goes from the colour at its end of the back run down to the downglow.
+    Returns (states, pinned) or ([], []) when the map has no back run."""
+    import math
+
+    back = sorted(seg for seg in positions if seg in upper and seg not in heights)
+    if not palette or not back:
+        return [], []
+    coloured = [c for c in palette if c["sat"] > 0]
+    dominant = max(coloured or palette, key=lambda c: c["weight"])
+    colours = sorted(palette, key=lambda c: -c["weight"])[:5]
+    # The back run's places: its landmarks, then midpoints until every colour has one.
+    xs = sorted({positions[seg] for seg in (landmarks or {}).values() if seg in back})
+    if not xs:
+        xs = [positions[back[0]], positions[back[-1]]]
+    places = [(f"x{x:.2f}", x, 0.2) for x in xs]
+    while len(places) < len(colours):
+        gaps = [(places[i + 1][1] - places[i][1], i) for i in range(len(places) - 1)]
+        if not gaps:
+            break
+        _, i = max(gaps)
+        mid = (places[i][1] + places[i + 1][1]) / 2
+        places.insert(i + 1, (f"x{mid:.2f}", mid, 0.2))
+    names = {positions[seg]: name for name, seg in (landmarks or {}).items() if seg in back}
+    places = [(names.get(x, f"between {x:.2f}"), x, y) for _, x, y in places]
+    # Every colour gets a place, in the cover's left-to-right order; extra places take the nearest.
+    if len(colours) == len(places):
+        # One colour a place: the cover's colours in their left-to-right order.
+        pinned = [dict(c, x=p[1], y=p[2], anchor=i, place=p[0])
+                  for i, (c, p) in enumerate(zip(sorted(colours, key=lambda c: c["x"]), places))]
+    else:
+        pinned = anchor_palette(colours, places)
+    by_segment = {}
+    for seg in back:
+        by_segment[seg] = blob_colour(pinned, positions[seg], 0.2, angle)
+    down = {"hue": dominant["hue"], "sat": dominant["sat"], "v": 100}
+    ends = {0: blob_colour(pinned, positions[back[0]], 0.2, angle), 1: blob_colour(pinned, positions[back[-1]], 0.2, angle)}
+    for seg, x in positions.items():
+        if seg in by_segment:
+            continue
+        if seg in heights:
+            top = dict(ends[0 if x < 0.5 else 1], v=100)
+            h = heights[seg]
+            w_top, w_down = math.exp(-(h / 0.45) ** 2), math.exp(-((1 - h) / 0.45) ** 2)
+            by_segment[seg] = _two_colours([top, down], [w_top, w_down], w_top + w_down)
+        else:
+            by_segment[seg] = down
+    states = [
+        [c["hue"], c["sat"], c.get("v", 100), 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
+    ]
+    return states, pinned
+
+
 def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle: float = 0.0,
                 total: int = STRIP_SEGMENTS) -> list:
     """One colour per segment from blob_colour, the desk taken as the cover enlarged: the run
@@ -1356,6 +1414,14 @@ class AlbumLight:
         positions = self._positions()
         if positions:
             heights, upper = self._heights(), self._upper()
+            states, pinned = desk_states(palette, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
+            if states:
+                if pinned != self.pinned_logged:
+                    self.pinned_logged = pinned
+                    dominant = max([c for c in palette if c["sat"] > 0] or palette, key=lambda c: c["weight"])
+                    LOG.info("Table light: behind the monitor %s; under the desk h%s",
+                             ", ".join(f"{c['place']} h{c['hue']}" for c in pinned), dominant["hue"])
+                return states
             places = desk_anchors(self._landmarks(), positions, heights, upper)
             pinned = anchor_palette(palette, places)
             if pinned and pinned != self.pinned_logged:
