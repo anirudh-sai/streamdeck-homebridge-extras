@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.45.2.0] - 2026-12-06
+
+- Smart Panel: once Now Playing gives up its dial (the existing timeouts), it stays on one key (the whole cover; a press plays / pauses) for as long as the Apple TV still reports media, until it shows nothing playing; everything before that is unchanged
+
 ## [1.45.1.0] - 2026-12-05
 
 - Blackout: every key and dial strip also goes black while Someone home is off. All of it from Homebridge: scene setup, Screen blackout: Someone home (a switch or occupancy sensor) and Table light (its Homebridge accessory; without one, the helper's reading of the table light is used)

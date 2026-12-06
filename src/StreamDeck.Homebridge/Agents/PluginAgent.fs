@@ -4315,6 +4315,12 @@ let private smartPausedSeconds = 120.0
 
 let mutable private smartInverterUntil = DateTime.MinValue
 
+/// The Apple TV reports media (Now Playing would not show "Nothing playing").
+let mutable private smartNpMedia = false
+
+[<Emit("(function (i) { if (!i || !i.connected) return false; var s = i.state || ''; if (s === 'idle' || s === 'stopped' || s === '') return false; return !!i.title || s === 'playing' || s === 'paused'; })($0)")>]
+let private npHasMedia(info: obj) : bool = jsNative
+
 /// The layout the TV and Now Playing call for ("auto" or "album"), and the one last applied:
 /// the layout changes only when this changes, so a layout picked with the layout key stays
 /// until the next change. The TV's input counts once it has held for 5 s.
@@ -4628,6 +4634,26 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
     // panel, the bedroom).
     elif kind = "bedroom" || kind = "movie" || kind.StartsWith "scene:" then
         Some(Domain.ActionName.SceneController, box {| Control = kind |})
+    // Now Playing on one key (the whole cover), after it has given up its dial while the
+    // Apple TV still reports media.
+    elif kind = "npkey" then
+        let base' =
+            match smartSources.TryGetValue "nowplaying:Keypad" with
+            | true, (_, settings) -> settings
+            | _ ->
+                match smartSources.TryGetValue "nowplaying:Encoder" with
+                | true, (_, settings) -> settings
+                | _ -> emptyObj()
+
+        Some(
+            Domain.ActionName.NowPlaying,
+            assignObj
+                base'
+                (box {|
+                    KeyDisplay = "artwork"
+                    KeyCommand = "play_pause"
+                |})
+        )
     // Now Playing over the keys: a quarter of the cover, or a skip / track key.
     elif kind.StartsWith "np:" then
         let part = kind.Substring 3
@@ -4788,6 +4814,13 @@ let private smartLive(state: PluginInnerState) =
 
     if npState = "playing" then
         smartLastPlaying <- now
+
+    // The Apple TV still reports something (a title, or playing / paused), as Now Playing shows
+    // it, not "Nothing playing": once Now Playing has given up its dial, a single key keeps it.
+    smartNpMedia <-
+        match npInfos.TryGetValue npUrl with
+        | true, info -> npHasMedia info
+        | _ -> false
 
     let playing =
         npState = "playing"
@@ -5756,6 +5789,28 @@ let private smartAssign(state: PluginInnerState) =
 
     let free() =
         panels |> List.filter(fun p -> not(result.ContainsKey p.Context))
+
+    // Now Playing no longer live (its dial given up after the existing timeouts), but the Apple
+    // TV still reports media: one key with the cover, until it reports nothing playing. The
+    // key it is on already, else the first free key.
+    if
+        smartNpMedia
+        && not(List.contains "nowplaying" live)
+        && not(used.Contains "nowplaying")
+        && (smartSourceFor false "npkey").IsSome
+    then
+        let keys = free() |> List.filter(fun p -> not p.IsEncoder)
+
+        match
+            keys
+            |> List.tryFind(fun p -> p.Current = "npkey")
+            |> Option.orElse(List.tryHead keys)
+        with
+        | Some p ->
+            result[p.Context] <- "npkey"
+            used.Add "npkey" |> ignore
+            used.Add "nowplaying" |> ignore
+        | None -> ()
 
     // Dials first, in this order: a power cut (the inverter total) and the AC when the room is
     // hot; Now Playing while something plays (not when the keys show it); TV Status while the TV
