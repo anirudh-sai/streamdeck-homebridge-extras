@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.43.1"
+HELPER_VERSION = "1.44.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -919,6 +919,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
     merged = sorted(grouped, key=lambda c: -c["weight"])[:min(most, 5)]
     LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
     total = sum(c["weight"] for c in merged) or 1
+    # How much of the cover is lit (not near black): a mostly dark cover glows dimmer.
+    lit = sum(1 for _, r, g, b in pixels if max(r, g, b) >= 0.3 * 255) / max(len(pixels), 1)
     return [
         {
             "hue": round(c["hue"]) % 360,
@@ -929,6 +931,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "weight": c["weight"] / total,
             "x": c["x"],
             "y": c["y"],
+            "lit": round(lit, 3),
         }
         for c in merged
     ]
@@ -1150,6 +1153,12 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     coloured = [c for c in palette if c["sat"] > 0]
     dominant = max(coloured or palette, key=lambda c: c["weight"])
     colours = sorted(palette, key=lambda c: -c["weight"])[:5]
+    if len([c for c in colours if c["sat"] > 0]) <= 1 and colours[0]["sat"] > 0:
+        # One colour: its neighbouring shades along the back run (as Apple's background turns a
+        # single green into deep and light greens), so the desk is never one flat wash.
+        base = max(colours, key=lambda c: c["sat"])
+        colours = [dict(base, hue=(base["hue"] + turn) % 360, weight=base["weight"] / 3, x=x)
+                   for turn, x in ((-22, 0.1), (0, 0.5), (24, 0.9))] + [c for c in colours if c["sat"] == 0]
     # The back run's places: its landmarks, then midpoints until every colour has one.
     xs = sorted({positions[seg] for seg in (landmarks or {}).values() if seg in back})
     if not xs:
@@ -1204,8 +1213,11 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
             by_segment[seg] = _two_colours([top, down], [w_top, w_down], w_top + w_down)
         else:
             by_segment[seg] = under_colour(seg, x)
+    # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
+    lit = palette[0].get("lit", 1.0)
+    level = min(1.0, 0.35 + 0.65 * lit / 0.6)
     states = [
-        [c["hue"], c["sat"], c.get("v", 100), 0]
+        [c["hue"], c["sat"], max(5, round(c.get("v", 100) * level)), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     return states, pinned
