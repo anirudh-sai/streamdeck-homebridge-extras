@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.48.1"
+HELPER_VERSION = "1.48.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1043,7 +1043,7 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
-def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1: float) -> dict:
+def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1: float, narrow: bool = False) -> dict:
     """The colour of one window of the cover, from its own pixels: the strongest hue there (by
     how many pixels and how vivid), at the saturation it has there; a window that is mostly white
     or grey is a soft neutral; black dims it."""
@@ -1068,10 +1068,10 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
         return {"hue": 0, "sat": 0, "v": 0}
     lit = max(0.0, 1 - 0.85 * dark / total)
     best = max(range(12), key=lambda b: bins[b] + 0.5 * (bins[(b - 1) % 12] + bins[(b + 1) % 12]))
-    group = members[best] + members[(best - 1) % 12] + members[(best + 1) % 12]
+    group = members[best] if narrow else members[best] + members[(best - 1) % 12] + members[(best + 1) % 12]
     strength = sum(s_ for _, s_ in group) / total  # how much of the window is this colour
     if strength < MAP_MIN_COLOUR or not group:
-        return {"hue": 0, "sat": 0, "v": round(100 * lit)}
+        return {"hue": 0, "sat": 0, "v": round(100 * lit), "empty": True}
     hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in group),
                                   sum(math.cos(math.radians(h)) * s_ for h, s_ in group))) % 360
     mean_s = sum(s_ for _, s_ in group) / len(group)
@@ -1082,6 +1082,23 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
 
 
 MAP_MIN_COLOUR = 0.06  # a window with less colour than this (of its pixels) is white or grey
+
+
+def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
+    """Places reading only the cover's white or grey (its border, its background) take the
+    cover's biggest colour, the same on both sides: as Apple's background spreads a cover's
+    colours over its whole width, rather than lighting white. A cover without real colour (black
+    and white with a small logo) stays neutral."""
+    if not any(c["sat"] > 0 and not c.get("accent") for c in palette):
+        return
+    empty = [seg for seg, c in by_segment.items() if c.get("empty")]
+    if not empty:
+        return
+    whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+    if whole.get("empty") or whole["sat"] == 0:
+        return
+    for seg in empty:
+        by_segment[seg] = {"hue": whole["hue"], "sat": max(whole["sat"], 70), "v": by_segment[seg].get("v", 100)}
 
 
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
@@ -1110,6 +1127,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
             c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
+    fill_empty(by_segment, palette, pixels)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in accent_spots(highlights, positions, heights, upper, landmarks).items():
         by_segment[seg] = c
