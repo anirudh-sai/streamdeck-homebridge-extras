@@ -1238,7 +1238,10 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     # Accents (small strong colours: a sunset, a logo) are lit as spots at the desk's saved
     # places; the rest fill the runs.
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-    main = [c for c in palette if c not in highlights] or palette
+    main = [c for c in palette if c not in highlights]
+    if not [c for c in main if c["sat"] > 0]:
+        # The accents are the cover's only colours: they fill the runs instead.
+        highlights, main = [], palette
     coloured = [c for c in main if c["sat"] > 0]
     dominant = max(coloured or main, key=lambda c: c["weight"])
     colours = sorted(main, key=lambda c: -c["weight"])[:5]
