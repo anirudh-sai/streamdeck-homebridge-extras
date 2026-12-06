@@ -3131,6 +3131,7 @@ let private sceneControlPress (state: PluginInnerState) (context: string) =
                 scheduleTimer.Value context "scmovie" (int movieConfirmMs + 100)
                 state
         | "bedroom" -> toggleOptional state context cfg.BedroomOffId
+        | "album" -> toggleOptional state context cfg.AlbumLightId
         | "reset" -> resetScene state context
         | _ -> state
     | _ ->
@@ -3173,6 +3174,9 @@ let private setScenePick (state: PluginInnerState) (context: string) =
         | "bedroom" ->
             confirm()
             toggleOptional state context cfg.BedroomOffId
+        | "album" ->
+            confirm()
+            toggleOptional state context cfg.AlbumLightId
         | "resetscene" ->
             confirm()
             resetCurrentScene state context cfg
@@ -3354,7 +3358,7 @@ let private sensorWatch
     | None -> ()
 
     // Scene: any switch of the shared setup (scenes, Movie Mode, scene is set, executing,
-    // trigger, power, bedroom) changing.
+    // trigger, power, bedroom, album glow) changing.
     match sharedScene state with
     | Some cfg ->
         let ids = [
@@ -3373,6 +3377,7 @@ let private sensorWatch
                     cfg.MonitorId
                     cfg.DayId
                     cfg.NightId
+                    cfg.AlbumLightId
                 ]
                 |> List.choose id
         ]

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.50.0.0] - 2026-12-07
+
+- Scene Controller: Album glow on / off, as an entry in the picker (turn, or the Dynamic key's presses) and as a button of its own; it toggles the Album colours switch picked in Scene setup, Table light (shown only when one is picked)
+- Album glow (helper 1.60.0): the colours now come from a separate glow helper (`tools/glow-helper`, `glow-helper.zip`), so changes to the glow need no restart of the Now Playing helper; install it once beside the helper (see its README). The glow itself is unchanged
+
 ## [1.49.1.0] - 2026-12-06
 
 - Now Playing picker: when the app offers no shuffle or repeat (paused, or an app without them), AutoPlay's status is shown on its own; paused, an app keeps the shuffle and repeat it offered while playing (helper 1.57.3)

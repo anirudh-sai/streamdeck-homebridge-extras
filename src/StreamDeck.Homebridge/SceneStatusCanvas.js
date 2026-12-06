@@ -468,7 +468,7 @@ export function renderKey(model) {
 
 // Scene Controller --------------------------------------------------------------------------
 // One button of the controller. The plugin builds the model (SceneControl in SceneStatus.fs):
-//   kind     "scene" | "movie" | "bedroom" | "reset" | "pick" | "setup"
+//   kind     "scene" | "movie" | "bedroom" | "album" | "reset" | "pick" | "setup"
 //   title    top line (the action's label, or what the button does)
 //   name     scene: its name (energy saver name during a power cut); pick: the scene picked
 //   active   scene / movie: its switch is on
@@ -565,10 +565,13 @@ function dots(ctx, cx, y, index, count) {
     }
 }
 
+const ALBUM_TONE = "#bf5af2";
+
 function controlTone(model) {
     if (model.kind === "scene" || model.kind === "movie") return model.active ? TONE[model.status] || TONE.set : "#757575";
     if (model.kind === "reset") return model.locked ? TONE.fail : "#757575";
     if (model.kind === "bedroom") return model.bedroom === "on" ? "#ffd60a" : "#757575";
+    if (model.kind === "album") return model.album === "on" ? ALBUM_TONE : "#757575";
     return "#757575";
 }
 
@@ -609,6 +612,15 @@ export function renderControlKey(model) {
         shadowed(ctx, () => bulb(ctx, 50, 66, 44, lit));
         ctx.textAlign = "center";
         strongText(ctx, model.bedroom ? (lit ? "Bedroom off" : "Bedroom on") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : "#e0e0e0");
+        strongText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#ffffff");
+        return canvas.toDataURL("image/png");
+    }
+
+    if (model.kind === "album") {
+        const lit = model.album === "on";
+        shadowed(ctx, () => bulb(ctx, 50, 66, 44, lit));
+        ctx.textAlign = "center";
+        strongText(ctx, model.album ? (lit ? "Glow off" : "Glow on") : "Not set up", 72, 112, `bold 15px ${FONT}`, lit ? "#ffffff" : "#e0e0e0");
         strongText(ctx, model.hint || "", 72, 130, `600 14px ${FONT}`, "#ffffff");
         return canvas.toDataURL("image/png");
     }
@@ -672,6 +684,13 @@ export function renderControlDial(model) {
         const lit = model.bedroom === "on";
         bulb(ctx, 8, 52, 34, lit);
         fittedText(ctx, model.bedroom ? (lit ? "Bedroom off" : "Bedroom on") : "Not set up", 50, 58, "bold", 22, 13, 142, lit ? "#ffffff" : GREY);
+        legibleText(ctx, model.hint || "", 8, 90, `12px ${FONT}`, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    if (model.kind === "album") {
+        const lit = model.album === "on";
+        bulb(ctx, 8, 52, 34, lit);
+        fittedText(ctx, model.album ? (lit ? "Glow off" : "Glow on") : "Not set up", 50, 58, "bold", 22, 13, 142, lit ? "#ffffff" : GREY);
         legibleText(ctx, model.hint || "", 8, 90, `12px ${FONT}`, GREY);
         return canvas.toDataURL("image/png");
     }

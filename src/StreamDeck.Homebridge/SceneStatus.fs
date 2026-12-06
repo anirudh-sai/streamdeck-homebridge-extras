@@ -445,6 +445,8 @@ type ControlModel = {
     label: string
     saver: bool
     bedroom: string
+    /// The album glow switch: "on", "off" or "" (none set up).
+    album: string
     locked: bool
     isSet: bool
     index: int
@@ -467,6 +469,7 @@ let private emptyControl = {
     label = ""
     saver = false
     bedroom = ""
+    album = ""
     locked = false
     isSet = false
     index = 0
@@ -501,6 +504,9 @@ let pickItems(cfg: Domain.SceneConfig) = [|
         "bedroom"
     for s in cfg.Scenes do
         "scene:" + s.Id
+    // The album glow on the table light, on or off (its switch in the scene setup).
+    if cfg.AlbumLightId.IsSome then
+        "album"
     // Reset the current scene (runs the scene logic again), last.
     if cfg.TriggerId.IsSome then
         "resetscene"
@@ -513,7 +519,7 @@ let currentIndex (characteristics: Climate.Characteristics) (cfg: Domain.SceneCo
         item.StartsWith "scene:"
         && isOn characteristics (Some(item.Substring 6)) = Some true)
 
-/// A Scene Controller button doing one thing: control is scene:<id>, movie, bedroom or reset.
+/// A Scene Controller button doing one thing: control is scene:<id>, movie, bedroom, album or reset.
 let controlModel
     (characteristics: Climate.Characteristics)
     (serviceNames: Map<string, string>)
@@ -594,6 +600,25 @@ let controlModel
                     | "off" -> "Lights are off"
                     | _ -> "Pick Bedroom off"
         }
+    elif control = "album" then
+        let album =
+            match on cfg.AlbumLightId with
+            | Some true -> "on"
+            | Some false -> "off"
+            | None -> ""
+
+        {
+            emptyControl with
+                kind = "album"
+                title = titleOr label "Album glow"
+                album = album
+                hint =
+                    match album with
+                    | "on" -> "Glow is on"
+                    | "off" -> "Glow is off"
+                    | _ when cfg.AlbumLightId.IsNone -> "Pick Album colours"
+                    | _ -> ""
+        }
     else
         {
             emptyControl with
@@ -622,6 +647,11 @@ let pickModel
             // What setting it does (the Bedroom Off switch is on while the lights are off).
             | Some true -> "Bedroom on"
             | _ -> "Bedroom off"
+        elif item = "album" then
+            // What picking it does.
+            match isOn characteristics cfg.AlbumLightId with
+            | Some true -> "Album glow off"
+            | _ -> "Album glow on"
         elif item = "resetscene" then
             if isOn characteristics cfg.SleepId = Some true then
                 "Reset bedtime"
