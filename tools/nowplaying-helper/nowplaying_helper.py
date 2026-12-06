@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.47.1"
+HELPER_VERSION = "1.47.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -954,7 +954,9 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             # A little more saturation reads better as light; greys stay soft.
             # Below full saturation the strip mixes in its white LEDs and colours wash out (a
             # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
-            "sat": 0 if c.get("white") else 100 if c["s"] >= 0.4 else round(75 + (c["s"] - 0.25) / 0.15 * 25) if c["s"] >= 0.25 else round(c["s"] * 100),
+            # Muted colours stay muted (a sage or silver-green is not gold): only strong ones go
+            # to full saturation.
+            "sat": 0 if c.get("white") else 100 if c["s"] >= 0.55 else round(min(100, c["s"] * 150)),
             "weight": c["weight"] / total,
             "x": c["x"],
             "y": c["y"],
@@ -1257,6 +1259,10 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
             highlights, main = [], palette
     coloured = [c for c in main if c["sat"] > 0]
     dominant = max(coloured or main, key=lambda c: c["weight"])
+    whites = [c for c in main if c["sat"] == 0]
+    if whites and max(c["weight"] for c in whites) >= 0.5:
+        # A mostly white or silver cover: a soft neutral under the desk, its colours as pools.
+        dominant = max(whites, key=lambda c: c["weight"])
     colours = sorted(main, key=lambda c: -c["weight"])[:5]
     if len([c for c in colours if c["sat"] > 0]) <= 1 and colours[0]["sat"] > 0:
         # One colour: its neighbouring shades along the back run (as Apple's background turns a
