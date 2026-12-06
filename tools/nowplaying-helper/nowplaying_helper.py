@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.34.0"
+HELPER_VERSION = "1.34.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -845,7 +845,11 @@ def cover_palette(data: bytes, most: int = 6) -> list:
         })
     # Colours that work as light: no near-black, near-white or grey (unless that is all there is).
     vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.18 and c["weight"] >= 0.03]
-    if len(vivid) < 2:
+    if not vivid:
+        # A dark cover: its colours even when dark (the light shows them bright).
+        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.18 and c["weight"] >= 0.03]
+    if not vivid:
+        # Only black, white and grey on the cover: its biggest tones, soft.
         vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
     # Near-identical colours become one.
     merged = []
@@ -858,12 +862,15 @@ def cover_palette(data: bytes, most: int = 6) -> list:
         else:
             merged.append(dict(c))
     merged = merged[:most]
+    LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
     total = sum(c["weight"] for c in merged) or 1
     return [
         {
             "hue": round(c["hue"]) % 360,
             # A little more saturation reads better as light; greys stay soft.
-            "sat": max(0, min(100, round((c["s"] * 1.25 + 0.08) * 100))) if c["s"] >= 0.18 else round(c["s"] * 100),
+            # Below full saturation the strip mixes in its white LEDs and colours wash out (a
+            # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
+            "sat": 100 if c["s"] >= 0.4 else round(70 + (c["s"] - 0.18) / 0.22 * 30) if c["s"] >= 0.18 else round(c["s"] * 100),
             "weight": c["weight"] / total,
             "x": c["x"],
         }
