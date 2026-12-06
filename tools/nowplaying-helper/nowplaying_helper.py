@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.49.0"
+HELPER_VERSION = "1.49.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1310,7 +1310,7 @@ UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
 EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of full brightness unless set
 
 
-ALBUM_STRIP_BRIGHTNESS = 90  # the Table strip's own brightness during the glow, at least
+ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow: full (segments dim only for effects)
 
 
 NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover stay highlights
@@ -1749,7 +1749,7 @@ class AlbumLight:
             "enable": 1,
             # The glow sets its own brightness per segment (dark covers dimmer), so the strip
             # itself runs at least near full, not at the scene look's lower level.
-            "brightness": max(self.plugs.look_brightness(light, look) or 0, ALBUM_STRIP_BRIGHTNESS),
+            "brightness": ALBUM_STRIP_BRIGHTNESS,
             "type": "none",
             "speed": 0,
             "carousel": 0,
