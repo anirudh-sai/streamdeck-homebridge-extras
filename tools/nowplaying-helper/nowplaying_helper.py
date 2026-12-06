@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.10"
+HELPER_VERSION = "1.59.11"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1967,6 +1967,8 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         wash = {"hue": 0, "sat": 0, "v": wash.get("v", 100)}
     else:
         wash = {"hue": wash["hue"], "sat": max(wash["sat"], 70), "v": 100}
+    main = max((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"], default=None)
+    main_hue = main["hue"] if main else None
     for seg, x in positions.items():
         cx = min(max(x + sway, 0.0), 1.0)
         if seg not in upper and seg not in heights:
@@ -1980,6 +1982,11 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             # The cover's very edge (a stripe down its side shows on that leg).
             # Lower down, the leg reads further in (as the cover's bottom spreads to the floor).
             reach = LEG_EDGE + LEG_FLARE * heights[seg]
+            edge = map_colour(pixels, palette, *((0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)), y - 0.12, y + 0.12)
+            if not edge.get("empty") and edge["sat"] > 0 and main_hue is not None and hue_apart(edge["hue"], main_hue) >= 40:
+                # A stripe of its own down the cover's side (not its main colour): the leg is it.
+                by_segment[seg] = edge
+                continue
             x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
             # A black or white edge (space, a border): the nearest colour inwards at that height,
@@ -2239,7 +2246,7 @@ STRIP_LEVEL = 100  # the strip's segments always at full brightness (colours ren
 NEUTRAL_LEVEL = 1.0  # white and grey glow at this share (a grey cover is a soft background)
 
 
-LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 238), (250, 250)]
+LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 196), (205, 213), (230, 236), (250, 250)]
 
 
 STRIP_YELLOWS = [(25, 27), (43, 53), (55, 60), (70, 72)]  # the table strip (L930) shows yellows orange
