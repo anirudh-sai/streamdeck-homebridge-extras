@@ -266,7 +266,9 @@ single segments in their own hue / saturation, the rest dim) help find the place
 
 Other lights can follow the cover too, each in one colour: `~/.nowplaying-helper/album-lights.json`
 with `{"extra": [{"name": "<light name>", "colour": 1}, ...]}` (1: the cover's main colour, 2: the
-next, ...). Lights that are off are left alone. Every light the album colours change is put back
+next, ...). With `"band": [top, bottom]` (0 the cover's top, 1 its bottom) a light takes the
+strongest colour of that slice of the cover instead, so lights stacked down the desk follow the
+cover top to bottom. Lights that are off are left alone. Every light the album colours change is put back
 as it was when they end (paused, not Apple Music, the switch off), unless another scene has been
 set meanwhile (its own looks then stay).
 

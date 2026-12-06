@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.36.0"
+HELPER_VERSION = "1.37.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -974,6 +974,13 @@ def cover_field(data: bytes) -> dict:
     return field
 
 
+def cover_slices(data: bytes, ranges: list) -> list:
+    """For each (top, bottom) range of the cover's height (0 top, 1 bottom), the whole width's
+    strongest colour (None when it has none): for the single-colour lights."""
+    pixels = _cover_pixels_xy(data)
+    return [_band_colour([(r, g, b) for x, y, r, g, b in pixels if y0 <= y < y1]) for y0, y1 in ranges]
+
+
 def field_states(field: dict, positions: dict, upper: set, phase: float = 0.0, total: int = STRIP_SEGMENTS) -> list:
     """One colour per segment from the cover field: each segment's place across the desk (shifted
     by phase, for the slow drift) picks between the two nearest columns, blended; the upper run
@@ -1172,7 +1179,8 @@ class AlbumLight:
         }
 
     def _extras(self) -> list:
-        """(light id, colour rank) for the other lights that follow the cover."""
+        """(light id, colour rank, (top, bottom) of the cover or None) for the other lights that
+        follow the cover: a "band" takes that slice of the cover's height, else the rank-th colour."""
         try:
             listed = json.loads(self.extra_file.read_text()).get("extra") or []
         except (OSError, ValueError, AttributeError):
@@ -1181,7 +1189,9 @@ class AlbumLight:
         for entry in listed:
             light = self.plugs.light_named(str(entry.get("name", "")))
             if light:
-                out.append((light, max(1, int(entry.get("colour", 1)))))
+                band = entry.get("band")
+                band = (float(band[0]), float(band[1])) if isinstance(band, list) and len(band) == 2 else None
+                out.append((light, max(1, int(entry.get("colour", 1))), band))
         return out
 
     async def _hand_back(self, plug_session, table, why) -> None:
@@ -1375,10 +1385,18 @@ class AlbumLight:
                 except Exception as exc:
                     LOG.info("Table light: %s look not read: %s", light_id, exc)
         by_weight = sorted(palette, key=lambda c: -c["weight"])
-        for light_id, rank in extras:
+        bands = [e[2] for e in extras if e[2]]
+        sliced = {}
+        if bands:
+            try:
+                found = await asyncio.get_running_loop().run_in_executor(None, cover_slices, st.artwork[0], bands)
+                sliced = dict(zip(bands, found))
+            except Exception as exc:
+                LOG.info("Table light: cover slices not read: %s", exc)
+        for light_id, rank, band in extras:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
-            c = by_weight[min(rank, len(by_weight)) - 1]
+            c = sliced.get(band) or by_weight[min(rank, len(by_weight)) - 1]
             try:
                 await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"])
             except Exception as exc:
