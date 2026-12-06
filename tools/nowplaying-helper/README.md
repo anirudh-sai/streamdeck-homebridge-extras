@@ -259,3 +259,7 @@ coloured blocks of 5 segments, the first segment white, the last off), `{"patter
 it to go back. The map, `~/.nowplaying-helper/strip-map.json`, lists the visible segments in
 order from the seat's left to right: `{"order": [4, 5, ...]}`, or several runs (a strip laid in a U)
 that each take the same colours at the same place: `{"rows": [[24, 23, ..., 0], [25, 26, ..., 48]]}`.
+Most exact: each segment's place across the desk, 0 at the seat's left, 0.5 the centre, 1 the right:
+`{"positions": {"0": 0.97, "6": 0.55, ...}}` (segments not listed take the nearest listed one's colour).
+Patterns `split` (left half red, right half white) and `spots` (`{"pattern": "spots", "spots": {"6": [0, 100], ...}}`:
+single segments in their own hue / saturation, the rest dim) help find the places.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.48.2.0] - 2026-12-06
+
+- Album colours (helper 1.34.0): the strip map can give each segment its place across the desk ("positions", 0 left to 1 right from the seat, 0.5 the centre), so strips that run up legs, along the back and back again take the cover's colours where they are seen; new calibration patterns: split (red left half, white right half) and spots (single segments in their own colours)
+
 ## [1.48.1.0] - 2026-12-06
 
 - Album colours (helper 1.33.1): the strip map can hold several runs ("rows", each left to right from the seat), each taking the same colours at the same place, for a strip laid in a U

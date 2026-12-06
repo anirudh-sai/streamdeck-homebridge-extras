@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.33.1"
+HELPER_VERSION = "1.34.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -877,6 +877,41 @@ def _mix(a, b, t):
     return {"hue": round(a["hue"] + dh * t) % 360, "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
 
 
+def placed_states(palette: list, positions: dict, total: int = STRIP_SEGMENTS) -> list:
+    """Colours by where each segment sits across the desk (positions: segment -> 0 left to 1
+    right, as seen from the seat; 0.5 the centre): the palette laid left to right as on the
+    cover, each taking a width by how much of the cover it fills, blended where two meet."""
+    colours = sorted(palette, key=lambda c: c["x"])
+    if not colours or not positions:
+        return []
+    total_weight = sum(c["weight"] for c in colours) or 1
+    # Each colour at least 8 % of the width.
+    widths = [max(0.08, c["weight"] / total_weight) for c in colours]
+    scale = 1 / sum(widths)
+    edges, at = [], 0.0
+    for w in widths[:-1]:
+        at += w * scale
+        edges.append(at)
+    blend = 0.05
+
+    def colour_at(x):
+        i = sum(1 for e in edges if x >= e)
+        c = colours[i]
+        # Near an edge: part way to the neighbour.
+        if i < len(edges) and edges[i] - x < blend:
+            return _mix(c, colours[i + 1], 0.5 * (1 - (edges[i] - x) / blend))
+        if i > 0 and x - edges[i - 1] < blend:
+            return _mix(c, colours[i - 1], 0.5 * (1 - (x - edges[i - 1]) / blend))
+        return c
+
+    by_segment = {seg: colour_at(min(1.0, max(0.0, x))) for seg, x in positions.items()}
+    states = []
+    for seg in range(total):
+        c = by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))]
+        states.append([c["hue"], c["sat"], 100, 0])
+    return states
+
+
 def strip_states(palette: list, rows: list, total: int = STRIP_SEGMENTS) -> list:
     """Every run of the strip (rows: each its visible segments, left to right from the seat)
     takes the same colours at the same place; other segments the nearest coloured one."""
@@ -948,6 +983,18 @@ class AlbumLight:
         self.last_change = 0.0
         self.palettes = {}  # artwork id -> palette
         self.test_shown = None  # the test pattern on the light (its file's text)
+
+    def _positions(self) -> dict:
+        """strip-map.json "positions": segment -> 0 (left) to 1 (right) from the seat."""
+        try:
+            saved = json.loads(self.map_file.read_text()).get("positions") or {}
+            return {int(seg): float(x) for seg, x in saved.items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def _states(self, palette: list) -> list:
+        positions = self._positions()
+        return placed_states(palette, positions) if positions else strip_states(palette, self._rows())
 
     def _rows(self) -> list:
         """The strip's runs, each its visible segments left to right from the seat (strip-map.json:
@@ -1028,10 +1075,27 @@ class AlbumLight:
             states = [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
         elif pattern == "rainbow":
             # Red to violet across the visible segments, left to right from the seat (the map).
-            palette = {}
-            for order in self._rows():
-                palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
+            positions = self._positions()
+            if positions:
+                palette = {seg: round(300 * min(1, max(0, x))) for seg, x in positions.items()}
+            else:
+                palette = {}
+                for order in self._rows():
+                    palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
             states = [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
+        elif pattern == "spots":
+            # Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off.
+            spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
+            states = [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 1, 0] for seg in range(STRIP_SEGMENTS)]
+        elif pattern == "split":
+            # Each run's left half red, its right half white (as seen from the seat).
+            colour = {}
+            for seg, x in self._positions().items():
+                colour[seg] = [0, 100, 100, 0] if x < 0.5 else [0, 0, 100, 0]
+            for order in [] if colour else self._rows():
+                half = len(order) // 2
+                colour.update({seg: [0, 100, 100, 0] if i < half else [0, 0, 100, 0] for i, seg in enumerate(order)})
+            states = [colour.get(seg, [0, 0, 1, 0]) for seg in range(STRIP_SEGMENTS)]
         else:
             return True
         rule = {**self._rule(light, table.album_scene, states, "Calibration"), "brightness": 100}
@@ -1089,7 +1153,7 @@ class AlbumLight:
             if len(self.palettes) > 50:
                 self.palettes.clear()
             self.palettes[cover] = palette
-        states = strip_states(palette, self._rows())
+        states = self._states(palette)
         if not states:
             return
         self.last_change = now
