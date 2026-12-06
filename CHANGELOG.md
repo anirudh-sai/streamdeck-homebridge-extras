@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.46.1.0] - 2026-12-06
+
+- Scene Controller, Reset scene: no Scene persist switch (removed from the setup); with Sleep on, Bedtime delay on, otherwise Scene is set off, then the trigger on
+
 ## [1.46.0.0] - 2026-12-06
 
 - Scene Controller picker (turn, or the Dynamic key's presses): a last entry, Reset scene (Reset bedtime while Sleep is on), set like the others after the countdown. With Sleep on: Bedtime delay on, Scene persist off, then the trigger on; with Sleep off: Scene is set off, Scene persist off, then the trigger on. Scene setup, Scene logic: new Scene persist and Bedtime delay switches

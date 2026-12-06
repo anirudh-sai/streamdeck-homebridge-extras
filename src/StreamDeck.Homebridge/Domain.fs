@@ -160,8 +160,6 @@ and SceneConfig = {
     SomeoneHomeId: string option
     /// The table light in Homebridge: off while Sleep is on, every key and strip goes black.
     TableLightHbId: string option
-    /// Reset: the switch that keeps the scene from being changed (turned off by a reset).
-    PersistId: string option
     /// Reset with Sleep on: the delay switch turned on first (e.g. Delay1Min).
     DelayId: string option
 }
@@ -224,7 +222,6 @@ let emptySceneConfig = {
     TableNeedOff = None
     SomeoneHomeId = None
     TableLightHbId = None
-    PersistId = None
     DelayId = None
 }
 

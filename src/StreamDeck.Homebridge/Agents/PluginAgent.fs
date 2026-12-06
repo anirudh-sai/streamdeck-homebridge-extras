@@ -3029,8 +3029,7 @@ let private resetScene (state: PluginInnerState) (context: string) =
         state
 
 /// Reset the current scene, as the Home app's reset scenes do: with Sleep on (bedtime), the delay
-/// on and Scene persist off; otherwise Scene is set and Scene persist off; then the trigger on,
-/// which runs the scene logic again.
+/// on; otherwise Scene is set off; then the trigger on, which runs the scene logic again.
 let private resetCurrentScene (state: PluginInnerState) (context: string) (cfg: Domain.SceneConfig) =
     let sleeping = SceneStatus.isOn state.characteristics cfg.SleepId = Some true
 
@@ -3039,8 +3038,6 @@ let private resetCurrentScene (state: PluginInnerState) (context: string) (cfg: 
             setSwitch state context cfg.DelayId true
         else
             setSwitch state context cfg.SetId false
-
-    let state = setSwitch state context cfg.PersistId false
 
     match cfg.TriggerId with
     | Some id -> writeAc state context id "On" 1.0
