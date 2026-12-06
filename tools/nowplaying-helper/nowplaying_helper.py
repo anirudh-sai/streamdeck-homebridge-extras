@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.5"
+HELPER_VERSION = "1.54.6"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1093,10 +1093,11 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
     mean_s = sum(s_ for _, s_, _ in group) / len(group)
     mean_v = sum(v for _, _, v in group) / len(group)
     sat = light_sat(mean_s, mean_v)
-    # A colour sharing its window with white reads paler, as on the cover.
-    sat = round(sat * (0.55 + 0.45 * min(1.0, strength / 0.35)))
+    # (Not made paler for white around it: at full brightness a paler yellow shows as white.)
     # At full brightness a faint colour reads as white: keep enough of it to show.
     sat = max(sat, MAP_MIN_SAT)
+    if 35 <= hue <= 75:
+        sat = max(sat, 85)  # a yellow below this shows as white on the strip
     return {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
 
 
@@ -1257,11 +1258,20 @@ def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set,
         return any(by_segment[seg]["sat"] > 0 and min(abs(by_segment[seg]["hue"] - c["hue"]), 360 - abs(by_segment[seg]["hue"] - c["hue"])) < 30
                    for seg in back)
 
+    # Only segments showing the run's commonest colour (or white) give way: a colour the map
+    # already placed (the yellow of a cover's corner) is never painted over.
+    hues = [round(by_segment[seg]["hue"] / 30) % 12 for seg in back if by_segment[seg]["sat"] > 0]
+    common = max(set(hues), key=hues.count) if hues else None
+
+    def free(seg):
+        c = by_segment[seg]
+        return seg not in taken and (c["sat"] == 0 or round(c["hue"] / 30) % 12 == common)
+
     for c in sorted((c for c in palette if c["sat"] > 0), key=lambda c: -c["weight"]):
         if shown(c):
             continue
-        width = max(2, min(4, round(c["weight"] * len(back))))
-        near = [seg for seg in sorted(back, key=lambda seg: abs(positions[seg] - c["x"])) if seg not in taken][:width]
+        width = max(1, min(4, round(c["weight"] * len(back))))
+        near = [seg for seg in sorted(back, key=lambda seg: abs(positions[seg] - c["x"])) if free(seg)][:width]
         for seg in near:
             by_segment[seg] = {"hue": c["hue"], "sat": max(c["sat"], 85), "v": 100}
             taken.add(seg)
