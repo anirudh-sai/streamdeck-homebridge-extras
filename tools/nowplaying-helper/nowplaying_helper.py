@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.46.1"
+HELPER_VERSION = "1.47.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -906,7 +906,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         b = sum(p[3] for p in group) / len(group)
         vivid.append({
             "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
-            "weight": max(0.12, len(group) / len(pixels)),
+            "weight": max(0.12, len(group) / len(pixels)), "accent": True,
             **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
         })
         added += 1
@@ -959,6 +959,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "x": c["x"],
             "y": c["y"],
             "lit": round(lit, 3),
+            "accent": bool(c.get("accent")),
         }
         for c in merged
     ]
@@ -1188,6 +1189,40 @@ def cover_level(palette: list) -> float:
     return min(1.0, 0.12 + 0.88 * (lit / 0.6) ** 1.5)
 
 
+SPOT_WIDTH = 1  # an accent's spot: its place's segment and this many either side, along the run
+
+
+def accent_places(accents: list, positions: dict, heights: dict, upper: set, landmarks: dict) -> list:
+    """Each accent at the saved place (Stream Deck, IR blaster, phone stand, charger ..) nearest
+    where it sits on the cover, biggest first, one accent a place."""
+    import math
+
+    places = []
+    for name, seg in (landmarks or {}).items():
+        if seg in positions and seg not in heights:
+            places.append((name, seg, positions[seg], 0.2 if seg in upper else 0.75))
+    out, free = [], list(places)
+    for c in sorted(accents, key=lambda c: -c["weight"]):
+        if not free:
+            break
+        p = min(free, key=lambda p: math.hypot(c["x"] - p[2], (c.get("y", 0.5) - p[3]) * ANCHOR_HEIGHT))
+        free.remove(p)
+        out.append(dict(c, place=p[0], seg=p[1]))
+    return out
+
+
+def accent_spots(accents: list, positions: dict, heights: dict, upper: set, landmarks: dict) -> dict:
+    """segment -> colour for the accents' spots: full at the place, a little softer either side."""
+    spots = {}
+    for c in accent_places(accents, positions, heights, upper, landmarks):
+        seg = c["seg"]
+        run = [s for s in positions if s not in heights and ((s in upper) == (seg in upper))]
+        near = sorted(run, key=lambda s: abs(positions[s] - positions[seg]))[: 1 + 2 * SPOT_WIDTH]
+        for s in near:
+            spots[s] = {"hue": c["hue"], "sat": c["sat"], "v": 100 if s == seg else 75}
+    return spots
+
+
 def desk_states(palette: list, positions: dict, heights: dict, upper: set, landmarks: dict,
                 angle: float = 0.0, total: int = STRIP_SEGMENTS):
     """The desk's look for a cover: the run behind the monitor carries all the cover's colours,
@@ -1200,9 +1235,13 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     back = sorted(seg for seg in positions if seg in upper and seg not in heights)
     if not palette or not back:
         return [], []
-    coloured = [c for c in palette if c["sat"] > 0]
-    dominant = max(coloured or palette, key=lambda c: c["weight"])
-    colours = sorted(palette, key=lambda c: -c["weight"])[:5]
+    # Accents (small strong colours: a sunset, a logo) are lit as spots at the desk's saved
+    # places; the rest fill the runs.
+    highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
+    main = [c for c in palette if c not in highlights] or palette
+    coloured = [c for c in main if c["sat"] > 0]
+    dominant = max(coloured or main, key=lambda c: c["weight"])
+    colours = sorted(main, key=lambda c: -c["weight"])[:5]
     if len([c for c in colours if c["sat"] > 0]) <= 1 and colours[0]["sat"] > 0:
         # One colour: its neighbouring shades along the back run (as Apple's background turns a
         # single green into deep and light greens), so the desk is never one flat wash.
@@ -1238,6 +1277,8 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     # its place behind the monitor (dimming where contrasting colours meet), and a slow wave of
     # brightness travelling along it.
     accents = [c for c in pinned if (c["hue"], c["sat"]) != (dominant["hue"], dominant["sat"])]
+    # Accents from the cover's lower half pool under the desk too, where they sit across it.
+    accents += [dict(c, anchor=len(accents) + i) for i, c in enumerate(highlights) if c.get("y", 0.5) >= 0.5]
     wave_at = angle / BLOB_SWIRL * UNDER_WAVE_TRAVEL if BLOB_SWIRL else 0.0
 
     def under_colour(seg, x):
@@ -1258,11 +1299,18 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
             continue
         if seg in heights:
             top = dict(ends[0 if x < 0.5 else 1], v=100)
+            # The floor end: the glow under the desk at that side (its pools included).
+            floor = dict(under_colour(None, 0.0 if x < 0.5 else 1.0), v=100)
             h = heights[seg]
             w_top, w_down = math.exp(-(h / 0.45) ** 2), math.exp(-((1 - h) / 0.45) ** 2)
-            by_segment[seg] = _two_colours([top, down], [w_top, w_down], w_top + w_down)
+            by_segment[seg] = _two_colours([top, floor], [w_top, w_down], w_top + w_down)
         else:
             by_segment[seg] = under_colour(seg, x)
+    spots = accent_spots(highlights, positions, heights, upper, landmarks)
+    for seg, c in spots.items():
+        by_segment[seg] = c
+    if spots:
+        pinned = pinned + [dict(c, place=f"spot {c['place']}") for c in accent_places(highlights, positions, heights, upper, landmarks)]
     # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
     level = cover_level(palette)
     states = [
