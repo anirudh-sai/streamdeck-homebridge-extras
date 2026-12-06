@@ -194,6 +194,25 @@ let private intValue(ch: Client.AccessoryServiceCharacteristic) =
     | Some(:? bool as value) -> Some(if value then 1 else 0)
     | _ -> None
 
+let private npInfos = System.Collections.Generic.Dictionary<string, obj>()
+
+/// Apple Music is playing (on the Apple TV, com.apple.TVMusic): only there do the track keys skip
+/// tracks.
+[<Emit("(function (i) { var a = ((i || {}).appId || '').toLowerCase(); return a.indexOf('com.apple.') === 0 && a.indexOf('music') >= 0; })($0)")>]
+let private npIsAppleMusic(info: obj) : bool = jsNative
+
+let private npMusicAt(url: string) =
+    match npInfos.TryGetValue url with
+    | true, info -> npIsAppleMusic info
+    | _ -> false
+
+/// Previous / next: a track skip in Apple Music; anything else (videos) 10 s back / forward.
+let private npTrackCommand (url: string) (command: string) =
+    match command with
+    | "next" when not(npMusicAt url) -> "skip_forward?seconds=10"
+    | "previous" when not(npMusicAt url) -> "skip_backward?seconds=10"
+    | c -> c
+
 let private helperUrl (state: PluginInnerState) (settings: obj) =
     Domain.tryParse<Domain.ActionSetting> settings
     |> Option.map(Domain.helperBase state.globals)
@@ -267,7 +286,9 @@ let processKeyUp (state: PluginInnerState) (event: Dto.Event) (payload: Dto.Acti
             | "skip_backward" as command ->
                 let seconds = setting.SkipSeconds |> Option.defaultValue 10
                 NowPlaying.sendCommand(helperUrl state payload.settings, $"{command}?seconds={seconds}")
-            | command -> NowPlaying.sendCommand(helperUrl state payload.settings, command)
+            | command ->
+                let url = helperUrl state payload.settings
+                NowPlaying.sendCommand(url, npTrackCommand url command)
         | _ -> onError $"Action {event.action} is not yet supported"
     }
 
@@ -734,7 +755,6 @@ let private npPickToggle (context: string) (url: string) (info: obj) (index: int
 // Now Playing dials: the last helper answer per URL (redraws right after a turn use it),
 // the volume a turn has just set (shown until the helper catches up), and the press state for
 // press-and-turn skipping.
-let private npInfos = System.Collections.Generic.Dictionary<string, obj>()
 let private npInFlight = System.Collections.Generic.HashSet<string>()
 let private postNpRedraw = ref(fun () -> ())
 let mutable private npRedrawPending = false
@@ -4336,6 +4356,9 @@ let mutable private smartInverterUntil = DateTime.MinValue
 /// The Apple TV reports media (Now Playing would not show "Nothing playing").
 let mutable private smartNpMedia = false
 
+/// Apple Music is what plays (the full layout then has track keys as well as 10 s skips).
+let mutable private smartNpMusic = false
+
 [<Emit("(function (i) { if (!i || !i.connected) return false; var s = i.state || ''; if (s === 'idle' || s === 'stopped' || s === '') return false; return !!i.title || s === 'playing' || s === 'paused'; })($0)")>]
 let private npHasMedia(info: obj) : bool = jsNative
 
@@ -4835,6 +4858,8 @@ let private smartLive(state: PluginInnerState) =
 
     // The Apple TV still reports something (a title, or playing / paused), as Now Playing shows
     // it, not "Nothing playing": once Now Playing has given up its dial, a single key keeps it.
+    smartNpMusic <- npMusicAt npUrl
+
     smartNpMedia <-
         match npInfos.TryGetValue npUrl with
         | true, info -> npHasMedia info
@@ -5546,7 +5571,10 @@ let private smartNowPlayingKeys(panels: SmartPanelInfo list) =
 
                     List.zip
                         (others |> List.truncate 4)
-                        ([ "np:skip_backward"; "np:skip_forward"; "np:previous"; "np:next" ]
+                        ((if smartNpMusic then
+                              [ "np:skip_backward"; "np:skip_forward"; "np:previous"; "np:next" ]
+                          else
+                              [ "np:skip_backward"; "np:skip_forward" ])
                          |> List.truncate(min 4 others.Length))
                 else
                     []
@@ -7778,7 +7806,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                             if (now - last).TotalMilliseconds >= 400.0 then
                                 npLastSkip[event.context] <- now
-                                NowPlaying.sendCommand(url, (if payload.ticks > 0 then "next" else "previous"))
+
+                                NowPlaying.sendCommand(
+                                    url,
+                                    npTrackCommand url (if payload.ticks > 0 then "next" else "previous")
+                                )
 
                             return! loop state
                         else

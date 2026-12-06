@@ -1016,6 +1016,11 @@ function drawPlay(ctx) {
 /** Transport button. Dimmed while nothing is playing, so a dead button looks dead. */
 function drawButton(command, seconds, info) {
     const [canvas, ctx] = newCanvas(144, 144);
+    // Track keys skip tracks only in Apple Music; for anything else they skip 10 s.
+    const app = String((info && info.appId) || "").toLowerCase();
+    const music = app.startsWith("com.apple.") && app.includes("music");
+    if (!music && command === "next") { command = "skip_forward"; seconds = 10; }
+    if (!music && command === "previous") { command = "skip_backward"; seconds = 10; }
     ctx.globalAlpha = statusMessage(info) ? 0.4 : 1;
     switch (command) {
         case "skip_forward":

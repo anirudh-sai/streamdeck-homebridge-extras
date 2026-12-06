@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.47.0.0] - 2026-12-06
+
+- Now Playing: previous / next (keys, and press and turn on the dial) skip tracks only in Apple Music; for anything else (videos) they go 10 s back / forward, and the key shows the 10 s icon. Now Playing layout: the track keys only for Apple Music
+
 ## [1.46.2.0] - 2026-12-06
 
 - Sensors power supply key: transparent over the wallpaper and using the whole key, laid out as the energy keys (bolt and "Mains" at the top, the state large, how long and the last cut below)
