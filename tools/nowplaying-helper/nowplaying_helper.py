@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.31.0"
+HELPER_VERSION = "1.32.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -555,6 +555,9 @@ class TableAuto:
             self.setup = json.loads(self.file.read_text())
         except (OSError, ValueError):
             self.setup = {}
+        self.album = None  # AlbumLight, set by main
+        self.album_gate = False
+        self.album_scene = ""
         self.seen = None  # the scene switch on at the last poll ("" none; None: not read yet)
         self.since = 0.0  # when it came on
         self.handled = True
@@ -612,6 +615,12 @@ class TableAuto:
         return None
 
     async def poll(self, session, plug_session) -> None:
+        self.album_gate = False
+        await self._poll_scene(session, plug_session)
+        if self.album is not None:
+            await self.album.step(plug_session, self)
+
+    async def _poll_scene(self, session, plug_session) -> None:
         light = self.setup.get("light")
         if not light:
             return
@@ -627,6 +636,17 @@ class TableAuto:
         lock = self.setup.get("executing")
         locked = on(lock) is True
         is_set = on(self.setup.get("set")) is not False
+        # Album colours: under the same conditions as the scene's look, once it is set (a
+        # scene on and settled, power on, every "must be on / off" switch as it should be).
+        self.album_scene = scene
+        self.album_gate = bool(
+            scene
+            and not locked
+            and is_set
+            and on(self.setup.get("supply")) is not False
+            and all(on(ref) is True for ref in self.setup.get("needOn", []))
+            and all(on(ref) is False for ref in self.setup.get("needOff", []))
+        )
         if scene != self.seen:
             # The scene already on when the helper starts is left alone.
             self.handled = scene == "" or self.seen is None
@@ -645,6 +665,7 @@ class TableAuto:
             self.why = ""
         if self.handled:
             return
+        self.album_gate = False  # the scene's own look first
         if now - self.since > TABLE_WINDOW_SECONDS:
             self.handled = True
             LOG.info("Table light: %s not set: %s", scenes_on[0].get("name") or scene if scenes_on else scene,
@@ -719,6 +740,350 @@ class TableAuto:
         if on != self.light_on and on is not None:
             LOG.info("Table light: %s", "on" if on else "off")
         self.light_on = on
+
+
+# Album colours on the table light --------------------------------------------
+
+STRIP_SEGMENTS = 50  # the light strip's segments (numbered 0-49)
+ALBUM_HOLD_SECONDS = 30  # paused: the album colours stay this long, then the scene's look
+ALBUM_SETTLE_SECONDS = 1.0  # a new cover is used once it has stayed this long (skipping)
+ALBUM_MIN_GAP_SECONDS = 2.5  # at most one change to the light this often
+ALBUM_SIZE = 40  # the cover is read at this size (pixels a side)
+
+
+def _is_apple_music(app_id) -> bool:
+    app = (app_id or "").lower()
+    return app.startswith("com.apple.") and "music" in app
+
+
+def _cover_pixels(data: bytes):
+    """The cover as [(x 0-1, r, g, b)], through macOS sips (JPEG / PNG -> small BMP)."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "cover"
+        out = Path(tmp) / "cover.bmp"
+        src.write_bytes(data)
+        subprocess.run(
+            ["/usr/bin/sips", "-s", "format", "bmp", "-z", str(ALBUM_SIZE), str(ALBUM_SIZE), str(src), "--out", str(out)],
+            check=True, capture_output=True, timeout=10,
+        )
+        bmp = out.read_bytes()
+    offset = struct.unpack_from("<I", bmp, 10)[0]
+    width, height, _, bpp = struct.unpack_from("<iiHH", bmp, 18)
+    step = bpp // 8
+    if step not in (3, 4):
+        raise ValueError(f"unexpected BMP depth {bpp}")
+    stride = (width * step + 3) & ~3
+    pixels = []
+    for row in range(abs(height)):
+        base = offset + row * stride
+        for col in range(width):
+            b, g, r = bmp[base + col * step: base + col * step + 3]
+            pixels.append(((col + 0.5) / width, r, g, b))
+    return pixels
+
+
+def _lab(r, g, b):
+    def lin(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = lin(r), lin(g), lin(b)
+    x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883
+
+    def f(t):
+        return t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+
+    fx, fy, fz = f(x), f(y), f(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _hsv(r, g, b):
+    import colorsys
+
+    h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+    return h * 360, s, v
+
+
+def cover_palette(data: bytes, most: int = 6) -> list:
+    """The cover's dominant colours, as light colours: [{hue, sat, weight, x}], 3-6 of them
+    (fewer only when the cover has fewer), x being where the colour sits across the cover."""
+    pixels = _cover_pixels(data)
+    points = [(_lab(r, g, b), x, (r, g, b)) for x, r, g, b in pixels]
+    # k-means in Lab, started from spread-out pixels (deterministic: the same cover, the same colours).
+    k = 8
+    centres = [points[0][0]]
+    while len(centres) < k:
+        far = max(points, key=lambda p: min(sum((a - c) ** 2 for a, c in zip(p[0], cen)) for cen in centres))
+        centres.append(far[0])
+    for _ in range(10):
+        groups = [[] for _ in centres]
+        for p in points:
+            i = min(range(len(centres)), key=lambda j: sum((a - c) ** 2 for a, c in zip(p[0], centres[j])))
+            groups[i].append(p)
+        centres = [
+            tuple(sum(p[0][d] for p in grp) / len(grp) for d in range(3)) if grp else centres[i]
+            for i, grp in enumerate(groups)
+        ]
+    clusters = []
+    for grp in groups:
+        if not grp:
+            continue
+        r = sum(p[2][0] for p in grp) / len(grp)
+        g = sum(p[2][1] for p in grp) / len(grp)
+        b = sum(p[2][2] for p in grp) / len(grp)
+        h, s, v = _hsv(r, g, b)
+        clusters.append({
+            "lab": _lab(r, g, b), "hue": h, "s": s, "v": v,
+            "weight": len(grp) / len(points), "x": sum(p[1] for p in grp) / len(grp),
+        })
+    # Colours that work as light: no near-black, near-white or grey (unless that is all there is).
+    vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.18 and c["weight"] >= 0.03]
+    if len(vivid) < 2:
+        vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
+    # Near-identical colours become one.
+    merged = []
+    for c in sorted(vivid, key=lambda c: -c["weight"]):
+        twin = next((m for m in merged if sum((a - b) ** 2 for a, b in zip(m["lab"], c["lab"])) < 15 ** 2), None)
+        if twin:
+            total = twin["weight"] + c["weight"]
+            twin["x"] = (twin["x"] * twin["weight"] + c["x"] * c["weight"]) / total
+            twin["weight"] = total
+        else:
+            merged.append(dict(c))
+    merged = merged[:most]
+    total = sum(c["weight"] for c in merged) or 1
+    return [
+        {
+            "hue": round(c["hue"]) % 360,
+            # A little more saturation reads better as light; greys stay soft.
+            "sat": max(0, min(100, round((c["s"] * 1.25 + 0.08) * 100))) if c["s"] >= 0.18 else round(c["s"] * 100),
+            "weight": c["weight"] / total,
+            "x": c["x"],
+        }
+        for c in merged
+    ]
+
+
+def _mix(a, b, t):
+    """Between two light colours (the hue the short way round)."""
+    dh = ((b["hue"] - a["hue"] + 180) % 360) - 180
+    return {"hue": round(a["hue"] + dh * t) % 360, "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
+
+
+def strip_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list:
+    """One colour per segment: the palette ordered as on the cover (left to right), each given a
+    share of the visible segments (in order, as seen from the seat) by how much of the cover it
+    fills, a soft blend where two meet; hidden segments take the nearest visible colour."""
+    colours = sorted(palette, key=lambda c: c["x"])
+    n = len(order)
+    if not colours or not n:
+        return []
+    # Shares by weight (each at least two segments), by largest remainder.
+    raw = [max(2, c["weight"] * n) for c in colours]
+    scale = n / sum(raw)
+    exact = [r * scale for r in raw]
+    counts = [int(e) for e in exact]
+    for i in sorted(range(len(exact)), key=lambda i: exact[i] - counts[i], reverse=True)[: n - sum(counts)]:
+        counts[i] += 1
+    along = []
+    for c, count in zip(colours, counts):
+        along += [c] * count
+    # Blend over two segments either side of each meeting point.
+    blended = list(along)
+    edge = 0
+    for i, count in enumerate(counts[:-1]):
+        edge += count
+        a, b = colours[i], colours[i + 1]
+        for offset, t in ((-2, 0.2), (-1, 0.4), (0, 0.6), (1, 0.8)):
+            j = edge + offset
+            if 0 <= j < n and min(counts[i], counts[i + 1]) >= 4:
+                blended[j] = _mix(a, b, t)
+    by_segment = {seg: blended[i] for i, seg in enumerate(order)}
+    visible = sorted(by_segment)
+    states = []
+    for seg in range(total):
+        c = by_segment.get(seg) or by_segment[min(visible, key=lambda v: abs(v - seg))]
+        states.append([c["hue"], c["sat"], 100, 0])
+    return states
+
+
+class AlbumLight:
+    """The table light in the colours of the Apple Music cover, under the scene look's conditions.
+
+    strip-map.json (from the calibration) holds the visible segments in order from the seat's
+    left to right; strip-test.json, while it exists, paints a calibration pattern instead.
+    """
+
+    def __init__(self, args, plugs, now_playing) -> None:
+        folder = Path(args.lgtv_key_dir).expanduser()
+        self.map_file = folder / "strip-map.json"
+        self.test_file = folder / "strip-test.json"
+        self.plugs = plugs
+        self.np = now_playing
+        self.active = False  # the album colours are on the light
+        self.applied = None  # the artwork they are from
+        self.cover_seen = None
+        self.cover_since = 0.0
+        self.paused_since = None
+        self.last_change = 0.0
+        self.palettes = {}  # artwork id -> palette
+        self.test_shown = None  # the test pattern on the light (its file's text)
+
+    def _order(self) -> list:
+        try:
+            order = json.loads(self.map_file.read_text()).get("order")
+            if order:
+                return [int(s) for s in order]
+        except (OSError, ValueError):
+            pass
+        return list(range(STRIP_SEGMENTS))
+
+    def _rule(self, light, look, states, name) -> dict:
+        template = self.plugs.segment_template(light, look)
+        return {
+            **template,
+            "name": name,
+            "custom": 1,
+            "enable": 1,
+            "brightness": self.plugs.look_brightness(light, look),
+            "type": "none",
+            "speed": 0,
+            "carousel": 0,
+            "segments": list(range(len(states))),
+            "states": states,
+            "display_colors": states[:: max(1, len(states) // 4)][:4],
+        }
+
+    async def _hand_back(self, plug_session, table, why) -> None:
+        if not self.active:
+            return
+        self.active = False
+        self.applied = None
+        light, scene = table.setup.get("light"), table.album_scene
+        LOG.info("Table light: album colours off (%s)", why)
+        if light and scene and table.album_gate:
+            try:
+                await self.plugs.apply_look(plug_session, light, scene)
+            except Exception as exc:
+                LOG.warning("Table light: scene look not set back: %s", exc)
+
+    async def _test(self, plug_session, table, light) -> bool:
+        """A calibration pattern while strip-test.json exists (True: one is shown)."""
+        try:
+            text = self.test_file.read_text()
+        except OSError:
+            if self.test_shown is not None:
+                self.test_shown = None
+                LOG.info("Table light: test pattern off")
+                scene = table.album_scene
+                if scene:
+                    try:
+                        await self.plugs.apply_look(plug_session, light, scene)
+                    except Exception as exc:
+                        LOG.warning("Table light: scene look not set back: %s", exc)
+            return False
+        if text == self.test_shown:
+            return True
+        try:
+            test = json.loads(text)
+        except ValueError:
+            return True
+        pattern = test.get("pattern")
+        blocks = [(0, 100), (30, 100), (60, 100), (120, 100), (180, 100), (220, 100), (270, 100), (300, 100), (330, 60), (0, 0)]
+        states = []
+        if pattern == "blocks":
+            # 10 blocks of 5: red, orange, yellow, green, cyan, blue, purple, magenta, pink, white;
+            # the first segment white and the last off mark the start and the end.
+            for seg in range(STRIP_SEGMENTS):
+                hue, sat = blocks[min(seg // 5, 9)]
+                states.append([hue, sat, 100, 0])
+            states[0] = [0, 0, 100, 0]
+            states[-1] = [0, 0, 1, 0]
+        elif pattern == "markers":
+            # The listed segments white, the rest dim blue.
+            marked = {int(s) for s in test.get("segments", [])}
+            states = [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
+        elif pattern == "rainbow":
+            # Red to violet across the visible segments, left to right from the seat (the map).
+            order = self._order()
+            palette = {seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)}
+            states = [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
+        else:
+            return True
+        rule = {**self._rule(light, table.album_scene, states, "Calibration"), "brightness": 100}
+        try:
+            if await self.plugs.apply_segments(plug_session, light, rule):
+                self.test_shown = text
+                self.active = False
+                LOG.info("Table light: test pattern %s", pattern)
+            else:
+                LOG.info("Table light: off, turn it on for the test pattern")
+        except Exception as exc:
+            LOG.warning("Table light: test pattern failed: %s", exc)
+        return True
+
+    async def step(self, plug_session, table) -> None:
+        light = table.setup.get("light")
+        if not light:
+            return
+        if await self._test(plug_session, table, light):
+            return
+        now = time.monotonic()
+        st = self.np
+        music = _is_apple_music(st.app_id)
+        playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
+        if not table.album_gate or not music or table.light_on is False:
+            self.paused_since = None
+            await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
+            return
+        if not playing:
+            if self.active:
+                if self.paused_since is None:
+                    self.paused_since = now
+                elif now - self.paused_since > ALBUM_HOLD_SECONDS:
+                    self.paused_since = None
+                    await self._hand_back(plug_session, table, "paused")
+            return
+        self.paused_since = None
+        if not st.artwork or not st.artwork_id or table.light_on is not True:
+            return
+        cover = st.artwork_id
+        if cover != self.cover_seen:
+            self.cover_seen, self.cover_since = cover, now
+        if cover == self.applied or now - self.cover_since < ALBUM_SETTLE_SECONDS:
+            return
+        if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+            return
+        palette = self.palettes.get(cover)
+        if palette is None:
+            try:
+                palette = await asyncio.get_running_loop().run_in_executor(None, cover_palette, st.artwork[0])
+            except Exception as exc:
+                LOG.warning("Table light: cover colours not read: %s", exc)
+                self.applied = cover
+                return
+            if len(self.palettes) > 50:
+                self.palettes.clear()
+            self.palettes[cover] = palette
+        states = strip_states(palette, self._order())
+        if not states:
+            return
+        self.last_change = now
+        try:
+            if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
+                self.active = True
+                self.applied = cover
+                LOG.info(
+                    "Table light: album colours %s",
+                    ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
+                )
+        except Exception as exc:
+            LOG.warning("Table light: album colours failed: %s", exc)
 
 
 # Direct plug readings --------------------------------------------------------
@@ -1397,6 +1762,32 @@ class PowerDevices:
             if effect.get("enable"):
                 return f"{kind} {effect.get('name') or effect.get('id')}"
         return f"colour h{look.get('hue')} s{look.get('saturation')} b{look.get('brightness')} ct{look.get('color_temp')}"
+
+    def look_brightness(self, light_id: str, look: str) -> int:
+        """A saved look's brightness (100 when unknown)."""
+        saved = self._looks().get(light_id, {}).get(look) or {}
+        for value in ((saved.get("segment_effect") or {}).get("brightness"), saved.get("brightness")):
+            if isinstance(value, (int, float)) and value > 0:
+                return int(value)
+        return 100
+
+    def segment_template(self, light_id: str, look: str) -> dict:
+        """A saved segment effect to build on (the look's own, else any saved for the light)."""
+        looks = self._looks().get(light_id, {})
+        for saved in [looks.get(look) or {}] + list(looks.values()):
+            rule = saved.get("segment_effect") or {}
+            if rule.get("segments") is not None:
+                return rule
+        return {}
+
+    async def apply_segments(self, session, light_id: str, rule: dict) -> bool:
+        """Sets colours per segment (a segment effect rule); only when the light is on."""
+        plug = self._light(light_id)["plug"]
+        info = await plug.call(session, "get_device_info")
+        if not info.get("device_on"):
+            return False
+        await plug.call(session, "apply_segment_effect_rule", {**rule, "enable": 1})
+        return True
 
     async def apply_look(self, session, light_id: str, look: str) -> bool:
         """Sets a saved look; only when the light is on (False: it is off, nothing done)."""
@@ -2085,6 +2476,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     hap = HapReader(args)
     plugs = PowerDevices(args, hap)
     table = TableAuto(args, hap, plugs)
+    table.album = AlbumLight(args, plugs, state)
     tvs = [] if args.no_lgtv else lg_tvs(args)
 
     async def tv_status(request):

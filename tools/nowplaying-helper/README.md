@@ -244,3 +244,17 @@ curl -u user:pass http://localhost:8765/tv
   Arcade, and apps removed from the store) show a letter badge.
 - When pairing, use AirPlay credentials too (see above): without them the Apple TV
   sends no title, app or artwork.
+
+## Album colours on the table light
+
+While Apple Music plays on the Apple TV, and the conditions for the scene's table-light look
+hold (a scene set, power on, the "must be on / off" switches), the helper paints a multicolour
+light strip in the cover's 3-6 dominant colours, placed as they sit on the cover (left to right)
+and sized by how much of it they fill, with soft blends between them. Paused for 30 s, or a
+condition no longer holding, and the scene's look comes back. The light is never turned on.
+
+Calibration: write `~/.nowplaying-helper/strip-test.json` with `{"pattern": "blocks"}` (10
+coloured blocks of 5 segments, the first segment white, the last off), `{"pattern": "markers",
+"segments": [..]}` or `{"pattern": "rainbow"}` (red to violet across the mapped order); delete
+it to go back. The map, `~/.nowplaying-helper/strip-map.json`, lists the visible segments in
+order from the seat's left to right: `{"order": [4, 5, ...]}`.
