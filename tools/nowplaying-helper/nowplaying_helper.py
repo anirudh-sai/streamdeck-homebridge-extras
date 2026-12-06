@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.55.0"
+HELPER_VERSION = "1.56.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -567,6 +567,10 @@ class TableAuto:
         self.ignored = set()  # other machines whose setup was ignored (logged once)
         self.why = ""  # why the look is not on yet (logged if the window passes)
         self.light_on = None  # the light on now (read every TABLE_LIGHT_SECONDS; None: unknown)
+        self.supply_on = None  # the power supply's sensor at the last poll (None: unknown or unset)
+        self.quiet_from = None  # since when the scene logic is idle (lock off, scene set); None: busy
+        self.look_set_at = 0.0  # when the scene logic last set the light's look
+        self.spot = None  # SupplySpot, set by main
         self.light_read_at = 0.0
 
     def configure(self, setup: dict) -> None:
@@ -619,6 +623,9 @@ class TableAuto:
         await self._poll_scene(session, plug_session)
         if self.album is not None:
             await self.album.step(plug_session, self)
+        # After the album colours (handed back in a power cut), so the spot goes over the look.
+        if self.spot is not None and self.setup.get("light"):
+            await self.spot.step(plug_session, self)
 
     async def _poll_scene(self, session, plug_session) -> None:
         light = self.setup.get("light")
@@ -636,6 +643,11 @@ class TableAuto:
         lock = self.setup.get("executing")
         locked = on(lock) is True
         is_set = on(self.setup.get("set")) is not False
+        self.supply_on = on(self.setup.get("supply"))
+        if locked or not is_set:
+            self.quiet_from = None
+        elif self.quiet_from is None:
+            self.quiet_from = now
         # Album colours: under the same conditions as the scene's look, once it is set (a
         # scene on and settled, power on, every "must be on / off" switch as it should be).
         self.album_scene = scene
@@ -646,6 +658,8 @@ class TableAuto:
             and on(self.setup.get("supply")) is not False
             # The album colours' own on / off switch (none set: always on).
             and on(self.setup.get("album")) is not False
+            # Not while the Stream Deck spot shows the power (red, then green once back).
+            and not (self.spot and self.spot.busy)
             and all(on(ref) is True for ref in self.setup.get("needOn", []))
             and all(on(ref) is False for ref in self.setup.get("needOff", []))
         )
@@ -704,6 +718,7 @@ class TableAuto:
         name = scenes_on[0].get("name") or set_scene
         try:
             done = await self.plugs.apply_look(plug_session, light, set_scene)
+            self.look_set_at = time.monotonic()
             LOG.info("Table light: %s", f"set to {name}" if done else f"off, {name} not set")
         except KeyError:
             LOG.info("Table light: no look saved for %s", name)
@@ -742,6 +757,145 @@ class TableAuto:
         if on != self.light_on and on is not None:
             LOG.info("Table light: %s", "on" if on else "off")
         self.light_on = on
+
+
+# The power supply at the Stream Deck's segment ------------------------------
+
+SPOT_SETTLE_SECONDS = 2.5  # after the scene logic is done (lock off, scene set), before the spot
+SPOT_GREEN_SECONDS = 10  # the supply back: green this long, then the look from before
+SPOT_RED = [0, 100, 100, 0]  # segment states [hue, sat, brightness, 0] as the strip takes them
+SPOT_GREEN = [120, 100, 100, 0]
+SPOT_OFF = [0, 0, 0, 0]  # a segment off (brightness 0)
+
+
+class SupplySpot:
+    """The Stream Deck's segment of the table strip shows the power supply: red while it is out,
+    green for a while once it is back, then the light's look from before. The rest of the strip
+    keeps its look (when the light was off, only that segment lights). Each change waits for the
+    scene logic to be done, so it is not overwritten by the scene's own lights."""
+
+    def __init__(self, plugs, folder: Path) -> None:
+        self.plugs = plugs
+        self.map_file = folder / "strip-map.json"
+        self.file = folder / "supply-spot.json"  # kept over a restart during a power cut
+        try:
+            state = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            state = {}
+        self.phase = state.get("phase", "")  # "" none, "red", "green"
+        self.base = state.get("base")  # the light's look before the spot (None: it was off)
+        self.green_at = 0.0
+        self.green_from_look = 0.0
+        self.last_supply = None
+        self.changed_at = 0.0  # when the supply last changed
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.phase)
+
+    def _save(self) -> None:
+        try:
+            if self.phase:
+                self.file.write_text(json.dumps({"phase": self.phase, "base": self.base}))
+            else:
+                self.file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _segment(self):
+        try:
+            return int(json.loads(self.map_file.read_text())["landmarks"]["streamdeck"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    @staticmethod
+    def _states(base, total: int = 50) -> list:
+        """The light's look as one state per segment (off: every segment off)."""
+        if not base:
+            return [list(SPOT_OFF) for _ in range(total)]
+        rule = base.get("segment_effect") or {}
+        if rule.get("enable") and rule.get("states"):
+            states = [list(SPOT_OFF) for _ in range(total)]
+            segs = rule.get("segments") or list(range(len(rule["states"])))
+            for i, seg in enumerate(segs):
+                if 0 <= seg < total:
+                    states[seg] = list(rule["states"][min(i, len(rule["states"]) - 1)])
+            return states
+        if base.get("color_temp"):
+            one = [0, 0, 100, 0]  # a white (the strip's segments take colours only)
+        else:
+            one = [int(base.get("hue") or 0), int(base.get("saturation") or 0), 100, 0]
+        return [list(one) for _ in range(total)]
+
+    def _rule(self, base, states) -> dict:
+        rule = dict((base or {}).get("segment_effect") or {})
+        bright = rule.get("brightness") or (base or {}).get("brightness") or 100
+        return {**rule, "name": "Power", "custom": 1, "enable": 1, "brightness": int(bright),
+                "type": "none", "speed": 0, "carousel": 0,
+                "segments": list(range(len(states))), "states": states,
+                "display_colors": states[:: max(1, len(states) // 4)][:4]}
+
+    async def _show(self, plug_session, light, colour) -> bool:
+        seg = self._segment()
+        if seg is None:
+            LOG.info("Table light: no Stream Deck segment saved, power spot not shown")
+            return False
+        states = self._states(self.base)
+        states[seg] = list(colour)
+        if self.base is None:
+            await self.plugs.set_light_on(plug_session, light, True)
+        return await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states))
+
+    async def _restore(self, plug_session, light, table) -> None:
+        if table.look_set_at > self.green_from_look and table.album_scene:
+            # The scene logic set its look meanwhile: that look, without the spot.
+            try:
+                await self.plugs.apply_look(plug_session, light, table.album_scene)
+                return
+            except KeyError:
+                pass
+        if self.base is None:
+            await self.plugs.set_light_on(plug_session, light, False)
+        else:
+            await self.plugs.apply_saved(plug_session, light, self.base, "the look before the power spot")
+
+    async def step(self, plug_session, table) -> None:
+        light = table.setup.get("light")
+        if not table.setup.get("supply") or table.supply_on is None:
+            return
+        now = time.monotonic()
+        if table.supply_on != self.last_supply:
+            self.last_supply = table.supply_on
+            self.changed_at = now
+        # The scene logic done (lock off, scene set) for a moment, counted from the supply's
+        # change too: a scene the power cut sets runs first.
+        settled = table.quiet_from is not None and now - max(table.quiet_from, self.changed_at) >= SPOT_SETTLE_SECONDS
+        try:
+            if table.supply_on is False and self.phase != "red":
+                if not settled:
+                    return
+                if self.phase != "green":
+                    self.base = await self.plugs.snapshot(plug_session, light)
+                if await self._show(plug_session, light, SPOT_RED):
+                    self.phase = "red"
+                    self._save()
+                    LOG.info("Table light: power cut, Stream Deck spot red (%s)", "the rest as it was" if self.base else "the rest off")
+            elif table.supply_on is True and self.phase == "red":
+                if not settled:
+                    return
+                if await self._show(plug_session, light, SPOT_GREEN):
+                    self.phase = "green"
+                    self.green_at = now
+                    self.green_from_look = table.look_set_at
+                    self._save()
+                    LOG.info("Table light: power back, Stream Deck spot green for %ds", SPOT_GREEN_SECONDS)
+            elif self.phase == "green" and now - self.green_at >= SPOT_GREEN_SECONDS:
+                self.phase = ""
+                self._save()
+                await self._restore(plug_session, light, table)
+                LOG.info("Table light: power spot done, the look from before back")
+        except Exception as exc:
+            LOG.warning("Table light: power spot: %s", exc)
 
 
 # Album colours on the table light --------------------------------------------
@@ -3768,6 +3922,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     plugs = PowerDevices(args, hap)
     table = TableAuto(args, hap, plugs)
     table.album = AlbumLight(args, plugs, state)
+    table.spot = SupplySpot(plugs, Path(args.lgtv_key_dir).expanduser())
     tvs = [] if args.no_lgtv else lg_tvs(args)
 
     async def tv_status(request):
