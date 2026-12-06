@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.49.3"
+HELPER_VERSION = "1.50.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1114,14 +1114,25 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         return [], []
     sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
     by_segment = {}
+    # The run under the desk and the legs are seen only as a wash of light: one colour, the
+    # cover's biggest. All the cover's detail goes to the run behind the monitor, the one in view.
+    wash = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+    if wash.get("empty"):
+        wash = {"hue": 0, "sat": 0, "v": wash.get("v", 100)}
+    else:
+        wash = {"hue": wash["hue"], "sat": max(wash["sat"], 70), "v": 100}
     for seg, x in positions.items():
         cx = min(max(x + sway, 0.0), 1.0)
+        if not WASH_DETAIL and seg not in upper:
+            by_segment[seg] = dict(wash)
+            continue
         if seg in heights:
             y = 0.15 + 0.85 * heights[seg]
             x0, x1 = (0.0, 0.22) if x < 0.5 else (0.78, 1.0)
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
         elif seg in upper:
-            c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, 0.5)
+            # The cover's upper part at that place across it (where its picture mostly is).
+            c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, BACK_DEPTH)
         else:
             c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.4, 0.9)
             # A slow wave of brightness along the run under the desk.
@@ -1131,7 +1142,9 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         by_segment[seg] = c
     fill_empty(by_segment, palette, pixels)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-    for seg, c in accent_spots(highlights, positions, heights, upper, landmarks).items():
+    # Accents only at the places behind the monitor (Stream Deck, IR blaster, phone stand).
+    in_view = {name: seg for name, seg in (landmarks or {}).items() if seg in upper}
+    for seg, c in accent_spots(highlights, positions, heights, upper, in_view).items():
         by_segment[seg] = c
     level = cover_level(palette)
     states = [
@@ -1142,7 +1155,9 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     return states, shown
 
 
-MAP_SWAY = 0.015  # how far the cover drifts side to side under the desk's places (of its width)
+MAP_SWAY = 0.015
+BACK_DEPTH = 0.6  # the run behind the monitor reads the cover from its top down to this
+WASH_DETAIL = False  # the run under the desk and the legs as one colour (True: drawn from the cover too)  # how far the cover drifts side to side under the desk's places (of its width)
 
 
 def cover_field(data: bytes) -> dict:
