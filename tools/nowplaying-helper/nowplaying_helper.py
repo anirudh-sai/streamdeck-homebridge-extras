@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.52.0"
+HELPER_VERSION = "1.53.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1102,6 +1102,48 @@ def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
         by_segment[seg] = {"hue": whole["hue"], "sat": max(whole["sat"], 70), "v": by_segment[seg].get("v", 100)}
 
 
+SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")  # the places in view, left to right
+
+
+def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
+    """segment -> colour for the accents, at the places in view (Stream Deck, IR blaster, phone
+    stand). A single accent: at the IR blaster when it sits in the cover's middle, else at both
+    the Stream Deck and the phone stand, so the desk stays balanced. Several: each at the place
+    nearest where it sits across the cover. Each spot lights its place's segment and the one either
+    side of it along the strip, a little softer."""
+    places = [(name, landmarks[name]) for name in SPOT_PLACES if name in (landmarks or {}) and landmarks[name] in positions]
+    if not highlights or not places:
+        return {}
+    chosen = []
+    if len(highlights) == 1:
+        c = highlights[0]
+        middle = [p for p in places if p[0] == "irblaster"]
+        sides = [p for p in places if p[0] != "irblaster"]
+        for p in (middle if 0.3 <= c["x"] <= 0.7 and middle else sides or middle):
+            chosen.append((c, p[1]))
+    else:
+        free = list(places)
+        for c in sorted(highlights, key=lambda c: -c["weight"]):
+            if not free:
+                break
+            p = min(free, key=lambda p: abs(positions[p[1]] - c["x"]))
+            free.remove(p)
+            chosen.append((c, p[1]))
+    spots = {}
+    for c, seg in chosen:
+        for s_, v in ((seg - 1, 75), (seg, 100), (seg + 1, 75)):
+            if s_ in positions and (s_ not in spots or v == 100):
+                spots[s_] = {"hue": c["hue"], "sat": c["sat"], "v": v}
+    return spots
+
+
+def neutral_cover(palette: list) -> bool:
+    """A black-and-white cover, its only colour a small logo or detail."""
+    accents = [c for c in palette if c.get("accent") and c["sat"] > 0]
+    main = [c for c in palette if c["sat"] > 0 and not c.get("accent")]
+    return not main and sum(c.get("share", 1) for c in accents) < NEUTRAL_ACCENT_SHARE
+
+
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
                angle: float = 0.0, total: int = STRIP_SEGMENTS):
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
@@ -1146,9 +1188,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         by_segment[seg] = c
     fill_empty(by_segment, palette, pixels)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-    # Accents only at the places behind the monitor (Stream Deck, IR blaster, phone stand).
-    in_view = {name: seg for name, seg in (landmarks or {}).items() if seg in upper}
-    for seg, c in accent_spots(highlights, positions, heights, upper, in_view).items():
+    for seg, c in view_spots(highlights, positions, landmarks).items():
         by_segment[seg] = c
     level = cover_level(palette)
     states = [
@@ -2029,12 +2069,16 @@ class AlbumLight:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
             c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
-            if rank == 1 and field and field.get("pixels"):
+            if rank == 1 and field and field.get("pixels") and not neutral_cover(palette):
                 # Table front lights the floor under the desk with the run there: the cover's
                 # biggest colour, which the gradient on that run mixes with.
                 whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
                 if not whole.get("empty") and whole["sat"] > 0:
                     c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
+            neutral = neutral_cover(palette)
+            if neutral:
+                # A black-and-white cover: soft white, and the floor dark when its bottom is.
+                c = {"hue": 0, "sat": 0}
             if band and band[0] >= 0.6 and field and field.get("pixels"):
                 # The floor light (Footwell): a layer under the legs and the glow under the desk,
                 # the cover's bottom across its width; off where the cover's bottom is dark.
@@ -2048,7 +2092,9 @@ class AlbumLight:
                         except Exception as exc:
                             LOG.info("Table light: %s not turned off: %s", light_id, exc)
                     continue
-                if not bottom.get("empty") and bottom["sat"] > 0:
+                if neutral:
+                    pass
+                elif not bottom.get("empty") and bottom["sat"] > 0:
                     c = {"hue": bottom["hue"], "sat": bottom["sat"]}
                 elif field and field.get("pixels"):
                     whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
@@ -2059,7 +2105,8 @@ class AlbumLight:
                 if light_id in self.darkened:
                     await self.plugs.set_light_on(plug_session, light_id, True)
                     self.darkened.discard(light_id)
-                await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level))
+                await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"],
+                                            round(100 * extra_level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1)))
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", light_id, exc)
         try:
