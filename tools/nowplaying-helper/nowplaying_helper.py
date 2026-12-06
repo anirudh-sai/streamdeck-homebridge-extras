@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.2"
+HELPER_VERSION = "1.56.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1347,20 +1347,14 @@ SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")  # the places in view, l
 
 def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
     """segment -> colour for the accents, at the places in view (Stream Deck, IR blaster, phone
-    stand). A single accent: at the IR blaster when it sits in the cover's middle, else at both
-    the Stream Deck and the phone stand, so the desk stays balanced. Several: each at the place
-    nearest where it sits across the cover. Each spot lights just its place's segment."""
+    stand): each at the place nearest where it sits across the cover, left to right. Each spot lights just its place's segment."""
     places = [(name, landmarks[name]) for name in SPOT_PLACES if name in (landmarks or {}) and landmarks[name] in positions]
     if not highlights or not places:
         return {}
     chosen = []
-    if len(highlights) == 1:
-        c = highlights[0]
-        middle = [p for p in places if p[0] == "irblaster"]
-        sides = [p for p in places if p[0] != "irblaster"]
-        for p in (middle if 0.3 <= c["x"] <= 0.7 and middle else sides or middle):
-            chosen.append((c, p[1]))
-    else:
+    if True:
+        # Each accent at the place nearest where it sits across the cover, left to right as on
+        # the cover (never copied to the other side).
         free = list(places)
         for c in sorted(highlights, key=lambda c: -c["weight"]):
             if not free:
