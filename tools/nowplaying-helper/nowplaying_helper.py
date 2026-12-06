@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.0"
+HELPER_VERSION = "1.54.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1189,6 +1189,32 @@ def neutral_cover(palette: list) -> bool:
     return not main and sum(c.get("share", 1) for c in accents) < NEUTRAL_ACCENT_SHARE
 
 
+LEG_EDGE = 0.12  # each leg reads this much of the cover's width at its side
+
+
+def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict) -> None:
+    """Every colour of the cover's palette shows behind the monitor, as Apple's background shows
+    each of a cover's colours as a glow of its own: one the cover map left out (thin lines, a
+    small area) gets a patch of segments where it sits across the cover, its size by its share."""
+    back = sorted((seg for seg in positions if seg in upper and seg not in heights), key=lambda seg: positions[seg])
+    if not back:
+        return
+    taken = set()
+
+    def shown(c):
+        return any(by_segment[seg]["sat"] > 0 and min(abs(by_segment[seg]["hue"] - c["hue"]), 360 - abs(by_segment[seg]["hue"] - c["hue"])) < 30
+                   for seg in back)
+
+    for c in sorted((c for c in palette if c["sat"] > 0), key=lambda c: -c["weight"]):
+        if shown(c):
+            continue
+        width = max(2, min(4, round(c["weight"] * len(back))))
+        near = [seg for seg in sorted(back, key=lambda seg: abs(positions[seg] - c["x"])) if seg not in taken][:width]
+        for seg in near:
+            by_segment[seg] = {"hue": c["hue"], "sat": max(c["sat"], 85), "v": 100}
+            taken.add(seg)
+
+
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
                angle: float = 0.0, total: int = STRIP_SEGMENTS):
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
@@ -1219,7 +1245,8 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             continue
         if seg in heights:
             y = 0.15 + 0.85 * heights[seg]
-            x0, x1 = (0.0, 0.22) if x < 0.5 else (0.78, 1.0)
+            # The cover's very edge (a stripe down its side shows on that leg).
+            x0, x1 = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
         elif seg in upper:
             # The cover's upper part at that place across it (where its picture mostly is).
@@ -1232,6 +1259,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                 c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
     fill_empty(by_segment, palette, pixels)
+    ensure_colours(by_segment, palette, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
         by_segment[seg] = c
