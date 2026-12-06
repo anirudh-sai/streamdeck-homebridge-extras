@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.4"
+HELPER_VERSION = "1.59.5"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1512,6 +1512,49 @@ LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover 
 BACK_SHARE_MIN = 0.2  # a main colour with this share of the cover gets its share of the back run
 
 
+def centre_back_patch(by_segment: dict, positions: dict, upper: set, landmarks: dict) -> None:
+    """A patch behind the TV that sits about in its middle (a sun in the cover's centre) is made
+    symmetrical around the TV's centre (the IR blaster): an odd number of segments, as many on
+    each side."""
+    centre = (landmarks or {}).get("irblaster")
+    back = sorted((g for g in upper if g in by_segment), key=lambda g: positions[g])
+    if centre not in back:
+        return
+    k = back.index(centre)
+
+    def same(a, b):
+        if (a["sat"] > 0) != (b["sat"] > 0):
+            return False
+        return a["sat"] == 0 or hue_apart(a["hue"], b["hue"]) < 25
+
+    # The patch touching the centre: the run of one colour there (or just beside it).
+    for start in (k, k - 1, k + 1):
+        if not 0 <= start < len(back):
+            continue
+        lo = hi = start
+        while lo > 0 and same(by_segment[back[lo - 1]], by_segment[back[start]]):
+            lo -= 1
+        while hi < len(back) - 1 and same(by_segment[back[hi + 1]], by_segment[back[start]]):
+            hi += 1
+        width = hi - lo + 1
+        if width >= len(back) - 2 or lo == 0 or hi == len(back) - 1:
+            continue  # the run's ground, not a patch
+        if abs((lo + hi) / 2 - k) > 1.5 or (lo + hi) / 2 == k:
+            return  # not about the centre, or centred already
+        half = width // 2  # an even patch grows by one, to be odd
+        colour = dict(by_segment[back[start]])
+        left_out = dict(by_segment[back[lo - 1]])
+        right_out = dict(by_segment[back[hi + 1]])
+        for i in range(max(0, k - half - 2), min(len(back), k + half + 3)):
+            if k - half <= i <= k + half:
+                by_segment[back[i]] = dict(colour)
+            elif lo <= i < k - half:
+                by_segment[back[i]] = dict(left_out)
+            elif k + half < i <= hi:
+                by_segment[back[i]] = dict(right_out)
+        return
+
+
 def share_under(by_segment: dict, palette: list, pixels: list, positions: dict, upper: set, heights: dict) -> None:
     """Under the desk the cover's two main colours take about their shares too: the segments
     whose part of the cover (its lower part, at their place across) holds most of a colour short
@@ -1916,6 +1959,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         vary_legs(by_segment, palette, positions, heights)
         widen_leg_spots(by_segment, heights)
         shade_gradient(by_segment, pixels, positions, upper, heights)
+        centre_back_patch(by_segment, positions, upper, landmarks)
         highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
         for seg, c in view_spots(highlights, positions, landmarks).items():
             by_segment[seg] = c
