@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.42.0"
+HELPER_VERSION = "1.43.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1128,6 +1128,13 @@ def anchor_palette(palette: list, places: list) -> list:
     return [dict(owner[i], x=places[i][1], y=places[i][2], anchor=i, place=places[i][0]) for i in sorted(owner)]
 
 
+UNDER_BASE = 0.2  # how strongly the dominant colour holds the run under the desk against the pools
+UNDER_POOL = 0.13  # a pool's half-width under the desk (of the desk's width)
+UNDER_WAVE_LENGTH = 0.5  # the brightness wave under the desk: one bright and one dim stretch this long
+UNDER_WAVE_DEPTH = 0.3  # how dim its dim stretches get
+UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
+
+
 def desk_states(palette: list, positions: dict, heights: dict, upper: set, landmarks: dict,
                 angle: float = 0.0, total: int = STRIP_SEGMENTS):
     """The desk's look for a cover: the run behind the monitor carries all the cover's colours,
@@ -1168,6 +1175,24 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     for seg in back:
         by_segment[seg] = blob_colour(pinned, positions[seg], 0.2, angle)
     down = {"hue": dominant["hue"], "sat": dominant["sat"], "v": 100}
+    # Under the desk: the dominant colour fills the run, with each other colour as a pool under
+    # its place behind the monitor (dimming where contrasting colours meet), and a slow wave of
+    # brightness travelling along it.
+    accents = [c for c in pinned if (c["hue"], c["sat"]) != (dominant["hue"], dominant["sat"])]
+    wave_at = angle / BLOB_SWIRL * UNDER_WAVE_TRAVEL if BLOB_SWIRL else 0.0
+
+    def under_colour(seg, x):
+        sway = angle / BLOB_SWIRL * ANCHOR_SWAY if BLOB_SWIRL else 0.0
+        entries, weights = [down], [UNDER_BASE]
+        for c in accents:
+            cx = c["x"] - sway * (1 if c["anchor"] % 2 else -1)
+            entries.append(c)
+            weights.append(math.exp(-((x - cx) ** 2) / (2 * UNDER_POOL * UNDER_POOL)))
+        c = dict(_two_colours(entries, weights, sum(weights)))
+        wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - wave_at) / UNDER_WAVE_LENGTH)
+        c["v"] = max(10, round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave)))
+        return c
+
     ends = {0: blob_colour(pinned, positions[back[0]], 0.2, angle), 1: blob_colour(pinned, positions[back[-1]], 0.2, angle)}
     for seg, x in positions.items():
         if seg in by_segment:
@@ -1178,7 +1203,7 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
             w_top, w_down = math.exp(-(h / 0.45) ** 2), math.exp(-((1 - h) / 0.45) ** 2)
             by_segment[seg] = _two_colours([top, down], [w_top, w_down], w_top + w_down)
         else:
-            by_segment[seg] = down
+            by_segment[seg] = under_colour(seg, x)
     states = [
         [c["hue"], c["sat"], c.get("v", 100), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
