@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.4"
+HELPER_VERSION = "1.54.5"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1044,6 +1044,9 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
+MAP_MIN_SAT = 55  # a coloured segment's least saturation
+
+
 def light_sat(s_: float, v: float) -> int:
     """A cover colour's saturation for the lights. Strong colours full; deep, dark colours full
     too (a dark slate blue is a deep blue, as Apple's background shows it; the lights cannot be
@@ -1092,12 +1095,15 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
     sat = light_sat(mean_s, mean_v)
     # A colour sharing its window with white reads paler, as on the cover.
     sat = round(sat * (0.55 + 0.45 * min(1.0, strength / 0.35)))
+    # At full brightness a faint colour reads as white: keep enough of it to show.
+    sat = max(sat, MAP_MIN_SAT)
     return {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
 
 
 MAP_MIN_COLOUR = 0.06  # a window with less colour than this (of its pixels) is white or grey
 
 
+COMPANION_ON = False  # a single red cover gets a blue companion (off: only the cover's colours)
 COMPANION_WARM = 222  # the companion of a single warm colour (red, orange, pink): a deep blue
 
 
@@ -1105,8 +1111,9 @@ def companion_colour(palette: list):
     """For a cover with one colour (besides black, white and grey): the colour to go with it, or
     None. A warm colour (red, orange, magenta) takes a deep blue; a cool one (green, blue) takes a
     deeper shade of itself."""
-    import math
-
+    # Off: the glow uses only the cover's own colours (and ones next to them), never a new one.
+    if not COMPANION_ON:
+        return None
     coloured = [c for c in palette if c["sat"] > 0]
     if not coloured:
         return None
@@ -1114,9 +1121,11 @@ def companion_colour(palette: list):
     if max(min(abs(a - b), 360 - abs(a - b)) for a in hues for b in hues) > 40:
         return None  # more than one colour: the cover's own
     hue = coloured[0]["hue"]
-    if hue >= 290 or hue <= 60:
+    if hue >= 330 or hue <= 20:
         return {"hue": COMPANION_WARM, "sat": 100}
-    return {"hue": (hue + 25) % 360, "sat": 100}
+    # Any other single colour (a yellow, an orange, a green): no companion; the cover's own
+    # colour and its shades, as Apple's background keeps a yellow cover warm.
+    return None
 
 
 def cover_tint(pixels: list):
