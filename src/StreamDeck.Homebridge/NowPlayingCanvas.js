@@ -1074,6 +1074,16 @@ function pickGlyph(ctx, kind, x, y, s, color, one) {
         ctx.stroke();
         head(x + s, y + s * 0.22, 1);
         head(x + s, y + s * 0.78, 1);
+    } else if (kind === "autoplay") {
+        // Infinity, as Apple Music's AutoPlay button.
+        ctx.beginPath();
+        const cx = x + s * 0.5, cy = y + s * 0.5, a = s * 0.46, b = s * 0.22;
+        for (let t = 0; t <= Math.PI * 2 + 0.01; t += 0.1) {
+            const d = 1 + Math.sin(t) * Math.sin(t);
+            const px = cx + (a * Math.cos(t)) / d, py = cy + (b * 2 * Math.sin(t) * Math.cos(t)) / d;
+            if (t === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
     } else {
         ctx.beginPath();
         ctx.moveTo(x + s * 0.1, y + s * 0.62);
@@ -1099,7 +1109,8 @@ function pickGlyph(ctx, kind, x, y, s, color, one) {
 /**
  * Long touch: Shuffle and Repeat, the picked one ringed; each shows its state now (ON / OFF,
  * OFF / ALL / ONE). Turn to pick, tap or press to change it.
- * model: { title, rows: [{ kind: "shuffle" | "repeat", name, value, on, picked, available }], message }
+ * model: { title, rows: [{ kind: "shuffle" | "repeat" | "autoplay", name, value, on, picked, available,
+ *   statusOnly }], message } (AutoPlay is shown only: the Apple TV takes no command for it)
  */
 export function renderPicker(model) {
     const [canvas, ctx] = newCanvas(200, 100);
@@ -1112,8 +1123,12 @@ export function renderPicker(model) {
         return canvas.toDataURL("image/png");
     }
     const h = 30;
+    // Two rows show at once: the list scrolls so the picked one is in view.
+    const picked = Math.max(0, model.rows.findIndex((r) => r.picked));
+    const first = Math.min(Math.max(0, picked - 1), Math.max(0, model.rows.length - 2));
     model.rows.forEach((r, i) => {
-        const y = 20 + i * (h + 2);
+        if (i < first || i > first + 1) return;
+        const y = 20 + (i - first) * (h + 2);
         roundedPath(ctx, 6, y, 188, h - 2, 8);
         ctx.fillStyle = r.picked ? "rgba(255,55,95,0.22)" : "rgba(255,255,255,0.07)";
         ctx.fill();
@@ -1137,8 +1152,14 @@ export function renderPicker(model) {
         ctx.fillText(text, 186 - w / 2, y + 18);
         ctx.textAlign = "left";
     });
+    // Scroll marks: more rows above or below.
+    ctx.fillStyle = "rgba(255,255,255,0.5)";
+    if (first > 0) drawText(ctx, "▲", 186, 13, 10, `9px ${FONT}`, "rgba(255,255,255,0.5)");
+    if (first + 2 < model.rows.length) drawText(ctx, "▼", 186, 96, 10, `9px ${FONT}`, "rgba(255,255,255,0.5)");
+    const pickedRow = model.rows[picked] || {};
     ctx.textAlign = "center";
-    drawText(ctx, "Turn to pick · tap to change", 100, 96, 188, `600 10px ${FONT}`, PICK_ACCENT);
+    drawText(ctx, pickedRow.statusOnly ? "Status only · set it on the Apple TV" : "Turn to pick · tap to change",
+        100, 96, 170, `600 10px ${FONT}`, PICK_ACCENT);
     ctx.textAlign = "left";
     return canvas.toDataURL("image/png");
 }

@@ -674,6 +674,13 @@ let private npCanRepeat(info: obj) : bool = jsNative
 [<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
 let private npPickAppOf(info: obj) : string = jsNative
 
+/// AutoPlay as the helper reads it ("on", "off"; "" unknown). Shown only: not settable remotely.
+[<Emit("(typeof ($0 || {}).autoplay === 'string' ? $0.autoplay : '')")>]
+let private npAutoplayOf(info: obj) : string = jsNative
+
+/// The picker's rows: Shuffle, Repeat and AutoPlay (the last a status only).
+let private npPickRows = 3
+
 /// Shuffle and repeat now: a change just sent wins until the helper reports it (4 s at most).
 let private npShuffleRepeat (context: string) (info: obj) =
     let shuffle = npShuffleOf info
@@ -731,6 +738,19 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
                     on = (repeat = "all" || repeat = "one")
                     picked = (index = 1)
                     available = canRepeat
+                |}
+                box {|
+                    kind = "autoplay"
+                    name = "AutoPlay"
+                    value =
+                        (match npAutoplayOf info with
+                         | "on" -> "ON"
+                         | "off" -> "OFF"
+                         | _ -> "N/A")
+                    on = (npAutoplayOf info = "on")
+                    picked = (index = 2)
+                    available = (npAutoplayOf info <> "")
+                    statusOnly = true
                 |}
             |]
         |}
@@ -7789,8 +7809,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             let index, _ = npPick[event.context]
 
                             let index =
-                                if payload.ticks > 0 then 1
-                                elif payload.ticks < 0 then 0
+                                if payload.ticks > 0 then min (npPickRows - 1) (index + 1)
+                                elif payload.ticks < 0 then max 0 (index - 1)
                                 else index
 
                             npPick[event.context] <- (index, DateTime.Now.AddSeconds npPickSeconds)

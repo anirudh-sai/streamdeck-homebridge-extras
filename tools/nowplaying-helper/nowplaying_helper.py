@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.57.1"
+HELPER_VERSION = "1.57.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -395,7 +395,15 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             "repeat": None if repeat is None else {RepeatState.Off: "off", RepeatState.All: "all", RepeatState.Track: "one"}.get(repeat),
             "canShuffle": self.available(FeatureName.SetShuffle),
             "canRepeat": self.available(FeatureName.SetRepeat),
+            # AutoPlay (read only: the Apple TV takes no command for it from a remote).
+            "autoplay": self._autoplay(),
         }
+
+    def _autoplay(self):
+        info = queue_end_info(self.atv)
+        if info is None or info[0] is None:
+            return None
+        return "on" if info[0] == QUEUE_END_AUTOPLAY else "off"
 
 
 def load_credentials(args) -> dict:

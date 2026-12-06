@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.49.0.0] - 2026-12-06
+
+- Now Playing: the Shuffle / Repeat picker (a long touch on the dial) is a scrolling list with a third row, AutoPlay, showing whether Apple Music will keep playing similar music when the queue ends (status only: the Apple TV does not accept this setting from a remote)
+- Album colours (helper 1.57.2): the strip draws the cover left to right as a gradient, behind the monitor the main canvas, the legs the cover's edges top to bottom, the run under the desk and the table front an underglow, the floor light a second colour of its own; every segment at full brightness; only the cover's own colours (or ones next to them), with one-colour covers shaded from deep to light; accents as single-segment spots at the saved places nearest where they sit on the cover; deep dark colours (a navy) read as colour, near-greys (a black cover's faint cast) as neutral; a correction for strips that show yellows as orange
+- Power supply on the table strip (helper 1.56.0): while the supply is out, the segment at a saved place glows red (the rest of the strip keeps its look, or stays off), green for 10 s once power is back, then the look from before; each change waits for the scene logic to finish
+
 ## [1.48.4.0] - 2026-12-06
 
 - Album colours (helper 1.38.0): strip maps can put segments on legs ("heights", top to floor), which then take the cover's left or right edge from top to bottom, framing the desk; a legs calibration pattern; segments off in test patterns are fully dark; named places on the strip ("landmarks") for later features
