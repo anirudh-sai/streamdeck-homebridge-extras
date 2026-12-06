@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.48.2"
+HELPER_VERSION = "1.49.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -749,10 +749,11 @@ class TableAuto:
 STRIP_SEGMENTS = 50  # the light strip's segments (numbered 0-49)
 ALBUM_HOLD_SECONDS = 30  # paused: the album colours stay this long, then the scene's look
 ALBUM_SETTLE_SECONDS = 1.0  # a new cover is used once it has stayed this long (skipping)
-ALBUM_MIN_GAP_SECONDS = 2.5  # at most one change to the light this often
+ALBUM_MIN_GAP_SECONDS = 1.5  # at most one change to the light this often
 ALBUM_SIZE = 48  # the cover is read at this size (pixels a side)
 ALBUM_DRIFT_SECONDS = 4  # the gradient's slow sway: one small step this often
 ALBUM_DRIFT_SWING = 0.12  # how far it sways (of the desk's width), either way
+ALBUM_MOTION = False  # the glow moves (sway, wave, eased changes); off: still, a new cover at once
 ALBUM_DRIFT_PERIOD = 120  # seconds for a full swing back and forth
 
 
@@ -1124,8 +1125,9 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         else:
             c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.4, 0.9)
             # A slow wave of brightness along the run under the desk.
-            wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
-            c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
+            if ALBUM_MOTION:
+                wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
+                c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
     fill_empty(by_segment, palette, pixels)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
@@ -1881,6 +1883,8 @@ class AlbumLight:
         (a full swing in about two minutes); sent only when a segment changes."""
         import math
 
+        if not ALBUM_MOTION:
+            return  # a still glow: it changes only with the cover
         field = self.fields.get(cover)
         if not self.palettes.get(cover) or now - self.drift_at < ALBUM_DRIFT_SECONDS or now - self.last_change < ALBUM_MIN_GAP_SECONDS:
             return
@@ -1972,7 +1976,7 @@ class AlbumLight:
             self.fields[cover] = field
         self.drift_at = now
         states = self._states(palette, field)
-        if self.active and self.sent_states:
+        if ALBUM_MOTION and self.active and self.sent_states:
             # A new cover while the glow is on: a first step toward it, the drift eases the rest.
             states = ease_states(self.sent_states, states, EASE_NEW_COVER)
         self.sent_states = states
