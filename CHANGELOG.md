@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.45.3.0] - 2026-12-06
+
+- Sensors power supply key redesigned as a solid dark card: a bolt badge (green / red) with "Mains", the state large (On / Power cut), how long, and the last cut
+
 ## [1.45.2.0] - 2026-12-06
 
 - Smart Panel: once Now Playing gives up its dial (the existing timeouts), it stays on one key (the whole cover; a press plays / pauses) for as long as the Apple TV still reports media, until it shows nothing playing; everything before that is unchanged

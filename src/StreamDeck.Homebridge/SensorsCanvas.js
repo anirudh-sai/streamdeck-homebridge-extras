@@ -504,22 +504,34 @@ export function renderSupplyDial(model) {
 
 export function renderSupplyKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
-    ctx.textAlign = "center";
-    if (model.on == null) {
-        keyTile(ctx, false, ACCENT);
-        fittedText(ctx, model.title, 72, 52, "600", 18, 11, 124, "#d0d0d0");
-        fittedText(ctx, "Not known", 72, 88, "bold", 18, 11, 124, GREY);
+    // A solid dark card (reads on any wallpaper), as an iOS widget: an icon badge and the
+    // label at the top, the state large in its colour, how long below, the last cut under it.
+    roundedPath(ctx, 4, 4, 136, 136, 24);
+    ctx.fillStyle = "rgba(22,22,24,0.94)";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(255,255,255,0.10)";
+    ctx.stroke();
+    const known = model.on != null;
+    const color = !known ? GREY : model.on ? "#30d158" : "#ff453a";
+    // Badge: the bolt in white on a filled circle.
+    ctx.beginPath();
+    ctx.arc(30, 30, 15, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    boltIcon(ctx, 30, 30, 18, "#ffffff");
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `600 15px ${FONT}`;
+    ctx.fillStyle = "#a1a1a6";
+    ctx.fillText("Mains", 52, 36);
+    if (!known) {
+        fittedText(ctx, "Not known", 16, 92, "bold", 24, 12, 114, GREY);
         return canvas.toDataURL("image/png");
     }
-    const color = model.on ? GOOD : ALERT;
-    // A dark backing first, so the green / red reads on a bright wallpaper too.
-    roundedPath(ctx, 6, 6, 132, 132, 20);
-    ctx.fillStyle = "rgba(0,0,0,0.62)";
-    ctx.fill();
-    keyTile(ctx, true, model.on ? GOOD : ALERT);
-    boltIcon(ctx, 72, 32, 40, color);
-    fittedText(ctx, model.on ? "Mains on" : "Power cut", 72, 88, "bold", 26, 12, 124, color);
-    const line = model.since ? (model.on ? `for ${model.since}` : `${model.since} outage`) : "";
-    fittedText(ctx, line, 72, 118, "600", 16, 10, 124, "#cfcfcf");
+    fittedText(ctx, model.on ? "On" : "Power cut", 16, 92, "800", model.on ? 40 : 28, 14, 116, color);
+    const line = model.since ? (model.on ? `for ${model.since}` : `${model.since} so far`) : "";
+    fittedText(ctx, line, 16, 115, "600", 16, 10, 116, "#f2f2f7");
+    if (model.on && model.lastOutage) fittedText(ctx, `Last cut ${model.lastOutage}`, 16, 133, "600", 12, 9, 116, "#8e8e93");
     return canvas.toDataURL("image/png");
 }
