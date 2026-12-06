@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.49.2"
+HELPER_VERSION = "1.49.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1317,16 +1317,21 @@ NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover sta
 NEUTRAL_LEVEL = 0.3  # white and grey glow at this share (a grey cover is a soft background)
 
 
+LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 238), (250, 250)]
+
+
 def led_hue(hue: float) -> int:
-    """A screen hue as the lights' hue: their LEDs show greens to blues bluer than a screen does
-    (a teal green comes out cyan), so hues from yellow-green to blue are drawn toward green."""
+    """A screen hue as the lights' hue: the LEDs show teals and blues differently from a screen."""
     h = hue % 360
     if h >= 340 or h <= 10:
         # Reds as pure red (a screen's slightly blue reds show as pink on the LEDs).
         h = 0
-    if 100 <= h <= 230:
-        t = (h - 100) / 130
-        h = 100 + 130 * t ** 1.35
+    # Measured against the desk: teal greens show bluer than on a screen (drawn toward green),
+    # and sky to royal blues show cyan (drawn toward deep blue).
+    for (a0, b0), (a1, b1) in zip(LED_HUES, LED_HUES[1:]):
+        if a0 <= h <= a1:
+            h = b0 + (b1 - b0) * (h - a0) / (a1 - a0)
+            break
     return round(h) % 360
 
 
