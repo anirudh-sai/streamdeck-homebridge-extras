@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.0"
+HELPER_VERSION = "1.59.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1483,6 +1483,40 @@ LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover 
 BACK_SHARE_MIN = 0.2  # a main colour with this share of the cover gets its share of the back run
 
 
+def share_under(by_segment: dict, palette: list, pixels: list, positions: dict, upper: set, heights: dict) -> None:
+    """Under the desk the cover's two main colours take about their shares too: the segments
+    whose part of the cover (its lower part, at their place across) holds most of a colour short
+    of its share take that colour, so it sits where it is on the cover."""
+    under = [g for g in positions if g not in upper and g not in heights and g in by_segment]
+    mains = sorted((c for c in palette if c["sat"] > 0 and not c.get("accent")), key=lambda c: -c["weight"])
+    if len(under) < 4 or len(mains) < 2:
+        return
+
+    def near(h, k):
+        return min(abs(h - k), 360 - abs(h - k)) < 25
+
+    for col in mains[:2]:
+        want = round(col["weight"] * len(under))
+        have = [g for g in under if by_segment[g]["sat"] > 0 and near(by_segment[g]["hue"], col["hue"])]
+        if len(have) >= want or col["weight"] < BACK_SHARE_MIN:
+            continue
+        # How much of this colour the cover holds at each place (its lower part, a narrow column).
+        score = {}
+        for g in under:
+            x = positions[g]
+            hit = total = 0
+            for px, py, h, s_, v in pixels:
+                if py >= 0.35 and abs(px - x) <= 0.1:
+                    total += 1
+                    if s_ >= 0.25 and v >= 0.1 and near(h, col["hue"]):
+                        hit += 1
+            score[g] = hit / total if total else 0
+        src = dict(by_segment[have[0]]) if have else {"hue": col["hue"], "sat": col["sat"], "v": 100}
+        for g in sorted((g for g in under if g not in have), key=lambda g: -score[g])[:want - len(have)]:
+            if score[g] > 0.3:
+                by_segment[g] = dict(src)
+
+
 def share_back(by_segment: dict, palette: list, positions: dict, upper: set, landmarks: dict = None) -> None:
     """Behind the monitor each main colour takes about its share of the cover (as the Apple TV's
     own background spreads it): a colour short of its share grows outwards from where it is (or
@@ -1769,6 +1803,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         ensure_colours(by_segment, palette, positions, upper, heights)
         companion_share(by_segment, palette, positions, upper, heights)
         share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
+        share_under(by_segment, palette, pixels, positions, upper, heights)
         blend_back(by_segment, positions, upper, heights)
         vary_legs(by_segment, palette, positions, heights)
         widen_leg_spots(by_segment, heights)
