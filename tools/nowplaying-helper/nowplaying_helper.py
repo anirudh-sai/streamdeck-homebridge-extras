@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.40.0"
+HELPER_VERSION = "1.41.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1025,6 +1025,18 @@ def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
 
     if not palette:
         return {"hue": 0, "sat": 0}
+    if palette and all(c.get("anchor") is not None for c in palette):
+        # Colours pinned to the desk's places: they stay there, their borders breathing a little
+        # side to side (neighbouring places move opposite ways).
+        sway = angle / BLOB_SWIRL if BLOB_SWIRL else 0.0
+        weights, total = [], 0.0
+        for c in palette:
+            cx = c["x"] + ANCHOR_SWAY * sway * (1 if c["anchor"] % 2 else -1)
+            d2 = (x - cx) ** 2 + ((y - c["y"]) * ANCHOR_HEIGHT) ** 2
+            w = math.exp(-d2 / (2 * BLOB_SIZE * BLOB_SIZE)) ** 4
+            weights.append(w)
+            total += w
+        return _two_colours(palette, weights, total)
     cos_a, sin_a = math.cos(angle), math.sin(angle)
     # The colours' places spread out to fill the desk (their directions from the centre kept):
     # covers often have their colours near the middle, which would blend them all together.
@@ -1046,6 +1058,12 @@ def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
         w = (max(c["weight"], 0.1) * math.exp(-d2 / (2 * reach * reach))) ** 4
         weights.append(w)
         total += w
+    return _two_colours(palette, weights, total)
+
+
+def _two_colours(palette: list, weights: list, total: float) -> dict:
+    """The colour where the two strongest glows meet: close hues blend, contrasting ones each keep
+    their own colour and dim toward the border."""
     order = sorted(range(len(palette)), key=lambda i: -weights[i])
     i = order[0]
     first = palette[i]
@@ -1069,6 +1087,45 @@ def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
     # Contrasting hues never mix (orange and blue would make magenta): each keeps its own colour
     # and dims toward the border, as Apple's backgrounds go dark between their colours.
     return {"hue": first["hue"], "sat": first["sat"], "v": round(15 + 85 * (1 - 2 * share) ** 0.7)}
+
+
+ANCHOR_SWAY = 0.05  # how far the borders between pinned colours move side to side (of the desk)
+ANCHOR_HEIGHT = 0.6  # height counts less than width when finding a segment's nearest place
+
+
+def desk_anchors(landmarks: dict, positions: dict, heights: dict, upper: set) -> list:
+    """The desk's places colours are pinned to: the saved landmarks (Stream Deck, IR blaster, phone
+    stand, charger ..) where they are on the desk, and the foot of each leg."""
+    places = []
+    for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0.5)):
+        if seg not in positions:
+            continue
+        y = (0.3 + 0.7 * heights[seg]) if seg in heights else 0.2 if seg in upper else 0.6
+        places.append((name, positions[seg], y))
+    if places:
+        # And the ends of the run under the desk, so its far ends have colours of their own.
+        places += [("left leg", 0.0, 1.0), ("right leg", 1.0, 1.0), ("under left", 0.1, 0.6), ("under right", 0.9, 0.6)]
+    return places
+
+
+def anchor_palette(palette: list, places: list) -> list:
+    """The cover's colours pinned to the desk's places: biggest colour first, each to the free place
+    nearest where it is on the cover; places left over take the nearest colour, so every place,
+    and so every segment, has a colour, and the borders between colours fall between the places."""
+    import math
+
+    if not palette or not places:
+        return []
+    colours = sorted(palette, key=lambda c: -c["weight"])[: len(places)]
+    dist = lambda c, p: math.hypot(c["x"] - p[1], (c.get("y", 0.5) - p[2]) * ANCHOR_HEIGHT)
+    owner, free = {}, list(range(len(places)))
+    for c in colours:
+        i = min(free, key=lambda k: dist(c, places[k]))
+        owner[i] = c
+        free.remove(i)
+    for i in free:
+        owner[i] = min(colours, key=lambda c: dist(c, places[i]) / (0.6 + c["weight"]))
+    return [dict(owner[i], x=places[i][1], y=places[i][2], anchor=i, place=places[i][0]) for i in sorted(owner)]
 
 
 def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle: float = 0.0,
@@ -1265,6 +1322,7 @@ class AlbumLight:
         self.sent_states = None
         self.drift_at = 0.0
         self.test_shown = None  # the test pattern on the light (its file's text)
+        self.pinned_logged = None
 
     def _positions(self) -> dict:
         """strip-map.json "positions": segment -> 0 (left) to 1 (right) from the seat."""
@@ -1287,10 +1345,23 @@ class AlbumLight:
         except (OSError, ValueError, AttributeError):
             return set()
 
+    def _landmarks(self) -> dict:
+        """strip-map.json "landmarks": name -> segment (Stream Deck, IR blaster, phone stand ..)."""
+        try:
+            return {str(k): int(v) for k, v in (json.loads(self.map_file.read_text()).get("landmarks") or {}).items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
     def _states(self, palette: list, field=None, phase: float = 0.0) -> list:
         positions = self._positions()
         if positions:
-            return blob_states(palette, positions, self._heights(), self._upper(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
+            heights, upper = self._heights(), self._upper()
+            places = desk_anchors(self._landmarks(), positions, heights, upper)
+            pinned = anchor_palette(palette, places)
+            if pinned and pinned != self.pinned_logged:
+                self.pinned_logged = pinned
+                LOG.info("Table light: colours at %s", ", ".join(f"{c['place']} h{c['hue']}" for c in pinned))
+            return blob_states(pinned or palette, positions, heights, upper, phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
         return placed_states(palette, positions) if positions else strip_states(palette, self._rows())
 
     def _rows(self) -> list:
