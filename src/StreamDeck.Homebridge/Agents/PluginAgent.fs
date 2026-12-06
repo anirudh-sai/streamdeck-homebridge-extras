@@ -3028,6 +3028,24 @@ let private resetScene (state: PluginInnerState) (context: string) =
         state.replyAgent.Post <| PluginCommand.ShowAlert context
         state
 
+/// Reset the current scene, as the Home app's reset scenes do: with Sleep on (bedtime), the delay
+/// on and Scene persist off; otherwise Scene is set and Scene persist off; then the trigger on,
+/// which runs the scene logic again.
+let private resetCurrentScene (state: PluginInnerState) (context: string) (cfg: Domain.SceneConfig) =
+    let sleeping = SceneStatus.isOn state.characteristics cfg.SleepId = Some true
+
+    let state =
+        if sleeping then
+            setSwitch state context cfg.DelayId true
+        else
+            setSwitch state context cfg.SetId false
+
+    let state = setSwitch state context cfg.PersistId false
+
+    match cfg.TriggerId with
+    | Some id -> writeAc state context id "On" 1.0
+    | None -> state
+
 /// Scene Controller: what one button does when pressed or tapped (not Dynamic).
 let private sceneControlPress (state: PluginInnerState) (context: string) =
     match state.sceneActions |> Map.tryFind context, sharedScene state with
@@ -3105,6 +3123,9 @@ let private setScenePick (state: PluginInnerState) (context: string) =
         | "bedroom" ->
             confirm()
             toggleOptional state context cfg.BedroomOffId
+        | "resetscene" ->
+            confirm()
+            resetCurrentScene state context cfg
         | item when Climate.number state.characteristics (item.Substring 6) "On" = Some 1.0 ->
             // Already the scene: no command, straight back to the scene status (SET).
             state

@@ -393,9 +393,11 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     switchSelect all "Scene is set" cfg.SetId (fun id -> change { cfg with SetId = id })
     switchSelect all "Executing" cfg.ExecutingId (fun id -> change { cfg with ExecutingId = id })
     switchSelect all "Trigger" cfg.TriggerId (fun id -> change { cfg with TriggerId = id })
+    switchSelect all "Scene persist" cfg.PersistId (fun id -> change { cfg with PersistId = id })
+    switchSelect all "Bedtime delay" cfg.DelayId (fun id -> change { cfg with DelayId = id })
 
     hint
-        "Scene is set: on once the scene is confirmed. Executing: the lock held while a scene is being set; still on after 30 s means it failed. Trigger: the switch that runs the scene logic. After a failure, a tap (or a dial press) turns Executing and Scene is set off, then the trigger on."
+        "Scene is set: on once the scene is confirmed. Executing: the lock held while a scene is being set; still on after 30 s means it failed. Trigger: the switch that runs the scene logic. After a failure, a tap (or a dial press) turns Executing and Scene is set off, then the trigger on. Reset scene (last in the Scene Controller's picker): with Sleep on, Bedtime delay on and Scene persist off, then the trigger on; with Sleep off, Scene is set and Scene persist off, then the trigger on."
 
     heading "Power and bedroom"
 

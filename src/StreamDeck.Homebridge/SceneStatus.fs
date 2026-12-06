@@ -501,6 +501,9 @@ let pickItems(cfg: Domain.SceneConfig) = [|
         "bedroom"
     for s in cfg.Scenes do
         "scene:" + s.Id
+    // Reset the current scene (runs the scene logic again), last.
+    if cfg.TriggerId.IsSome then
+        "resetscene"
 |]
 
 /// The scene switch that is on, as an index into pickItems.
@@ -619,6 +622,11 @@ let pickModel
             // What setting it does (the Bedroom Off switch is on while the lights are off).
             | Some true -> "Bedroom on"
             | _ -> "Bedroom off"
+        elif item = "resetscene" then
+            if isOn characteristics cfg.SleepId = Some true then
+                "Reset bedtime"
+            else
+                "Reset scene"
         else
             cfg.Scenes
             |> Array.tryFind(fun s -> "scene:" + s.Id = item)
