@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.58.0"
+HELPER_VERSION = "1.58.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1476,6 +1476,30 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
             by_segment[g] = {"hue": round(lo + (hi - lo) * t) % 360, "sat": sat, "v": 100}
 
 
+LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
+
+
+def vary_legs(by_segment: dict, palette: list, positions: dict, heights: dict) -> None:
+    """A leg that came out all the cover's main colour (its edge plain, as a black sky) is no
+    layer of its own: its top takes the cover's second main colour, the floor end keeps the main
+    one, so the legs frame the desk in the cover's two colours."""
+    main = [c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0 and not c.get("accent")]
+    if len(main) < 2 or main[1]["weight"] < 0.12:
+        return
+
+    def near(a, b):
+        return min(abs(a - b), 360 - abs(a - b)) < 30
+
+    for left in (True, False):
+        leg = [g for g in heights if (positions[g] < 0.5) == left]
+        coloured = [g for g in leg if by_segment[g]["sat"] > 0]
+        if not leg or len(coloured) < len(leg) or not all(near(by_segment[g]["hue"], main[0]["hue"]) for g in leg):
+            continue
+        for g in leg:
+            if heights[g] <= LEG_SECOND_SHARE:
+                by_segment[g] = {"hue": main[1]["hue"], "sat": main[1]["sat"], "v": 100}
+
+
 def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> None:
     """The run behind the monitor as a gradient: each segment mixed with its neighbours (by colour
     on the colour wheel), so the cover's colours flow into each other instead of sitting in
@@ -1572,6 +1596,13 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             # The cover's very edge (a stripe down its side shows on that leg).
             x0, x1 = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
+            # A black or white edge (space, a border): the nearest colour inwards at that height,
+            # so the leg still follows the cover top to bottom rather than taking its main colour.
+            step = 0
+            while c.get("empty") and step < 5:
+                step += 1
+                shift = step * 0.08 * (1 if x < 0.5 else -1)
+                c = map_colour(pixels, palette, x0 + shift, x1 + shift, y - 0.12, y + 0.12)
         elif seg in upper:
             # The cover's upper part at that place across it (where its picture mostly is).
             c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, BACK_DEPTH)
@@ -1586,6 +1617,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     ensure_colours(by_segment, palette, positions, upper, heights)
     companion_share(by_segment, palette, positions, upper, heights)
     blend_back(by_segment, positions, upper, heights)
+    vary_legs(by_segment, palette, positions, heights)
     shade_gradient(by_segment, pixels, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
