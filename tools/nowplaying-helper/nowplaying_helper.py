@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.58.1"
+HELPER_VERSION = "1.58.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1479,6 +1479,42 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
 LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
 
+def widen_leg_spots(by_segment: dict, heights: dict) -> None:
+    """A colour that lands on a single segment of a leg (a small patch on the cover's edge) is
+    hard to see on the wall: it takes a neighbouring segment too, so it shows as a patch."""
+    segs = sorted(heights)
+    runs, run = [], []
+    for g in segs:
+        # A run ends where the strip jumps, or turns (down a leg, then back up it).
+        turns = len(run) >= 2 and (heights[g] - heights[run[-1]]) * (heights[run[-1]] - heights[run[-2]]) <= 0
+        if run and (g != run[-1] + 1 or turns):
+            runs.append(run)
+            run = []
+        run.append(g)
+    if run:
+        runs.append(run)
+
+    def far(a, b):
+        if (a["sat"] == 0) != (b["sat"] == 0):
+            return True
+        return a["sat"] > 0 and min(abs(a["hue"] - b["hue"]), 360 - abs(a["hue"] - b["hue"])) >= 30
+
+    for run in runs:
+        run = sorted(run, key=lambda g: heights[g])  # top to floor
+        src = {g: dict(by_segment[g]) for g in run}
+        for i, g in enumerate(run):
+            prev = src[run[i - 1]] if i > 0 else None
+            nxt = src[run[i + 1]] if i + 1 < len(run) else None
+            if prev is None or nxt is None or not (far(src[g], prev) and far(src[g], nxt)):
+                continue  # (an end segment, or part of a patch already)
+            # Into the neighbour that is not itself part of a patch of its own.
+            j = i + 1
+            after = src[run[i + 2]] if i + 2 < len(run) else None
+            if after is not None and not far(nxt, after):
+                j = i - 1
+            by_segment[run[j]] = dict(src[g])
+
+
 def vary_legs(by_segment: dict, palette: list, positions: dict, heights: dict) -> None:
     """A leg that came out all the cover's main colour (its edge plain, as a black sky) is no
     layer of its own: its top takes the cover's second main colour, the floor end keeps the main
@@ -1618,6 +1654,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     companion_share(by_segment, palette, positions, upper, heights)
     blend_back(by_segment, positions, upper, heights)
     vary_legs(by_segment, palette, positions, heights)
+    widen_leg_spots(by_segment, heights)
     shade_gradient(by_segment, pixels, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
