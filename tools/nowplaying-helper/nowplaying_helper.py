@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.35.0"
+HELPER_VERSION = "1.36.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -750,7 +750,10 @@ STRIP_SEGMENTS = 50  # the light strip's segments (numbered 0-49)
 ALBUM_HOLD_SECONDS = 30  # paused: the album colours stay this long, then the scene's look
 ALBUM_SETTLE_SECONDS = 1.0  # a new cover is used once it has stayed this long (skipping)
 ALBUM_MIN_GAP_SECONDS = 2.5  # at most one change to the light this often
-ALBUM_SIZE = 40  # the cover is read at this size (pixels a side)
+ALBUM_SIZE = 48  # the cover is read at this size (pixels a side)
+ALBUM_DRIFT_SECONDS = 4  # the gradient's slow sway: one small step this often
+ALBUM_DRIFT_SWING = 0.12  # how far it sways (of the desk's width), either way
+ALBUM_DRIFT_PERIOD = 120  # seconds for a full swing back and forth
 
 
 def _is_apple_music(app_id) -> bool:
@@ -759,7 +762,12 @@ def _is_apple_music(app_id) -> bool:
 
 
 def _cover_pixels(data: bytes):
-    """The cover as [(x 0-1, r, g, b)], through macOS sips (JPEG / PNG -> small BMP)."""
+    """The cover as [(x 0-1, r, g, b)]."""
+    return [(x, r, g, b) for x, _, r, g, b in _cover_pixels_xy(data)]
+
+
+def _cover_pixels_xy(data: bytes):
+    """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], through macOS sips (-> small BMP)."""
     import subprocess
     import tempfile
 
@@ -779,11 +787,14 @@ def _cover_pixels(data: bytes):
         raise ValueError(f"unexpected BMP depth {bpp}")
     stride = (width * step + 3) & ~3
     pixels = []
-    for row in range(abs(height)):
+    rows = abs(height)
+    for row in range(rows):
         base = offset + row * stride
+        # BMP rows run bottom up unless the height is negative.
+        y = (row + 0.5) / rows if height < 0 else 1 - (row + 0.5) / rows
         for col in range(width):
             b, g, r = bmp[base + col * step: base + col * step + 3]
-            pixels.append(((col + 0.5) / width, r, g, b))
+            pixels.append(((col + 0.5) / width, y, r, g, b))
     return pixels
 
 
@@ -811,13 +822,13 @@ def _hsv(r, g, b):
     return h * 360, s, v
 
 
-def cover_palette(data: bytes, most: int = 6) -> list:
+def cover_palette(data: bytes, most: int = 8) -> list:
     """The cover's dominant colours, as light colours: [{hue, sat, weight, x}], 3-6 of them
     (fewer only when the cover has fewer), x being where the colour sits across the cover."""
     pixels = _cover_pixels(data)
     points = [(_lab(r, g, b), x, (r, g, b)) for x, r, g, b in pixels]
     # k-means in Lab, started from spread-out pixels (deterministic: the same cover, the same colours).
-    k = 8
+    k = 10
     centres = [points[0][0]]
     while len(centres) < k:
         far = max(points, key=lambda p: min(sum((a - c) ** 2 for a, c in zip(p[0], cen)) for cen in centres))
@@ -898,6 +909,96 @@ def cover_palette(data: bytes, most: int = 6) -> list:
             "x": c["x"],
         }
         for c in merged
+    ]
+
+
+FIELD_BANDS = 16  # the cover is read in this many columns, for each half
+
+
+def _light_colour(r, g, b):
+    """An RGB colour as the strip shows it best: full saturation for real colours."""
+    h, s_, v = _hsv(r, g, b)
+    if s_ >= 0.4:
+        sat = 100
+    elif s_ >= 0.2:
+        sat = round(70 + (s_ - 0.2) / 0.2 * 30)
+    else:
+        sat = 0  # grey and white: white light
+    return {"hue": round(h) % 360, "sat": sat}
+
+
+def _band_colour(pixels):
+    """A column's colour: its strongest hue (pixels weighted by how vivid they are, sorted into
+    30° slices so different hues are never averaged into mud); white when it has none."""
+    slices = {}
+    for r, g, b in pixels:
+        h, s_, v = _hsv(r, g, b)
+        score = s_ * v
+        if s_ >= 0.2 and v >= 0.12:
+            key = int(h // 30) % 12
+            entry = slices.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+            entry[0] += score
+            entry[1] += r * score
+            entry[2] += g * score
+            entry[3] += b * score
+    if slices:
+        best = max(slices.values(), key=lambda e: e[0])
+        # A column with only a trace of colour in a mostly light area: white.
+        if best[0] >= 0.04 * len(pixels):
+            return _light_colour(best[1] / best[0], best[2] / best[0], best[3] / best[0])
+    bright = [p for p in pixels if max(p) >= 140]
+    return {"hue": 0, "sat": 0} if len(bright) >= 0.3 * len(pixels) else None
+
+
+def cover_field(data: bytes) -> dict:
+    """The cover as two rows of colours ("top" and "bottom" halves), FIELD_BANDS columns each,
+    left to right; columns without colour take their neighbour's."""
+    pixels = _cover_pixels_xy(data)
+    field = {}
+    for half, (y0, y1) in (("top", (0.0, 0.5)), ("bottom", (0.5, 1.0))):
+        bands = []
+        for i in range(FIELD_BANDS):
+            x0, x1 = i / FIELD_BANDS, (i + 1) / FIELD_BANDS
+            bands.append(_band_colour([(r, g, b) for x, y, r, g, b in pixels if x0 <= x < x1 and y0 <= y < y1]))
+        field[half] = bands
+    # Gaps: the nearest coloured column (the other half's when a half has none).
+    for half, other in (("top", "bottom"), ("bottom", "top")):
+        bands = field[half]
+        known = [i for i, c in enumerate(bands) if c]
+        if not known:
+            field[half] = list(field[other])
+            continue
+        field[half] = [c or bands[min(known, key=lambda k: abs(k - i))] for i, c in enumerate(bands)]
+    if not any(field["top"]) and not any(field["bottom"]):
+        field = {"top": [{"hue": 0, "sat": 0}] * FIELD_BANDS, "bottom": [{"hue": 0, "sat": 0}] * FIELD_BANDS}
+    return field
+
+
+def field_states(field: dict, positions: dict, upper: set, phase: float = 0.0, total: int = STRIP_SEGMENTS) -> list:
+    """One colour per segment from the cover field: each segment's place across the desk (shifted
+    by phase, for the slow drift) picks between the two nearest columns, blended; the upper run
+    takes the cover's top half, the rest its bottom half."""
+    by_segment = {}
+    for seg, x in positions.items():
+        bands = field["top" if seg in upper else "bottom"]
+        if not bands or not bands[0]:
+            continue
+        at = min(max(x + phase, 0.0), 1.0) * (len(bands) - 1)
+        i = min(int(at), len(bands) - 2) if len(bands) > 1 else 0
+        t = at - i
+        a, b = bands[i], bands[min(i + 1, len(bands) - 1)]
+        if a["sat"] == 0 or b["sat"] == 0:
+            c = dict(a if t < 0.5 else b)
+            c["sat"] = round(a["sat"] + (b["sat"] - a["sat"]) * t)
+            c["hue"] = (a if a["sat"] else b)["hue"]
+        else:
+            c = _mix(a, b, t)
+        by_segment[seg] = c
+    if not by_segment:
+        return []
+    return [
+        [c["hue"], c["sat"], 100, 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
 
 
@@ -1017,6 +1118,9 @@ class AlbumLight:
         self.paused_since = None
         self.last_change = 0.0
         self.palettes = {}  # artwork id -> palette
+        self.fields = {}  # artwork id -> cover field
+        self.sent_states = None
+        self.drift_at = 0.0
         self.test_shown = None  # the test pattern on the light (its file's text)
 
     def _positions(self) -> dict:
@@ -1027,8 +1131,16 @@ class AlbumLight:
         except (OSError, ValueError, AttributeError):
             return {}
 
-    def _states(self, palette: list) -> list:
+    def _upper(self) -> set:
+        try:
+            return {int(seg) for seg in json.loads(self.map_file.read_text()).get("upper") or []}
+        except (OSError, ValueError, AttributeError):
+            return set()
+
+    def _states(self, palette: list, field=None, phase: float = 0.0) -> list:
         positions = self._positions()
+        if field and positions:
+            return field_states(field, positions, self._upper(), phase)
         return placed_states(palette, positions) if positions else strip_states(palette, self._rows())
 
     def _rows(self) -> list:
@@ -1170,6 +1282,26 @@ class AlbumLight:
             LOG.warning("Table light: test pattern failed: %s", exc)
         return True
 
+    async def _drift(self, plug_session, table, light, cover, now) -> None:
+        """The slow sway: every ALBUM_DRIFT_SECONDS the gradient shifts a little, back and forth
+        (a full swing in about two minutes); sent only when a segment changes."""
+        import math
+
+        field = self.fields.get(cover)
+        if not field or now - self.drift_at < ALBUM_DRIFT_SECONDS or now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+            return
+        self.drift_at = now
+        phase = ALBUM_DRIFT_SWING * math.sin(2 * math.pi * now / ALBUM_DRIFT_PERIOD)
+        states = self._states(self.palettes.get(cover) or [], field, phase)
+        if not states or states == self.sent_states:
+            return
+        try:
+            if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
+                self.sent_states = states
+                self.last_change = now
+        except Exception as exc:
+            LOG.debug("Table light: drift not sent: %s", exc)
+
     async def step(self, plug_session, table) -> None:
         light = table.setup.get("light")
         if not light:
@@ -1198,7 +1330,10 @@ class AlbumLight:
         cover = st.artwork_id
         if cover != self.cover_seen:
             self.cover_seen, self.cover_since = cover, now
-        if cover == self.applied or now - self.cover_since < ALBUM_SETTLE_SECONDS:
+        if cover == self.applied and self.active:
+            await self._drift(plug_session, table, light, cover, now)
+            return
+        if now - self.cover_since < ALBUM_SETTLE_SECONDS:
             return
         if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
             return
@@ -1213,7 +1348,19 @@ class AlbumLight:
             if len(self.palettes) > 50:
                 self.palettes.clear()
             self.palettes[cover] = palette
-        states = self._states(palette)
+        field = self.fields.get(cover)
+        if field is None:
+            try:
+                field = await asyncio.get_running_loop().run_in_executor(None, cover_field, st.artwork[0])
+            except Exception as exc:
+                LOG.info("Table light: cover field not read: %s", exc)
+                field = None
+            if len(self.fields) > 50:
+                self.fields.clear()
+            self.fields[cover] = field
+        self.drift_at = now
+        states = self._states(palette, field)
+        self.sent_states = states
         if not states:
             return
         self.last_change = now
@@ -1241,7 +1388,8 @@ class AlbumLight:
                 self.active = True
                 self.applied = cover
                 LOG.info(
-                    "Table light: album colours %s",
+                    "Table light: album glow, %d colours across the strip; cover colours %s",
+                    len({(st_[0], st_[1]) for st_ in states}),
                     ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
                 )
         except Exception as exc:

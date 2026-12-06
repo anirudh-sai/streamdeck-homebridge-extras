@@ -269,3 +269,9 @@ with `{"extra": [{"name": "<light name>", "colour": 1}, ...]}` (1: the cover's m
 next, ...). Lights that are off are left alone. Every light the album colours change is put back
 as it was when they end (paused, not Apple Music, the switch off), unless another scene has been
 set meanwhile (its own looks then stay).
+
+The strip is painted like a glow of the cover: the cover is read in 16 columns for each half,
+each column taking its strongest colour; every segment blends between the two columns at its
+place, the "upper" segments of the map (`"upper": [..]`) from the cover's top half, the rest
+from its bottom half; the gradient sways slowly left and right (a small step every 4 s, sent
+only when a segment changes).
