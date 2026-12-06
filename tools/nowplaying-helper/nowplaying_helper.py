@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.8"
+HELPER_VERSION = "1.59.9"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -2562,6 +2562,8 @@ def _row_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list
     return states
 
 
+FLOOR_WHITE_SHARE = 0.003  # a one-colour cover with this much white: Footwell a dim white (else off)
+FLOOR_WHITE_LEVEL = 0.4    # .. at this much of its usual level
 UNDER_DISTINCT = 60  # glow colours under the desk this far apart in hue are separate colours
 
 
@@ -2622,6 +2624,14 @@ class AlbumLight:
         self.waiting_logged = None
         self.darkened = set()  # other lights turned off for a dark cover (on again afterwards)
         self.held_logged = None
+        # Lights the glow turned off itself, with their looks before, kept across restarts (so a
+        # restart does not take them for lights someone turned off).
+        self.dark_file = folder / "album-darkened.json"
+        try:
+            kept = json.loads(self.dark_file.read_text())
+            self.kept_dark = {str(k): v for k, v in (kept.get("looks") or {}).items()}
+        except (OSError, ValueError, AttributeError):
+            self.kept_dark = {}
 
     def _positions(self) -> dict:
         """strip-map.json "positions": segment -> 0 (left) to 1 (right) from the seat."""
@@ -2746,6 +2756,17 @@ class AlbumLight:
                 out.append((light, max(1, int(entry.get("colour", 1))), band, level))
         return out
 
+    def _keep_dark(self) -> None:
+        """Saves the lights the glow has turned off, with their looks before it."""
+        try:
+            looks = {k: self.saved.get(k) for k in self.darkened if self.saved.get(k) is not None}
+            if looks:
+                self.dark_file.write_text(json.dumps({"looks": looks}))
+            else:
+                self.dark_file.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError) as exc:
+            LOG.debug("Table light: darkened lights not kept: %s", exc)
+
     async def _hand_back(self, plug_session, table, why) -> None:
         if not self.active:
             return
@@ -2755,6 +2776,7 @@ class AlbumLight:
         LOG.info("Table light: album colours off (%s)", why)
         saved, self.saved = self.saved, {}
         darkened, self.darkened = self.darkened, set()
+        self._keep_dark()
         # Another scene now: it sets its own lights, so nothing is put back over them.
         if scene != self.active_scene or (why == "conditions" and not scene):
             return
@@ -2972,6 +2994,12 @@ class AlbumLight:
                     self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
                 except Exception as exc:
                     LOG.info("Table light: %s look not read: %s", light_id, exc)
+                if self.saved.get(light_id) is None and light_id in self.kept_dark:
+                    # Off only because the glow turned it off (before a restart): its look then.
+                    self.saved[light_id] = self.kept_dark[light_id]
+                    self.darkened.add(light_id)
+                    self._keep_dark()
+            self.kept_dark = {}
         by_weight = sorted(palette, key=lambda c: -c["weight"])
         level = cover_level(palette)
         for light_id, rank, band, extra_level in extras:
@@ -2995,6 +3023,7 @@ class AlbumLight:
                         try:
                             await self.plugs.set_light_on(plug_session, light_id, False)
                             self.darkened.add(light_id)
+                            self._keep_dark()
                             LOG.info("Table light: %s off (the glow under the desk is %d colours)",
                                      self.plugs.lights.get(light_id, {}).get("name", light_id), len(under_hues))
                         except Exception as exc:
@@ -3014,10 +3043,30 @@ class AlbumLight:
                         try:
                             await self.plugs.set_light_on(plug_session, light_id, False)
                             self.darkened.add(light_id)
+                            self._keep_dark()
                             LOG.info("Table light: %s off (the cover's bottom is dark)", light_id)
                         except Exception as exc:
                             LOG.info("Table light: %s not turned off: %s", light_id, exc)
                     continue
+                coloured = [p for p in palette if p["sat"] > 0]
+                if not neutral and len(coloured) == 1:
+                    # A one-colour cover: the floor is not more of it. Its white (a logo, a
+                    # title) as a dim white when it has some; otherwise the floor is off.
+                    px_ = field["pixels"]
+                    white = sum(1 for _x, _y, _h, s_, v in px_ if s_ < 0.15 and v > 0.7) / max(len(px_), 1)
+                    if white < FLOOR_WHITE_SHARE:
+                        if light_id not in self.darkened:
+                            try:
+                                await self.plugs.set_light_on(plug_session, light_id, False)
+                                self.darkened.add(light_id)
+                                self._keep_dark()
+                                LOG.info("Table light: %s off (a one-colour cover)", light_id)
+                            except Exception as exc:
+                                LOG.info("Table light: %s not turned off: %s", light_id, exc)
+                        continue
+                    c = {"hue": 0, "sat": 0}
+                    extra_level = extra_level * FLOOR_WHITE_LEVEL
+                    neutral = True  # (kept white below)
                 front = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
                 other = floor_colour(bottom, front, palette)
                 if neutral:
@@ -3033,6 +3082,7 @@ class AlbumLight:
                 if light_id in self.darkened:
                     await self.plugs.set_light_on(plug_session, light_id, True)
                     self.darkened.discard(light_id)
+                    self._keep_dark()
                 done = await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"],
                                                    round(100 * extra_level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1)))
                 LOG.info("Table light: %s %s", self.plugs.lights.get(light_id, {}).get("name", light_id),
