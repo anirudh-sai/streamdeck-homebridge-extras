@@ -708,7 +708,29 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
         | "" -> "Now Playing"
         | app -> app
 
-    if not canShuffle && not canRepeat then
+    let autoplayRow(picked: bool) =
+        box {|
+            kind = "autoplay"
+            name = "AutoPlay"
+            value =
+                (match npAutoplayOf info with
+                 | "on" -> "ON"
+                 | "off" -> "OFF"
+                 | _ -> "N/A")
+            on = (npAutoplayOf info = "on")
+            picked = picked
+            available = (npAutoplayOf info <> "")
+            statusOnly = true
+        |}
+
+    if not canShuffle && not canRepeat && npAutoplayOf info <> "" then
+        // Shuffle and repeat not offered now: AutoPlay's state alone.
+        box {|
+            title = title
+            message = ""
+            rows = [| autoplayRow true |]
+        |}
+    elif not canShuffle && not canRepeat then
         box {|
             title = title
             rows = [||]
@@ -739,19 +761,7 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
                     picked = (index = 1)
                     available = canRepeat
                 |}
-                box {|
-                    kind = "autoplay"
-                    name = "AutoPlay"
-                    value =
-                        (match npAutoplayOf info with
-                         | "on" -> "ON"
-                         | "off" -> "OFF"
-                         | _ -> "N/A")
-                    on = (npAutoplayOf info = "on")
-                    picked = (index = 2)
-                    available = (npAutoplayOf info <> "")
-                    statusOnly = true
-                |}
+                autoplayRow(index = 2)
             |]
         |}
 

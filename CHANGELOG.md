@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.49.1.0] - 2026-12-06
+
+- Now Playing picker: when the app offers no shuffle or repeat (paused, or an app without them), AutoPlay's status is shown on its own; paused, an app keeps the shuffle and repeat it offered while playing (helper 1.57.3)
+
 ## [1.49.0.0] - 2026-12-06
 
 - Now Playing: the Shuffle / Repeat picker (a long touch on the dial) is a scrolling list with a third row, AutoPlay, showing whether Apple Music will keep playing similar music when the queue ends (status only: the Apple TV does not accept this setting from a remote)
