@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.46.0"
+HELPER_VERSION = "1.46.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -822,6 +822,10 @@ def _hsv(r, g, b):
     return h * 360, s, v
 
 
+ACCENT_HUE_STEP = 30  # accents are found per this many degrees of hue
+ACCENT_SHARE = 0.004  # an accent covers at least this share of the cover
+
+
 def _hotspot(places: list) -> tuple:
     """Where a colour mostly sits on the cover: the middle of its largest patch (on a 3 x 3 grid),
     not the average of all its spots (two spots in opposite corners would average to the middle,
@@ -879,23 +883,33 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "x": sum(c["x"] * c["weight"] for c in whites) / light,
             "y": sum(c["y"] * c["weight"] for c in whites) / light,
         })
-    # Small but strong accents (a logo, a title): kept, as the cover's eye-catchers.
-    strong = [(x, r, g, b, y) for x, y, r, g, b in pixels_xy if _hsv(r, g, b)[1] >= 0.5 and _hsv(r, g, b)[2] >= 0.35]
-    if strong and len(strong) >= 0.004 * len(pixels):
-        hues = [_hsv(r, g, b)[0] for _, r, g, b, _ in strong]
-        # The accent's hue: the mean on the colour wheel.
-        import math
-        ang = math.atan2(sum(math.sin(math.radians(h)) for h in hues), sum(math.cos(math.radians(h)) for h in hues))
+    # Small but strong accents (a sunset, a logo, a title): kept, as the cover's eye-catchers.
+    # Each hue on its own (a big blue sky must not hide a small orange sunset): the strongest
+    # pixels grouped by hue, up to two accents the colours above do not already have.
+    import math
+
+    strong = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
+    strong = [p for p in strong if p[5][1] >= 0.45 and p[5][2] >= 0.4]
+    bins = {}
+    for p in strong:
+        bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
+    added = 0
+    for group in sorted(bins.values(), key=len, reverse=True):
+        if added >= 2 or len(group) < ACCENT_SHARE * len(pixels):
+            break
+        ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
         hue = math.degrees(ang) % 360
-        if not any(c.get("s", 0) >= 0.25 and min(abs(c["hue"] - hue), 360 - abs(c["hue"] - hue)) < 30 for c in vivid):
-            r = sum(p[1] for p in strong) / len(strong)
-            g = sum(p[2] for p in strong) / len(strong)
-            b = sum(p[3] for p in strong) / len(strong)
-            vivid.append({
-                "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
-                "weight": max(0.12, len(strong) / len(pixels)),
-                **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in strong]))),
-            })
+        if any(c.get("s", 0) >= 0.25 and min(abs(c["hue"] - hue), 360 - abs(c["hue"] - hue)) < 30 for c in vivid):
+            continue
+        r = sum(p[1] for p in group) / len(group)
+        g = sum(p[2] for p in group) / len(group)
+        b = sum(p[3] for p in group) / len(group)
+        vivid.append({
+            "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
+            "weight": max(0.12, len(group) / len(pixels)),
+            **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
+        })
+        added += 1
     if not vivid:
         # A dark cover: its colours even when dark (the light shows them bright).
         vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03]
