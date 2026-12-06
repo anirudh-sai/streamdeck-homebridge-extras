@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.2.0] - 2026-12-07
+
+- Blackout: every key and dial strip also goes black while a picked switch is on (scene setup, Screen blackout: Blackout switch, e.g. a room's "off" state); a touch shows them for 30 s, as before
+
 ## [1.50.1.0] - 2026-12-07
 
 - Scene Status (and the Sensors panel's scene page): purple music notes in the top corner while the album glow switch is on, beside the Sleep, wake-up, Work from Home, monitor and Movie Mode icons

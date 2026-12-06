@@ -6568,7 +6568,7 @@ let private smartShare(state: PluginInnerState) =
         |> Async.StartImmediate
     | _ -> ()
 
-/// Blackout: with no one home, or Sleep on and the table light off, every key and strip goes
+/// Blackout: with no one home, the blackout switch on, or Sleep on and the table light off, every key and strip goes
 /// black (Stream Deck's backlight cannot be turned off by a plugin, but black keys look off).
 /// The end of either brings them back; a touch wakes them for 30 s. All from Homebridge.
 let private darkWakeSeconds = 30.0
@@ -6587,6 +6587,7 @@ let private darkCheck(state: PluginInnerState) =
 
     let sleep = active(fun c -> c.SleepId)
     let someoneHome = active(fun c -> c.SomeoneHomeId)
+    let blackoutSwitch = active(fun c -> c.BlackoutId)
 
     // The table light from Homebridge; without one picked, the helper's reading.
     let table =
@@ -6595,7 +6596,9 @@ let private darkCheck(state: PluginInnerState) =
         | None -> tableLightOn
 
     let want =
-        (someoneHome = Some false || sleep = Some true && table = Some false)
+        (someoneHome = Some false
+         || blackoutSwitch = Some true
+         || sleep = Some true && table = Some false)
         && DateTime.Now > darkWakeUntil
 
     if want <> darkOn then
@@ -6606,6 +6609,8 @@ let private darkCheck(state: PluginInnerState) =
         <| PluginCommand.LogMessage(
             if want && someoneHome = Some false then
                 "Blackout: no one home: keys and strips black"
+            elif want && blackoutSwitch = Some true then
+                "Blackout: blackout switch on: keys and strips black"
             elif want then
                 "Blackout: Sleep on, table light off: keys and strips black"
             else

@@ -429,8 +429,11 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
     switchSelect (conditionCandidates model) "Table light" cfg.TableLightHbId (fun id ->
         change { cfg with TableLightHbId = id })
 
+    switchSelect (conditionCandidates model) "Blackout switch" cfg.BlackoutId (fun id ->
+        change { cfg with BlackoutId = id })
+
     hint
-        "Every key and dial strip of the plugin goes black while Someone home is off, or while Sleep is on and the Table light (its Homebridge accessory) is off. A touch shows them for 30 s."
+        "Every key and dial strip of the plugin goes black while Someone home is off, while the Blackout switch is on (e.g. a room's \"off\" state), or while Sleep is on and the Table light (its Homebridge accessory) is off. A touch shows them for 30 s."
 
     heading "Auto On and time of day"
 
