@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.7"
+HELPER_VERSION = "1.55.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1044,6 +1044,10 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
+DEEP_V = 0.012   # a dark pixel this bright or more ..
+DEEP_SAT = 0.5   # .. and this saturated is a deep colour (a navy background), not black
+BLEND_REACH = 110 # colours further apart on the wheel than this never blend
+BACK_BLEND = 2   # the run behind the monitor blends each segment with this many either side
 MAP_MIN_SAT = 55  # a coloured segment's least saturation
 
 
@@ -1070,7 +1074,7 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
         if not (x0 <= x < x1 and y0 <= y < y1):
             continue
         total += 1
-        if v < MAP_DARK:
+        if v < MAP_DARK and not (v >= DEEP_V and s_ >= DEEP_SAT):
             dark += 1
         elif s_ < MAP_GREY:
             grey += 1
@@ -1078,7 +1082,7 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
             b = int(h // 30) % 12
             # By how much of the window a colour covers (a dark blue face counts as much as a
             # bright red background around it), a little more for vivid ones.
-            bins[b] += s_ * (0.4 + v)
+            bins[b] += s_ * (0.9 if v < MAP_DARK else 0.4 + v)  # a deep navy counts as a colour
             members[b].append((h, s_, v))
     if total == 0:
         return {"hue": 0, "sat": 0, "v": 0}
@@ -1245,6 +1249,32 @@ def companion_share(by_segment: dict, palette: list, positions: dict, upper: set
             by_segment[seg] = {"hue": companion["hue"], "sat": companion["sat"], "v": by_segment[seg].get("v", 100)}
 
 
+def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> None:
+    """The run behind the monitor as a gradient: each segment mixed with its neighbours (by colour
+    on the colour wheel), so the cover's colours flow into each other instead of sitting in
+    blocks. White and grey take no part (a colour never fades to white)."""
+    import math
+
+    back = sorted((seg for seg in positions if seg in upper and seg not in heights), key=lambda seg: positions[seg])
+    src = {seg: dict(by_segment[seg]) for seg in back}
+    for i, seg in enumerate(back):
+        if src[seg]["sat"] == 0:
+            continue
+        xs = ys = w = sat = 0.0
+        for j in range(max(0, i - BACK_BLEND), min(len(back), i + BACK_BLEND + 1)):
+            c = src[back[j]]
+            if c["sat"] == 0 or min(abs(c["hue"] - src[seg]["hue"]), 360 - abs(c["hue"] - src[seg]["hue"])) > BLEND_REACH:
+                continue  # only neighbouring colours blend (blue and yellow would make a green not on the cover)
+            k = (BACK_BLEND + 1 - abs(i - j)) * c["sat"] / 100
+            xs += math.cos(math.radians(c["hue"])) * k
+            ys += math.sin(math.radians(c["hue"])) * k
+            sat += c["sat"] * k
+            w += k
+        if w and math.hypot(xs, ys) / w > 0.35:
+            # (Two opposite colours side by side, blue and yellow, would mix to grey: kept as they are.)
+            by_segment[seg] = {"hue": round(math.degrees(math.atan2(ys, xs)) % 360), "sat": round(sat / w), "v": 100}
+
+
 def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict) -> None:
     """Every colour of the cover's palette shows behind the monitor, as Apple's background shows
     each of a cover's colours as a glow of its own: one the cover map left out (thin lines, a
@@ -1323,6 +1353,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     fill_empty(by_segment, palette, pixels)
     ensure_colours(by_segment, palette, positions, upper, heights)
     companion_share(by_segment, palette, positions, upper, heights)
+    blend_back(by_segment, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
         by_segment[seg] = c
@@ -1521,7 +1552,7 @@ LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 23
 def led_hue(hue: float) -> int:
     """A screen hue as the lights' hue: the LEDs show teals and blues differently from a screen."""
     h = hue % 360
-    if h >= 340 or h <= 10:
+    if h >= 348 or h <= 10:
         # Reds as pure red (a screen's slightly blue reds show as pink on the LEDs).
         h = 0
     # Measured against the desk: teal greens show bluer than on a screen (drawn toward green),
