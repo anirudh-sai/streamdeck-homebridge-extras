@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.2"
+HELPER_VERSION = "1.54.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1079,7 +1079,7 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
             members[b].append((h, s_, v))
     if total == 0:
         return {"hue": 0, "sat": 0, "v": 0}
-    lit = max(0.0, 1 - 0.85 * dark / total)
+    lit = max(0.0, 1 - WINDOW_DARK_DIM * dark / total)
     best = max(range(12), key=lambda b: bins[b] + 0.5 * (bins[(b - 1) % 12] + bins[(b + 1) % 12]))
     group = members[best] if narrow else members[best] + members[(best - 1) % 12] + members[(best + 1) % 12]
     strength = sum(s_ for _, s_, _ in group) / total  # how much of the window is this colour
@@ -1467,7 +1467,7 @@ ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow
 
 
 NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover stay highlights
-NEUTRAL_LEVEL = 0.3  # white and grey glow at this share (a grey cover is a soft background)
+NEUTRAL_LEVEL = 0.5  # white and grey glow at this share (a grey cover is a soft background)
 
 
 LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 200), (205, 224), (230, 238), (250, 250)]
@@ -1488,11 +1488,15 @@ def led_hue(hue: float) -> int:
     return round(h) % 360
 
 
+COVER_LEVEL_FLOOR = 0.5  # the glow for an all-black cover, as a share of full
+WINDOW_DARK_DIM = 0.4    # how much a black part of the cover dims the segments it lights
+
+
 def cover_level(palette: list) -> float:
     """How bright the glow is for a cover: full for a bright cover, down to an eighth for a mostly
     black one (Apple's background for it is dark too)."""
     lit = (palette[0].get("lit", 1.0) if palette else 1.0)
-    return min(1.0, 0.12 + 0.88 * (lit / 0.6) ** 1.5)
+    return min(1.0, COVER_LEVEL_FLOOR + (1 - COVER_LEVEL_FLOOR) * (lit / 0.6) ** 1.5)
 
 
 SPOT_WIDTH = 1  # an accent's spot: its place's segment and this many either side, along the run
