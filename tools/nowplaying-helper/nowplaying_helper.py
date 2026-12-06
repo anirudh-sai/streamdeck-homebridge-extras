@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.38.0"
+HELPER_VERSION = "1.39.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -825,8 +825,9 @@ def _hsv(r, g, b):
 def cover_palette(data: bytes, most: int = 8) -> list:
     """The cover's dominant colours, as light colours: [{hue, sat, weight, x}], 3-6 of them
     (fewer only when the cover has fewer), x being where the colour sits across the cover."""
-    pixels = _cover_pixels(data)
-    points = [(_lab(r, g, b), x, (r, g, b)) for x, r, g, b in pixels]
+    pixels_xy = _cover_pixels_xy(data)
+    pixels = [(x, r, g, b) for x, _, r, g, b in pixels_xy]
+    points = [(_lab(r, g, b), x, (r, g, b), y) for x, y, r, g, b in pixels_xy]
     # k-means in Lab, started from spread-out pixels (deterministic: the same cover, the same colours).
     k = 10
     centres = [points[0][0]]
@@ -853,6 +854,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         clusters.append({
             "lab": _lab(r, g, b), "hue": h, "s": s, "v": v,
             "weight": len(grp) / len(points), "x": sum(p[1] for p in grp) / len(grp),
+            "y": sum(p[3] for p in grp) / len(grp),
         })
     # Colours that work as light: no near-black or grey; a cover mostly white keeps white.
     vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03]
@@ -862,11 +864,12 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         vivid.append({
             "lab": (95, 0, 0), "hue": 0, "s": 0.0, "v": 1.0, "white": True, "weight": light,
             "x": sum(c["x"] * c["weight"] for c in whites) / light,
+            "y": sum(c["y"] * c["weight"] for c in whites) / light,
         })
     # Small but strong accents (a logo, a title): kept, as the cover's eye-catchers.
-    strong = [(x, r, g, b) for x, r, g, b in pixels if _hsv(r, g, b)[1] >= 0.5 and _hsv(r, g, b)[2] >= 0.35]
+    strong = [(x, r, g, b, y) for x, y, r, g, b in pixels_xy if _hsv(r, g, b)[1] >= 0.5 and _hsv(r, g, b)[2] >= 0.35]
     if strong and len(strong) >= 0.004 * len(pixels):
-        hues = [_hsv(r, g, b)[0] for _, r, g, b in strong]
+        hues = [_hsv(r, g, b)[0] for _, r, g, b, _ in strong]
         # The accent's hue: the mean on the colour wheel.
         import math
         ang = math.atan2(sum(math.sin(math.radians(h)) for h in hues), sum(math.cos(math.radians(h)) for h in hues))
@@ -878,6 +881,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             vivid.append({
                 "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
                 "weight": max(0.12, len(strong) / len(pixels)), "x": sum(p[0] for p in strong) / len(strong),
+                "y": sum(p[4] for p in strong) / len(strong),
             })
     if not vivid:
         # A dark cover: its colours even when dark (the light shows them bright).
@@ -892,6 +896,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         if twin:
             total = twin["weight"] + c["weight"]
             twin["x"] = (twin["x"] * twin["weight"] + c["x"] * c["weight"]) / total
+            twin["y"] = (twin["y"] * twin["weight"] + c["y"] * c["weight"]) / total
             twin["weight"] = total
         else:
             merged.append(dict(c))
@@ -907,6 +912,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "sat": 0 if c.get("white") else 100 if c["s"] >= 0.4 else round(75 + (c["s"] - 0.25) / 0.15 * 25) if c["s"] >= 0.25 else round(c["s"] * 100),
             "weight": c["weight"] / total,
             "x": c["x"],
+            "y": c["y"],
         }
         for c in merged
     ]
@@ -981,6 +987,83 @@ def cover_field(data: bytes) -> dict:
     if not any(field["top"]) and not any(field["bottom"]):
         field = {"top": [{"hue": 0, "sat": 0}] * FIELD_BANDS, "bottom": [{"hue": 0, "sat": 0}] * FIELD_BANDS}
     return field
+
+
+BLOB_SIZE = 0.3  # how far a colour's glow reaches from its place (of the desk / cover)
+BLOB_SWIRL = 0.5  # radians the colours turn around the centre at most (the slow movement)
+
+
+def _rgb_of(c):
+    import colorsys
+
+    r, g, b = colorsys.hsv_to_rgb((c["hue"] % 360) / 360, c["sat"] / 100, 1.0)
+    return r, g, b
+
+
+def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
+    """The colour at a place on the desk (x 0 left - 1 right, y 0 top - 1 floor) when the cover's
+    colours sit there as large soft glows, each at its place on the cover (turned by angle around
+    the centre): mostly the nearest colour, blended smoothly where two meet."""
+    import colorsys
+    import math
+
+    if not palette:
+        return {"hue": 0, "sat": 0}
+    cos_a, sin_a = math.cos(angle), math.sin(angle)
+    # The colours' places spread out to fill the desk (their directions from the centre kept):
+    # covers often have their colours near the middle, which would blend them all together.
+    offsets = [(c["x"] - 0.5, c.get("y", 0.5) - 0.5) for c in palette]
+    if len(palette) > 1:
+        # Colours on top of each other: put apart around the centre, biggest first.
+        for i, (ox, oy) in enumerate(offsets):
+            if math.hypot(ox, oy) < 0.03:
+                turn = 2 * math.pi * i / len(palette)
+                offsets[i] = (0.1 * math.cos(turn), 0.1 * math.sin(turn))
+        far = max(math.hypot(ox, oy) for ox, oy in offsets) or 1
+        offsets = [(ox * 0.42 / far, oy * 0.42 / far) for ox, oy in offsets]
+    weights, total = [], 0.0
+    for c, (cx, cy) in zip(palette, offsets):
+        cx, cy = 0.5 + cx * cos_a - cy * sin_a, 0.5 + cx * sin_a + cy * cos_a
+        d2 = (x - cx) ** 2 + (y - cy) ** 2
+        # Bigger colours glow wider; the square makes the nearest colour clearly win.
+        reach = BLOB_SIZE * (0.7 + 0.6 * math.sqrt(c["weight"]))
+        w = (max(c["weight"], 0.1) * math.exp(-d2 / (2 * reach * reach))) ** 4
+        weights.append(w)
+        total += w
+    if total <= 0:
+        best = max(palette, key=lambda c: c["weight"])
+        return {"hue": best["hue"], "sat": best["sat"]}
+    r = sum(w * _rgb_of(c)[0] for w, c in zip(weights, palette)) / total
+    g = sum(w * _rgb_of(c)[1] for w, c in zip(weights, palette)) / total
+    b = sum(w * _rgb_of(c)[2] for w, c in zip(weights, palette)) / total
+    h, s_, v = colorsys.rgb_to_hsv(r, g, b)
+    # Blends of two colours lose saturation; the strip shows them as pale, so they are lifted
+    # back to the saturation of the colours being blended (white stays white).
+    want = sum(w * c["sat"] for w, c in zip(weights, palette)) / total
+    sat = min(100, max(round(s_ * 100), round(want)))
+    return {"hue": round(h * 360) % 360, "sat": sat}
+
+
+def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle: float = 0.0,
+                total: int = STRIP_SEGMENTS) -> list:
+    """One colour per segment from blob_colour, the desk taken as the cover enlarged: the run
+    behind the monitor near its top, the run under the desk below the middle, the legs from the
+    top down to the floor."""
+    by_segment = {}
+    for seg, x in positions.items():
+        if seg in heights:
+            y = 0.3 + 0.7 * heights[seg]
+        elif seg in upper:
+            y = 0.2
+        else:
+            y = 0.6
+        by_segment[seg] = blob_colour(palette, x, y, angle)
+    if not by_segment:
+        return []
+    return [
+        [c["hue"], c["sat"], 100, 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
+    ]
 
 
 def cover_slices(data: bytes, ranges: list) -> list:
@@ -1179,8 +1262,8 @@ class AlbumLight:
 
     def _states(self, palette: list, field=None, phase: float = 0.0) -> list:
         positions = self._positions()
-        if field and positions:
-            return field_states(field, positions, self._upper(), phase, heights=self._heights())
+        if positions:
+            return blob_states(palette, positions, self._heights(), self._upper(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
         return placed_states(palette, positions) if positions else strip_states(palette, self._rows())
 
     def _rows(self) -> list:
@@ -1335,7 +1418,7 @@ class AlbumLight:
         import math
 
         field = self.fields.get(cover)
-        if not field or now - self.drift_at < ALBUM_DRIFT_SECONDS or now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+        if not self.palettes.get(cover) or now - self.drift_at < ALBUM_DRIFT_SECONDS or now - self.last_change < ALBUM_MIN_GAP_SECONDS:
             return
         self.drift_at = now
         phase = ALBUM_DRIFT_SWING * math.sin(2 * math.pi * now / ALBUM_DRIFT_PERIOD)
@@ -1422,18 +1505,10 @@ class AlbumLight:
                 except Exception as exc:
                     LOG.info("Table light: %s look not read: %s", light_id, exc)
         by_weight = sorted(palette, key=lambda c: -c["weight"])
-        bands = [e[2] for e in extras if e[2]]
-        sliced = {}
-        if bands:
-            try:
-                found = await asyncio.get_running_loop().run_in_executor(None, cover_slices, st.artwork[0], bands)
-                sliced = dict(zip(bands, found))
-            except Exception as exc:
-                LOG.info("Table light: cover slices not read: %s", exc)
         for light_id, rank, band in extras:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
-            c = sliced.get(band) or by_weight[min(rank, len(by_weight)) - 1]
+            c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
             try:
                 await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"])
             except Exception as exc:
