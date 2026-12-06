@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.45.2"
+HELPER_VERSION = "1.46.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1154,6 +1154,19 @@ UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
 EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of full brightness unless set
 
 
+ALBUM_STRIP_BRIGHTNESS = 90  # the Table strip's own brightness during the glow, at least
+
+
+def led_hue(hue: float) -> int:
+    """A screen hue as the lights' hue: their LEDs show greens to blues bluer than a screen does
+    (a teal green comes out cyan), so hues from yellow-green to blue are drawn toward green."""
+    h = hue % 360
+    if 100 <= h <= 230:
+        t = (h - 100) / 130
+        h = 100 + 130 * t ** 1.35
+    return round(h) % 360
+
+
 def cover_level(palette: list) -> float:
     """How bright the glow is for a cover: full for a bright cover, down to an eighth for a mostly
     black one (Apple's background for it is dark too)."""
@@ -1239,7 +1252,7 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
     level = cover_level(palette)
     states = [
-        [c["hue"], c["sat"], max(5, round(c.get("v", 100) * level)), 0]
+        [led_hue(c["hue"]), c["sat"], max(5, round(c.get("v", 100) * level)), 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     return states, pinned
@@ -1510,7 +1523,9 @@ class AlbumLight:
             "name": name,
             "custom": 1,
             "enable": 1,
-            "brightness": self.plugs.look_brightness(light, look),
+            # The glow sets its own brightness per segment (dark covers dimmer), so the strip
+            # itself runs at least near full, not at the scene look's lower level.
+            "brightness": max(self.plugs.look_brightness(light, look) or 0, ALBUM_STRIP_BRIGHTNESS),
             "type": "none",
             "speed": 0,
             "carousel": 0,
@@ -1755,7 +1770,7 @@ class AlbumLight:
             # Each light at its "level" (of full brightness), a little dimmer for a dark cover but
             # always clearly on.
             try:
-                await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"], round(100 * extra_level * max(level, 0.6)))
+                await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level * max(level, 0.6)))
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", light_id, exc)
         try:
