@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.3.0] - 2026-12-07
+
+- Blackout switch: only while Sleep is off; with Sleep on, the keys go black as before (Sleep on and the table light off)
+
 ## [1.50.2.0] - 2026-12-07
 
 - Blackout: every key and dial strip also goes black while a picked switch is on (scene setup, Screen blackout: Blackout switch, e.g. a room's "off" state); a touch shows them for 30 s, as before

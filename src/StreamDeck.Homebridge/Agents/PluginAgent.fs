@@ -6597,7 +6597,8 @@ let private darkCheck(state: PluginInnerState) =
 
     let want =
         (someoneHome = Some false
-         || blackoutSwitch = Some true
+         // The blackout switch only while Sleep is off (with Sleep on, the table light decides).
+         || blackoutSwitch = Some true && sleep <> Some true
          || sleep = Some true && table = Some false)
         && DateTime.Now > darkWakeUntil
 
@@ -6609,7 +6610,7 @@ let private darkCheck(state: PluginInnerState) =
         <| PluginCommand.LogMessage(
             if want && someoneHome = Some false then
                 "Blackout: no one home: keys and strips black"
-            elif want && blackoutSwitch = Some true then
+            elif want && blackoutSwitch = Some true && sleep <> Some true then
                 "Blackout: blackout switch on: keys and strips black"
             elif want then
                 "Blackout: Sleep on, table light off: keys and strips black"
