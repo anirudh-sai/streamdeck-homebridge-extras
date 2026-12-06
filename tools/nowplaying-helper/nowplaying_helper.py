@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.3"
+HELPER_VERSION = "1.59.4"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1883,6 +1883,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         # Four distinct corners: the desk in four quarters, as the cover's (the run behind the
         # monitor its top half, the run under the desk its bottom half, each leg its side's top
         # corner above and bottom corner below), split at the desk's middle.
+        centre = (landmarks or {}).get("irblaster")
         for seg, x in positions.items():
             left = x < 0.5
             if seg in heights:
@@ -1890,6 +1891,14 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             else:
                 top = seg in upper
             by_segment[seg] = dict(quads[(top, left)])
+        if centre in by_segment and centre in upper:
+            # Behind the TV the split is at its centre (the IR blaster): that segment shades
+            # between the two top corners, so neither side reaches past the middle.
+            import math as _m
+            a, b = quads[(True, True)], quads[(True, False)]
+            hx = _m.cos(_m.radians(a["hue"])) + _m.cos(_m.radians(b["hue"]))
+            hy = _m.sin(_m.radians(a["hue"])) + _m.sin(_m.radians(b["hue"]))
+            by_segment[centre] = {"hue": round(_m.degrees(_m.atan2(hy, hx))) % 360, "sat": 100, "v": 100}
         LOG.debug("Table light: four corners %s", {k: v["hue"] for k, v in quads.items()})
     else:
         fill_empty(by_segment, palette, pixels)
@@ -2452,6 +2461,13 @@ def _row_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list
     return states
 
 
+UNDER_DISTINCT = 60  # glow colours under the desk this far apart in hue are separate colours
+
+
+def hue_apart(a: float, b: float) -> float:
+    return min(abs(a - b) % 360, 360 - abs(a - b) % 360)
+
+
 def floor_colour(bottom: dict, front: dict, palette: list):
     """The Footwell's colour: a layer of its own under the desk's glow. The cover's bottom if that
     differs from the table front's colour; else the cover's next colour (Led Zeppelin II's
@@ -2592,6 +2608,24 @@ class AlbumLight:
             "states": states,
             "display_colors": states[:: max(1, len(states) // 4)][:4],
         }
+
+    def _under_hues(self, states: list) -> list:
+        """The glow under the desk as its distinct colours, [(hue, sat)] biggest first: hues at
+        least UNDER_DISTINCT apart, each on at least a quarter of the run."""
+        positions, upper, heights = self._positions(), self._upper(), self._heights()
+        under = [g for g in positions if g not in upper and g not in heights and g < len(states)]
+        groups = []
+        for g in under:
+            h, sat = states[g][0], states[g][1]
+            if sat <= 0:
+                continue
+            group = next((gr for gr in groups if hue_apart(gr[0], h) < UNDER_DISTINCT), None)
+            if group:
+                group[2] += 1
+            else:
+                groups.append([h, sat, 1])
+        big = [gr for gr in sorted(groups, key=lambda gr: -gr[2]) if gr[2] >= 0.25 * max(len(under), 1)]
+        return [(gr[0], gr[1]) for gr in big]
 
     def _extras(self) -> list:
         """(light id, colour rank, (top, bottom) of the cover or None) for the other lights that
@@ -2851,6 +2885,22 @@ class AlbumLight:
                 if not whole.get("empty") and whole["sat"] > 0:
                     c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
             neutral = neutral_cover(palette)
+            if rank == 1 and not neutral:
+                # Table front washes over the glow under the desk: it takes that glow's own colour,
+                # and is off when the glow there is two or more colours (it would drown them).
+                under_hues = self._under_hues(states)
+                if len(under_hues) >= 2:
+                    if light_id not in self.darkened:
+                        try:
+                            await self.plugs.set_light_on(plug_session, light_id, False)
+                            self.darkened.add(light_id)
+                            LOG.info("Table light: %s off (the glow under the desk is %d colours)",
+                                     self.plugs.lights.get(light_id, {}).get("name", light_id), len(under_hues))
+                        except Exception as exc:
+                            LOG.info("Table light: %s not turned off: %s", light_id, exc)
+                    continue
+                if under_hues and hue_apart(c["hue"], under_hues[0][0]) >= 40:
+                    c = {"hue": under_hues[0][0], "sat": under_hues[0][1]}
             if neutral:
                 # A black-and-white cover: soft white, and the floor dark when its bottom is.
                 c = {"hue": 0, "sat": 0}
