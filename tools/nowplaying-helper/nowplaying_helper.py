@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.50.1"
+HELPER_VERSION = "1.51.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1124,8 +1124,11 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         wash = {"hue": wash["hue"], "sat": max(wash["sat"], 70), "v": 100}
     for seg, x in positions.items():
         cx = min(max(x + sway, 0.0), 1.0)
-        if not WASH_DETAIL and seg not in upper and seg not in heights:
-            by_segment[seg] = dict(wash)
+        if seg not in upper and seg not in heights:
+            # Under the desk: a soft gradient of the cover's lower part, left to right (wide
+            # windows, so neighbouring colours blend); table front adds the biggest colour over it.
+            c = map_colour(pixels, palette, cx - UNDER_WINDOW, cx + UNDER_WINDOW, 0.35, 1.0001)
+            by_segment[seg] = c
             continue
         if seg in heights:
             y = 0.15 + 0.85 * heights[seg]
@@ -1158,7 +1161,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
 
 MAP_SWAY = 0.015
 BACK_DEPTH = 0.6  # the run behind the monitor reads the cover from its top down to this
-WASH_DETAIL = False  # the run under the desk as one colour (True: drawn from the cover too)  # how far the cover drifts side to side under the desk's places (of its width)
+UNDER_WINDOW = 0.25  # under the desk each segment reads this far either side (a soft gradient)  # how far the cover drifts side to side under the desk's places (of its width)
 
 
 def cover_field(data: bytes) -> dict:
@@ -2020,6 +2023,12 @@ class AlbumLight:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
             c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
+            if rank == 1 and field and field.get("pixels"):
+                # Table front lights the floor under the desk with the run there: the cover's
+                # biggest colour, which the gradient on that run mixes with.
+                whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+                if not whole.get("empty") and whole["sat"] > 0:
+                    c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
             # Each light at its "level" of full brightness (table front full, Footwell lower).
             try:
                 await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level))
