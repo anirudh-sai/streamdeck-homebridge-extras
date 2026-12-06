@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.0"
+HELPER_VERSION = "1.56.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1403,6 +1403,50 @@ def companion_share(by_segment: dict, palette: list, positions: dict, upper: set
             by_segment[seg] = {"hue": companion["hue"], "sat": companion["sat"], "v": by_segment[seg].get("v", 100)}
 
 
+SHADE_FLAT = 15  # a run whose colours span less than this (degrees) is one colour: shaded instead
+SHADE_LIGHT_SAT = 65  # the light end's saturation
+SHADE_MIN_SPAN = 25  # the cover's own shades must span at least this to make a gradient
+
+
+def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, heights: dict) -> None:
+    """A one-colour cover (a sky blue) still makes a gradient: the cover's own shades of that
+    colour, from its lightest to its deepest hue, across the run behind the monitor (lighter
+    in the middle, deeper at the ends, symmetrical) and the other way round under the desk."""
+    import math
+
+    for run, middle_light in ((sorted((g for g in positions if g in upper and g not in heights), key=lambda g: positions[g]), True),
+                              (sorted((g for g in positions if g not in upper and g not in heights), key=lambda g: positions[g]), False)):
+        coloured = [g for g in run if by_segment[g]["sat"] > 0]
+        if len(coloured) < len(run) * 0.7:
+            continue
+        hues = [by_segment[g]["hue"] for g in coloured]
+        ref = hues[0]
+        if max(min(abs(x - ref), 360 - abs(x - ref)) for x in hues) >= SHADE_FLAT:
+            continue  # already more than one colour
+        # The cover's own hues near that colour, by how much of it each covers.
+        # (as signed offsets from it, so a red around 0 / 360 works too)
+        near = sorted(((h - ref + 180) % 360) - 180 for _, _, h, s_, v in pixels
+                      if s_ >= MAP_GREY and v >= MAP_DARK and min(abs(h - ref), 360 - abs(h - ref)) < 30)
+        if len(near) < 20:
+            continue
+        lo, hi = ref + near[len(near) // 10], ref + near[len(near) * 9 // 10]
+        if hi - lo < SHADE_MIN_SPAN:
+            lo, hi = (lo + hi) / 2 - SHADE_MIN_SPAN / 2, (lo + hi) / 2 + SHADE_MIN_SPAN / 2
+        red = ref >= 340 or ref <= 20
+        if red:
+            # A red stays red (a paler red shows pink): its shades only from red to red-orange.
+            lo, hi = 0, 14
+        for g in coloured:
+            edge = abs(positions[g] - 0.5) * 2  # 0 middle, 1 ends
+            t = 0.5 - 0.5 * math.cos(math.pi * edge)  # smooth
+            if not middle_light:
+                t = 1 - t
+            # Lighter = the lower hue for blues (towards cyan), as Apple's background lightens.
+            # and paler (a light sky), the deep end fully saturated.
+            sat = 100 if red else round(SHADE_LIGHT_SAT + (100 - SHADE_LIGHT_SAT) * t)
+            by_segment[g] = {"hue": round(lo + (hi - lo) * t) % 360, "sat": sat, "v": 100}
+
+
 def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> None:
     """The run behind the monitor as a gradient: each segment mixed with its neighbours (by colour
     on the colour wheel), so the cover's colours flow into each other instead of sitting in
@@ -1508,6 +1552,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     ensure_colours(by_segment, palette, positions, upper, heights)
     companion_share(by_segment, palette, positions, upper, heights)
     blend_back(by_segment, positions, upper, heights)
+    shade_gradient(by_segment, pixels, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
         by_segment[seg] = c
