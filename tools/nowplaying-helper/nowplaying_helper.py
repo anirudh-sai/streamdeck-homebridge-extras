@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.53.0"
+HELPER_VERSION = "1.53.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1102,6 +1102,7 @@ def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
         by_segment[seg] = {"hue": whole["hue"], "sat": max(whole["sat"], 70), "v": by_segment[seg].get("v", 100)}
 
 
+SPOT_SIDE = 0  # a spot lights its place's segment and this many either side
 SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")  # the places in view, left to right
 
 
@@ -1109,8 +1110,7 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
     """segment -> colour for the accents, at the places in view (Stream Deck, IR blaster, phone
     stand). A single accent: at the IR blaster when it sits in the cover's middle, else at both
     the Stream Deck and the phone stand, so the desk stays balanced. Several: each at the place
-    nearest where it sits across the cover. Each spot lights its place's segment and the one either
-    side of it along the strip, a little softer."""
+    nearest where it sits across the cover. Each spot lights just its place's segment."""
     places = [(name, landmarks[name]) for name in SPOT_PLACES if name in (landmarks or {}) and landmarks[name] in positions]
     if not highlights or not places:
         return {}
@@ -1131,7 +1131,7 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
             chosen.append((c, p[1]))
     spots = {}
     for c, seg in chosen:
-        for s_, v in ((seg - 1, 75), (seg, 100), (seg + 1, 75)):
+        for s_, v in [(seg, 100)] + [(seg + d, 75) for d in range(-SPOT_SIDE, SPOT_SIDE + 1) if d]:
             if s_ in positions and (s_ not in spots or v == 100):
                 spots[s_] = {"hue": c["hue"], "sat": c["sat"], "v": v}
     return spots
