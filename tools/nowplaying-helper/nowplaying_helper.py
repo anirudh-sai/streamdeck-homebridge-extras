@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.58.2"
+HELPER_VERSION = "1.58.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1479,6 +1479,56 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
 LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
 
+LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover than at the top
+BACK_SHARE_MIN = 0.2  # a main colour with this share of the cover gets its share of the back run
+
+
+def share_back(by_segment: dict, palette: list, positions: dict, upper: set) -> None:
+    """Behind the monitor each main colour takes about its share of the cover (as the Apple TV's
+    own background spreads it): a colour short of its share grows outwards from where it is (or
+    from its place across the cover), over the run's commonest colour."""
+    back = sorted((g for g in upper if g in by_segment), key=lambda g: positions[g])
+    if len(back) < 4:
+        return
+
+    def same(c, h):
+        return c["sat"] > 0 and min(abs(c["hue"] - h), 360 - abs(c["hue"] - h)) < 25
+
+    mains = sorted((c for c in palette if c["sat"] > 0 and not c.get("accent")), key=lambda c: -c["weight"])
+    if len(mains) < 2:
+        return
+    ground = mains[0]  # the cover's biggest colour: the one the others grow over
+    for col in mains[1:]:
+        if col["weight"] < BACK_SHARE_MIN:
+            continue
+        want = min(len(back) - 2, round(col["weight"] * len(back)))
+        have = [i for i, g in enumerate(back) if same(by_segment[g], col["hue"])]
+        if len(have) >= want:
+            continue
+        if have:
+            lo, hi = min(have), max(have)
+            src = dict(by_segment[back[have[len(have) // 2]]])
+            middle = (positions[back[lo]] + positions[back[hi]]) / 2
+        else:
+            lo = hi = min(range(len(back)), key=lambda i: abs(positions[back[i]] - col["x"]))
+            src = {"hue": col["hue"], "sat": col["sat"], "v": 100}
+            middle = positions[back[lo]]
+        # Between its ends, the ground colour takes this colour too.
+        for i in range(lo, hi + 1):
+            if same(by_segment[back[i]], ground["hue"]):
+                by_segment[back[i]] = dict(src)
+        count = hi - lo + 1
+        while count < want and (lo > 0 or hi < len(back) - 1):
+            centre = (positions[back[lo]] + positions[back[hi]]) / 2
+            left = lo > 0 and (hi == len(back) - 1 or centre >= middle)
+            j = lo - 1 if left else hi + 1
+            if not same(by_segment[back[j]], ground["hue"]):
+                break  # another colour's place: stop there
+            by_segment[back[j]] = dict(src)
+            lo, hi = (j, hi) if left else (lo, j)
+            count += 1
+
+
 def widen_leg_spots(by_segment: dict, heights: dict) -> None:
     """A colour that lands on a single segment of a leg (a small patch on the cover's edge) is
     hard to see on the wall: it takes a neighbouring segment too, so it shows as a patch."""
@@ -1630,7 +1680,9 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         if seg in heights:
             y = 0.15 + 0.85 * heights[seg]
             # The cover's very edge (a stripe down its side shows on that leg).
-            x0, x1 = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
+            # Lower down, the leg reads further in (as the cover's bottom spreads to the floor).
+            reach = LEG_EDGE + LEG_FLARE * heights[seg]
+            x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
             # A black or white edge (space, a border): the nearest colour inwards at that height,
             # so the leg still follows the cover top to bottom rather than taking its main colour.
@@ -1652,6 +1704,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     fill_empty(by_segment, palette, pixels)
     ensure_colours(by_segment, palette, positions, upper, heights)
     companion_share(by_segment, palette, positions, upper, heights)
+    share_back(by_segment, palette, positions, upper)
     blend_back(by_segment, positions, upper, heights)
     vary_legs(by_segment, palette, positions, heights)
     widen_leg_spots(by_segment, heights)
