@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.6"
+HELPER_VERSION = "1.57.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -4286,6 +4286,38 @@ class QuietAccessLogger(AccessLogger):
         if request.path == "/smart/sync" and response.status == 200:
             return
         super().log(request, response, time)
+
+
+# AutoPlay (the Apple TV's "queue end action") -------------------------------
+#
+# Readable from the Apple TV's now playing state (ChangeQueueEndAction, 135: its current action,
+# 3 = AutoPlay). Not settable from a remote: probed with every option field 32-99 (helper 1.57.0),
+# the Apple TV never answered the command.
+
+QUEUE_END_COMMAND = 135
+QUEUE_END_NONE, QUEUE_END_RESET, QUEUE_END_AUTOPLAY = 1, 2, 3
+
+
+def _mrp_remote(atv):
+    try:
+        return atv.remote_control.get(Protocol.MRP)
+    except Exception:
+        return None
+
+
+def queue_end_info(atv):
+    """(current queue end action, supported ones) from the Apple TV's now playing state, or None."""
+    rc = _mrp_remote(atv) if atv is not None else None
+    if rc is None:
+        return None
+    try:
+        info = rc.psm.playing.command_info(QUEUE_END_COMMAND)
+    except Exception:
+        return None
+    if info is None:
+        return None
+    return (info.currentQueueEndAction if info.HasField("currentQueueEndAction") else None,
+            list(info.supportedEndQueueActions), bool(info.enabled) if info.HasField("enabled") else None)
 
 
 def main() -> None:
