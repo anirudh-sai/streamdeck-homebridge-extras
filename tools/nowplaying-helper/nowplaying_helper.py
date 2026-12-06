@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.54.1"
+HELPER_VERSION = "1.54.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1192,6 +1192,25 @@ def neutral_cover(palette: list) -> bool:
 LEG_EDGE = 0.12  # each leg reads this much of the cover's width at its side
 
 
+COMPANION_BACK = 0.22   # a single-colour cover's companion fills the back run this far either side of the centre
+COMPANION_UNDER = 0.18  # and the run under the desk this far (the cover's colour at both ends)
+
+
+def companion_share(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict) -> None:
+    """A single-colour cover (a red one) does not fill the whole desk with that colour: its
+    companion (a deep blue) takes the middle of the back run and of the run under the desk, as
+    Apple's background sets the two side by side."""
+    companion = companion_colour(palette)
+    if not companion:
+        return
+    for seg, x in positions.items():
+        if seg in heights:
+            continue
+        reach = COMPANION_BACK if seg in upper else COMPANION_UNDER
+        if abs(x - 0.5) <= reach:
+            by_segment[seg] = {"hue": companion["hue"], "sat": companion["sat"], "v": by_segment[seg].get("v", 100)}
+
+
 def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict) -> None:
     """Every colour of the cover's palette shows behind the monitor, as Apple's background shows
     each of a cover's colours as a glow of its own: one the cover map left out (thin lines, a
@@ -1260,6 +1279,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         by_segment[seg] = c
     fill_empty(by_segment, palette, pixels)
     ensure_colours(by_segment, palette, positions, upper, heights)
+    companion_share(by_segment, palette, positions, upper, heights)
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     for seg, c in view_spots(highlights, positions, landmarks).items():
         by_segment[seg] = c
