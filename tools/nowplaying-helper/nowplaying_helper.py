@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.2"
+HELPER_VERSION = "1.59.3"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1071,6 +1071,32 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "x": sum(c["x"] * c["weight"] for c in whites) / light,
             "y": sum(c["y"] * c["weight"] for c in whites) / light,
         })
+    # A muted tint over much of the cover (a blue-toned photo): its colour, though no part of it
+    # is vivid, when it is one coherent hue and outweighs the vivid colours (as Apple's own
+    # background shows it).
+    import math as _m
+
+    muted = [c for c in clusters if CAST_MIN_S <= c["s"] < 0.25 and c["v"] >= 0.12]
+    cast_w = sum(c["weight"] for c in muted)
+    tinted_cover = False
+    vivid_w = sum(c["weight"] for c in vivid if not c.get("white"))
+    # (Only beside vivid colours: a black or grey cover with a faint cast stays neutral.)
+    if muted and vivid_w > 0 and cast_w >= CAST_SHARE and cast_w >= 1.3 * vivid_w:
+        vx = sum(_m.cos(_m.radians(c["hue"])) * c["weight"] for c in muted)
+        vy = sum(_m.sin(_m.radians(c["hue"])) * c["weight"] for c in muted)
+        cast_hue = _m.degrees(_m.atan2(vy, vx)) % 360
+        new_hue = all(min(abs(c["hue"] - cast_hue), 360 - abs(c["hue"] - cast_hue)) >= 40 for c in vivid if not c.get("white"))
+        if _m.hypot(vx, vy) / cast_w >= 0.8 and new_hue:
+            # Beside it only the cover's truly vivid colours, and no accents (its soft skin tones
+            # would show as red).
+            vivid = [c for c in vivid if c.get("white") or c["s"] >= 0.45]
+            tinted_cover = True
+            vivid.append({
+                "lab": (60, 0, 0), "hue": cast_hue, "s": 0.6, "v": 1.0,
+                "weight": cast_w, "cast": True,
+                "x": sum(c["x"] * c["weight"] for c in muted) / cast_w,
+                "y": sum(c["y"] * c["weight"] for c in muted) / cast_w,
+            })
     # Small but strong accents (a sunset, a logo, a title): kept, as the cover's eye-catchers.
     # Each hue on its own (a big blue sky must not hide a small orange sunset): the strongest
     # pixels grouped by hue, up to two accents the colours above do not already have.
@@ -1083,7 +1109,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
         bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
     added = 0
     for group in sorted(bins.values(), key=len, reverse=True):
-        if added >= 3 or len(group) < ACCENT_SHARE * len(pixels):
+        if tinted_cover or added >= 3 or len(group) < ACCENT_SHARE * len(pixels):
             break
         ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
         hue = math.degrees(ang) % 360
@@ -1151,6 +1177,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "y": c["y"],
             "lit": round(lit, 3),
             "accent": bool(c.get("accent")),
+            "cast": bool(c.get("cast")),
             "share": round(c.get("share", c["weight"]), 4),
         }
         for c in merged
@@ -1232,6 +1259,8 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
+CAST_MIN_S = 0.07  # a muted tint at least this saturated (as the cover's pixels) can be its colour
+CAST_SHARE = 0.35  # .. when it covers this much of the cover
 PALETTE_MIN_SAT = 25  # a cover colour less saturated than this (for the lights) counts as grey
 DEEP_V = 0.012   # a dark pixel this bright or more ..
 DEEP_SAT = 0.5   # .. and this saturated is a deep colour (a navy background), not black
@@ -1789,6 +1818,16 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     pixels = (field or {}).get("pixels")
     if not palette or not pixels or not positions:
         return [], []
+    cast = next((c for c in palette if c.get("cast")), None)
+    if cast:
+        # The cover's muted tint is its colour: its pixels read as that colour, not grey.
+        def tinted(h):
+            return min(abs(h - cast["hue"]), 360 - abs(h - cast["hue"])) < 40
+
+        pixels = [
+            (x, y, h, 0.6, max(v, 0.3)) if CAST_MIN_S <= s_ < 0.25 and v >= 0.12 and tinted(h) else (x, y, h, s_, v)
+            for x, y, h, s_, v in pixels
+        ]
     sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
     by_segment = {}
     # The run under the desk is seen only as a wash of light: one colour, the cover's biggest.
