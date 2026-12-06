@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.39.0"
+HELPER_VERSION = "1.39.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -900,7 +900,23 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             twin["weight"] = total
         else:
             merged.append(dict(c))
-    merged = merged[:most]
+    # Shades of one hue become one colour too (a big glow each, as Apple's backgrounds have).
+    def same_hue(a, b):
+        if a.get("white") or b.get("white") or min(a["s"], b["s"]) < 0.25:
+            return False
+        return min(abs(a["hue"] - b["hue"]), 360 - abs(a["hue"] - b["hue"])) < 25
+
+    grouped = []
+    for c in merged:
+        twin = next((m for m in grouped if same_hue(m, c)), None)
+        if twin:
+            total = twin["weight"] + c["weight"]
+            for key in ("x", "y"):
+                twin[key] = (twin[key] * twin["weight"] + c[key] * c["weight"]) / total
+            twin["weight"] = total
+        else:
+            grouped.append(dict(c))
+    merged = sorted(grouped, key=lambda c: -c["weight"])[:min(most, 5)]
     LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
     total = sum(c["weight"] for c in merged) or 1
     return [
