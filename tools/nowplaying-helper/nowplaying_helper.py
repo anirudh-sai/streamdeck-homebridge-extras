@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.57.5"
+HELPER_VERSION = "1.58.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -161,6 +161,9 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         try:
             atv.audio.listener = self
             self.atv_volume = atv.audio.volume
+            LOG.info("Apple TV audio output: %s", self._outputs_text(atv.audio.output_devices))
+            ids = {str(getattr(atv.service, "identifier", "") or "")[:8]} | {str(x)[:8] for x in (getattr(getattr(atv, "device_info", None), "output_device_id", None),) if x}
+            LOG.info("Apple TV's own ids: %s", ", ".join(sorted(i for i in ids if i)) or "?")
         except Exception as exc:  # no volume over these protocols
             LOG.info("Apple TV volume not readable: %s", exc)
             self.atv_volume = None
@@ -190,7 +193,20 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         pass
 
     def outputdevices_update(self, old_devices, new_devices) -> None:
-        pass
+        LOG.info("Apple TV audio output: %s", self._outputs_text(new_devices))
+
+    @staticmethod
+    def _outputs_text(devices) -> str:
+        return ", ".join(f"{d.name or '?'} (vol {d.volume:.0f}, id {str(d.identifier)[:8]})" for d in devices or []) or "none listed (the TV's speakers / HDMI)"
+
+    def outputs(self):
+        """The Apple TV's audio outputs now (names), or None when unknown."""
+        if self.atv is None:
+            return None
+        try:
+            return [d.name for d in self.atv.audio.output_devices if d.name]
+        except Exception:
+            return None
 
     def brief(self):
         """The Apple TV's app and power, for TV Status (which shows the app on its input)."""
