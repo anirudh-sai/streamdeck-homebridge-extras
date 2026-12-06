@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.46.2.0] - 2026-12-06
+
+- Sensors power supply key: transparent over the wallpaper and using the whole key, laid out as the energy keys (bolt and "Mains" at the top, the state large, how long and the last cut below)
+
 ## [1.46.1.0] - 2026-12-06
 
 - Scene Controller, Reset scene: no Scene persist switch (removed from the setup); with Sleep on, Bedtime delay on, otherwise Scene is set off, then the trigger on

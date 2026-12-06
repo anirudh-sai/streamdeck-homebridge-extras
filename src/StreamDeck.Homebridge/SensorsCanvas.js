@@ -504,34 +504,26 @@ export function renderSupplyDial(model) {
 
 export function renderSupplyKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
-    // A solid dark card (reads on any wallpaper), as an iOS widget: an icon badge and the
-    // label at the top, the state large in its colour, how long below, the last cut under it.
-    roundedPath(ctx, 4, 4, 136, 136, 24);
-    ctx.fillStyle = "rgba(22,22,24,0.94)";
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "rgba(255,255,255,0.10)";
-    ctx.stroke();
+    // Transparent over the wallpaper, laid out as the energy keys beside it: the bolt and
+    // "Mains" at the top, the state large across the key, how long and the last cut below.
     const known = model.on != null;
     const color = !known ? GREY : model.on ? "#30d158" : "#ff453a";
-    // Badge: the bolt in white on a filled circle.
-    ctx.beginPath();
-    ctx.arc(30, 30, 15, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    boltIcon(ctx, 30, 30, 18, "#ffffff");
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.55)";
+    ctx.shadowBlur = 3;
+    boltIcon(ctx, 20, 20, 22, color);
+    ctx.restore();
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-    ctx.font = `600 15px ${FONT}`;
-    ctx.fillStyle = "#a1a1a6";
-    ctx.fillText("Mains", 52, 36);
+    fittedText(ctx, "Mains", 34, 27, "600", 16, 10, 104, "#d0d0d0");
+    ctx.textAlign = "center";
     if (!known) {
-        fittedText(ctx, "Not known", 16, 92, "bold", 24, 12, 114, GREY);
+        fittedText(ctx, "Not known", 72, 84, "bold", 24, 12, 128, GREY);
         return canvas.toDataURL("image/png");
     }
-    fittedText(ctx, model.on ? "On" : "Power cut", 16, 92, "800", model.on ? 40 : 28, 14, 116, color);
+    fittedText(ctx, model.on ? "On" : "Power cut", 72, 84, "800", model.on ? 50 : 32, 14, 132, color);
     const line = model.since ? (model.on ? `for ${model.since}` : `${model.since} so far`) : "";
-    fittedText(ctx, line, 16, 115, "600", 16, 10, 116, "#f2f2f7");
-    if (model.on && model.lastOutage) fittedText(ctx, `Last cut ${model.lastOutage}`, 16, 133, "600", 12, 9, 116, "#8e8e93");
+    fittedText(ctx, line, 72, 112, "bold", 20, 10, 132, "#ffffff");
+    if (model.on && model.lastOutage) fittedText(ctx, `Last cut ${model.lastOutage}`, 72, 135, "600", 15, 9, 132, "#d0d0d0");
     return canvas.toDataURL("image/png");
 }
