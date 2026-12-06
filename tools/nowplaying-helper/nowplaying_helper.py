@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.6"
+HELPER_VERSION = "1.59.7"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1891,6 +1891,17 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     pixels = (field or {}).get("pixels")
     if not palette or not pixels or not positions:
         return [], []
+    # Where each colour goes across the desk: decided from the whole cover. A colour whose pixels
+    # sit about its middle (a pool across the cover's centre) goes in the middle, wherever its
+    # densest part is; one off to a side keeps its place there.
+    placed = []
+    for c in palette:
+        if c["sat"] > 0:
+            where = colour_middle(pixels, c)
+            if where is not None and abs(where - 0.5) <= CENTRED_REACH:
+                c = {**c, "x": 0.5}
+        placed.append(c)
+    palette = placed
     cast = next((c for c in palette if c.get("cast")), None)
     if cast:
         # The cover's muted tint is its colour: its pixels read as that colour, not grey.
