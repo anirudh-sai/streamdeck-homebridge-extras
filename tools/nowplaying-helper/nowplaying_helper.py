@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.9"
+HELPER_VERSION = "1.59.10"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1512,6 +1512,35 @@ LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover 
 BACK_SHARE_MIN = 0.2  # a main colour with this share of the cover gets its share of the back run
 
 
+MINOR_DEEP_SHARE = 0.12  # .. unless a deep (near-black) area of it covers this much
+MINOR_SHARE = 0.04  # a hue on less of the cover than this (and not a palette colour) is not shown
+
+
+def snap_minor(by_segment: dict, palette: list, pixels: list) -> None:
+    """A segment showing a hue the cover barely has (a steel bar's blue tint, read where a leg's
+    small window happened to land) takes the nearest of the cover's own colours instead."""
+    colours = [c for c in palette if c["sat"] > 0]
+    if not colours:
+        return
+    visible = [h for x, y, h, s_, v in pixels if s_ >= 0.25 and v >= MAP_DARK]
+    deep = [h for x, y, h, s_, v in pixels if s_ >= DEEP_SAT and DEEP_V <= v < MAP_DARK]
+    total = max(len(pixels), 1)
+    keep = {}
+    for seg, c in by_segment.items():
+        if c["sat"] <= 0 or any(hue_apart(c["hue"], p["hue"]) < 40 for p in colours):
+            continue
+        key = round(c["hue"] / 10)
+        if key not in keep:
+            seen = sum(1 for h in visible if hue_apart(h, c["hue"]) <= 30) / total
+            dark = sum(1 for h in deep if hue_apart(h, c["hue"]) <= 30) / total
+            # Shown when the cover visibly has it, or as a big deep area (a navy sky); a black
+            # background's faint cast is neither.
+            keep[key] = seen >= MINOR_SHARE or dark >= MINOR_DEEP_SHARE
+        if not keep[key]:
+            near = min(colours, key=lambda p: hue_apart(c["hue"], p["hue"]))
+            by_segment[seg] = {"hue": near["hue"], "sat": near["sat"], "v": 100}
+
+
 def centre_back_patch(by_segment: dict, positions: dict, upper: set, landmarks: dict) -> None:
     """A patch behind the TV that sits about in its middle (a sun in the cover's centre) is made
     symmetrical around the TV's centre (the IR blaster): an odd number of segments, as many on
@@ -2020,6 +2049,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
         for seg, c in view_spots(highlights, positions, landmarks).items():
             by_segment[seg] = c
+    snap_minor(by_segment, palette, pixels)
     level = cover_level(palette)
     states = [
         # Every segment at full brightness: the strip renders colours true only at 100%.
