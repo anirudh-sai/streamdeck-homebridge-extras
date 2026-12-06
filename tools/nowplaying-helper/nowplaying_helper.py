@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.43.0"
+HELPER_VERSION = "1.43.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1406,6 +1406,8 @@ class AlbumLight:
         self.drift_at = 0.0
         self.test_shown = None  # the test pattern on the light (its file's text)
         self.pinned_logged = None
+        self.waiting_logged = None
+        self.held_logged = None
 
     def _positions(self) -> dict:
         """strip-map.json "positions": segment -> 0 (left) to 1 (right) from the seat."""
@@ -1629,8 +1631,17 @@ class AlbumLight:
             return
         now = time.monotonic()
         st = self.np
+        if st.app_id is None and st.playing:
+            # Just connected: the Apple TV names the app after its first update, not in it.
+            st._refresh_app()
         music = _is_apple_music(st.app_id)
         playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
+        held = ("conditions" if not table.album_gate else "not Apple Music" if not music
+                else "light off" if table.light_on is False else "not playing" if not playing else None)
+        if held != self.held_logged:
+            self.held_logged = held
+            if held:
+                LOG.info("Table light: album colours held (%s; app %s)", held, st.app_id)
         if not table.album_gate or not music or table.light_on is False:
             self.paused_since = None
             await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
@@ -1644,7 +1655,13 @@ class AlbumLight:
                     await self._hand_back(plug_session, table, "paused")
             return
         self.paused_since = None
-        if not st.artwork or not st.artwork_id or table.light_on is not True:
+        waiting = ("no cover yet" if not st.artwork or not st.artwork_id
+                   else f"light is {table.light_on}" if table.light_on is not True else None)
+        if waiting != self.waiting_logged:
+            self.waiting_logged = waiting
+            if waiting:
+                LOG.info("Table light: album colours waiting (%s)", waiting)
+        if waiting:
             return
         cover = st.artwork_id
         if cover != self.cover_seen:
