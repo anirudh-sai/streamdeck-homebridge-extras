@@ -1716,7 +1716,7 @@ class AlbumLight:
                     self.pinned_logged = pinned
                     under = states[min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))]
                     LOG.info("Table light: at %s; under the desk h%s s%s",
-                             ", ".join(f"{c['place']} h{c['hue']}" for c in pinned), under[0], under[1])
+                             ", ".join(f"{c['place']} h{c['hue']}" + (f" s{c['sat']}" if "sat" in c else "") for c in pinned), under[0], under[1])
                 return states
             places = desk_anchors(self._landmarks(), positions, heights, upper)
             pinned = anchor_palette(palette, places)
