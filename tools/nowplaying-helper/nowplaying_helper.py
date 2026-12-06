@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.5"
+HELPER_VERSION = "1.59.6"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1744,7 +1744,8 @@ def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> 
             by_segment[seg] = {"hue": round(math.degrees(math.atan2(ys, xs)) % 360), "sat": round(sat / w), "v": 100}
 
 
-def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict) -> None:
+def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict,
+                   pixels: list = None, landmarks: dict = None, spans: dict = None) -> None:
     """Every colour of the cover's palette shows behind the monitor, as Apple's background shows
     each of a cover's colours as a glow of its own: one the cover map left out (thin lines, a
     small area) gets a patch of segments where it sits across the cover, its size by its share."""
@@ -1773,12 +1774,41 @@ def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set,
         # in the cover's middle is centred on the IR blaster, not off to one side).
         width = max(1, min(5, round(c["weight"] * len(back))))
         width += 1 - width % 2
-        middle = min(range(len(back)), key=lambda i: abs(positions[back[i]] - c["x"]))
+        # Where the colour sits across the whole cover (its pixels' middle; the hotspot is only
+        # its densest part): one about the middle is centred on the IR blaster, a big one
+        # between the TV's stands.
+        where = colour_middle(pixels, c) if pixels else None
+        x = c["x"] if where is None else where
+        centre = (landmarks or {}).get("irblaster")
+        stands = (spans or {}).get("tvstands")
+        if where is not None and abs(where - 0.5) <= CENTRED_REACH and centre in back:
+            if stands and width >= 5:
+                lo, hi = sorted(stands)
+                near = [g for g in back if lo <= g <= hi and free(g)]
+            else:
+                k = back.index(centre)
+                near = [back[i] for i in range(k - width // 2, k + width // 2 + 1) if 0 <= i < len(back) and free(back[i])]
+            for seg in near:
+                by_segment[seg] = {"hue": c["hue"], "sat": max(c["sat"], 85), "v": 100}
+                taken.add(seg)
+            continue
+        middle = min(range(len(back)), key=lambda i: abs(positions[back[i]] - x))
         near = [back[i] for i in range(middle - width // 2, middle + width // 2 + 1)
                 if 0 <= i < len(back) and free(back[i])]
         for seg in near:
             by_segment[seg] = {"hue": c["hue"], "sat": max(c["sat"], 85), "v": 100}
             taken.add(seg)
+
+
+def colour_middle(pixels: list, colour: dict):
+    """The middle (0-1 across) of a cover colour's pixels, or None when it has too few."""
+    xs = [x for x, y, h, s_, v in pixels if s_ >= 0.3 and v >= 0.15 and hue_apart(h, colour["hue"]) < 25]
+    if len(xs) < 12:
+        return None
+    # (A colour split between the two edges, as trees either side, is not in the middle.)
+    if sum(1 for x in xs if 0.35 <= x <= 0.65) < 0.3 * len(xs):
+        return None
+    return sum(xs) / len(xs)
 
 
 QUAD_SIZE = 0.4     # each corner of the cover read this far in (of its width and height)
@@ -1945,7 +1975,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         LOG.debug("Table light: four corners %s", {k: v["hue"] for k, v in quads.items()})
     else:
         fill_empty(by_segment, palette, pixels)
-        ensure_colours(by_segment, palette, positions, upper, heights)
+        ensure_colours(by_segment, palette, positions, upper, heights, pixels, landmarks, spans)
         companion_share(by_segment, palette, positions, upper, heights)
         share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
         share_under(by_segment, palette, pixels, positions, upper, heights)
