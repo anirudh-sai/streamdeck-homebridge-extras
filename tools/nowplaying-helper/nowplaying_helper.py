@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.47.2"
+HELPER_VERSION = "1.48.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1007,6 +1007,99 @@ def _band_colour(pixels):
     return {"hue": 0, "sat": 0} if len(bright) >= 0.3 * len(pixels) else None
 
 
+def cover_map(data: bytes) -> dict:
+    """The cover's pixels as (x, y, hue, sat, value), x and y 0-1 from its top left: the desk is
+    drawn from it place by place."""
+    return {"pixels": [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _cover_pixels_xy(data)]}
+
+
+MAP_DARK = 0.18  # pixels darker than this are the cover's black: the light dims there
+MAP_GREY = 0.18  # less saturated than this: white or grey
+MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
+
+
+def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1: float) -> dict:
+    """The colour of one window of the cover, from its own pixels: the strongest hue there (by
+    how many pixels and how vivid), at the saturation it has there; a window that is mostly white
+    or grey is a soft neutral; black dims it."""
+    import math
+
+    bins = [0.0] * 12
+    members = [[] for _ in range(12)]
+    dark = grey = total = 0.0
+    for x, y, h, s_, v in pixels:
+        if not (x0 <= x < x1 and y0 <= y < y1):
+            continue
+        total += 1
+        if v < MAP_DARK:
+            dark += 1
+        elif s_ < MAP_GREY:
+            grey += 1
+        else:
+            b = int(h // 30) % 12
+            bins[b] += s_ * v
+            members[b].append((h, s_))
+    if total == 0:
+        return {"hue": 0, "sat": 0, "v": 0}
+    lit = max(0.0, 1 - 0.85 * dark / total)
+    best = max(range(12), key=lambda b: bins[b] + 0.5 * (bins[(b - 1) % 12] + bins[(b + 1) % 12]))
+    group = members[best] + members[(best - 1) % 12] + members[(best + 1) % 12]
+    strength = sum(s_ for _, s_ in group) / total  # how much of the window is this colour
+    if strength < MAP_MIN_COLOUR or not group:
+        return {"hue": 0, "sat": 0, "v": round(100 * lit)}
+    hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in group),
+                                  sum(math.cos(math.radians(h)) * s_ for h, s_ in group))) % 360
+    mean_s = sum(s_ for _, s_ in group) / len(group)
+    sat = 100 if mean_s >= 0.55 else min(100, mean_s * 150)
+    # A colour sharing its window with white reads paler, as on the cover.
+    sat = round(sat * (0.55 + 0.45 * min(1.0, strength / 0.35)))
+    return {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
+
+
+MAP_MIN_COLOUR = 0.06  # a window with less colour than this (of its pixels) is white or grey
+
+
+def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
+               angle: float = 0.0, total: int = STRIP_SEGMENTS):
+    """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
+    behind the monitor reads its upper half, the run under the desk its lower middle, each leg its
+    edge from the top down. Accents are spots at the saved places; a slow sway moves it all."""
+    import math
+
+    pixels = (field or {}).get("pixels")
+    if not palette or not pixels or not positions:
+        return [], []
+    sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
+    by_segment = {}
+    for seg, x in positions.items():
+        cx = min(max(x + sway, 0.0), 1.0)
+        if seg in heights:
+            y = 0.15 + 0.85 * heights[seg]
+            x0, x1 = (0.0, 0.22) if x < 0.5 else (0.78, 1.0)
+            c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
+        elif seg in upper:
+            c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, 0.5)
+        else:
+            c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.4, 0.9)
+            # A slow wave of brightness along the run under the desk.
+            wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
+            c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
+        by_segment[seg] = c
+    highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
+    for seg, c in accent_spots(highlights, positions, heights, upper, landmarks).items():
+        by_segment[seg] = c
+    level = cover_level(palette)
+    states = [
+        [led_hue(c["hue"]), c["sat"], max(3, round(c.get("v", 100) * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))), 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
+    ]
+    shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
+    return states, shown
+
+
+MAP_SWAY = 0.04  # how far the cover drifts side to side under the desk's places (of its width)
+
+
 def cover_field(data: bytes) -> dict:
     """The cover as two rows of colours ("top" and "bottom" halves), FIELD_BANDS columns each,
     left to right; columns without colour take their neighbour's."""
@@ -1572,12 +1665,14 @@ class AlbumLight:
         positions = self._positions()
         if positions:
             heights, upper = self._heights(), self._upper()
-            states, pinned = desk_states(palette, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
+            states, pinned = map_states(palette, field, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
+            if not states:
+                states, pinned = desk_states(palette, positions, heights, upper, self._landmarks(), phase * BLOB_SWIRL / ALBUM_DRIFT_SWING)
             if states:
                 if pinned != self.pinned_logged:
                     self.pinned_logged = pinned
                     under = states[min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))]
-                    LOG.info("Table light: behind the monitor %s; under the desk h%s s%s",
+                    LOG.info("Table light: at %s; under the desk h%s s%s",
                              ", ".join(f"{c['place']} h{c['hue']}" for c in pinned), under[0], under[1])
                 return states
             places = desk_anchors(self._landmarks(), positions, heights, upper)
@@ -1822,7 +1917,7 @@ class AlbumLight:
         field = self.fields.get(cover)
         if field is None:
             try:
-                field = await asyncio.get_running_loop().run_in_executor(None, cover_field, st.artwork[0])
+                field = await asyncio.get_running_loop().run_in_executor(None, cover_map, st.artwork[0])
             except Exception as exc:
                 LOG.info("Table light: cover field not read: %s", exc)
                 field = None
