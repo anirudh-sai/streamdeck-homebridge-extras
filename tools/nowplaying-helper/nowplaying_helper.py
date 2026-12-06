@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.32.0"
+HELPER_VERSION = "1.33.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -580,7 +580,7 @@ class TableAuto:
     async def _states(self, session) -> dict:
         """Every bridge the setup names, read once: "host:port" -> accessories."""
         refs = [s["ref"] for s in self.setup.get("scenes", [])]
-        refs += [self.setup.get(k) for k in ("set", "executing", "supply")]
+        refs += [self.setup.get(k) for k in ("set", "executing", "supply", "album")]
         refs += self.setup.get("needOn", []) + self.setup.get("needOff", [])
         bridges = {}
         for bridge in {ref["bridge"] for ref in refs if ref}:
@@ -644,6 +644,8 @@ class TableAuto:
             and not locked
             and is_set
             and on(self.setup.get("supply")) is not False
+            # The album colours' own on / off switch (none set: always on).
+            and on(self.setup.get("album")) is not False
             and all(on(ref) is True for ref in self.setup.get("needOn", []))
             and all(on(ref) is False for ref in self.setup.get("needOff", []))
         )

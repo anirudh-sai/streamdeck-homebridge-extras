@@ -239,6 +239,12 @@ let private tableLight
 
                 hint
                     "When a scene is set, the light takes that scene's saved look, only if the light is already on, the scene is set and not executing, mains power is on, and every Needs on accessory is on (or detecting) and every Needs off one is off. To save a look: set the light to it (e.g. its Tapo shortcut), then press Save current look on that scene."
+
+                switchSelect candidates "Album colours" cfg.AlbumLightId (fun id ->
+                    change { cfg with AlbumLightId = id })
+
+                hint
+                    "While Apple Music plays, the light takes the cover's colours (under the same conditions as the looks). Album colours: a switch that turns this on and off; none picked: always on."
             | None -> ()
     ]
 

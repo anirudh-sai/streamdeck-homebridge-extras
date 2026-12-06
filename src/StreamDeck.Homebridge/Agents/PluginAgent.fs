@@ -2783,7 +2783,9 @@ let private tablePush (state: PluginInnerState) (cfg: Domain.SceneConfig) =
         | Some light when light <> "" ->
             let ids = [
                 yield! cfg.Scenes |> Array.map(fun s -> s.Id)
-                yield! [ cfg.SetId; cfg.ExecutingId; cfg.SupplyId ] |> List.choose id
+                yield!
+                    [ cfg.SetId; cfg.ExecutingId; cfg.SupplyId; cfg.AlbumLightId ]
+                    |> List.choose id
                 yield! cfg.TableNeedOn |> Option.defaultValue [||]
                 yield! cfg.TableNeedOff |> Option.defaultValue [||]
             ]
@@ -2805,6 +2807,7 @@ let private tablePush (state: PluginInnerState) (cfg: Domain.SceneConfig) =
                             set = optRef cfg.SetId
                             executing = optRef cfg.ExecutingId
                             supply = optRef cfg.SupplyId
+                            album = optRef cfg.AlbumLightId
                             needOn =
                                 cfg.TableNeedOn
                                 |> Option.defaultValue [||]

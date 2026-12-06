@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.48.0.0] - 2026-12-06
+
+- Table light album colours (helper 1.33.0): while Apple Music plays, under the same conditions as the scene looks, a multicolour strip takes the cover's 3-6 dominant colours, placed as on the cover and blended; paused 30 s or a condition gone: the scene's look again. Scene setup, Table light: an optional Album colours switch to turn it on and off (none: always on). Calibration patterns for the strip's segment map
+
 ## [1.47.0.0] - 2026-12-06
 
 - Now Playing: previous / next (keys, and press and turn on the dial) skip tracks only in Apple Music; for anything else (videos) they go 10 s back / forward, and the key shows the 10 s icon. Now Playing layout: the track keys only for Apple Music

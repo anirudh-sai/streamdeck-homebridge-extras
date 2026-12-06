@@ -160,6 +160,8 @@ and SceneConfig = {
     SomeoneHomeId: string option
     /// The table light in Homebridge: off while Sleep is on, every key and strip goes black.
     TableLightHbId: string option
+    /// Album colours on the table light (the helper): off while this switch is off; none: on.
+    AlbumLightId: string option
     /// Reset with Sleep on: the delay switch turned on first (e.g. Delay1Min).
     DelayId: string option
 }
@@ -223,6 +225,7 @@ let emptySceneConfig = {
     SomeoneHomeId = None
     TableLightHbId = None
     DelayId = None
+    AlbumLightId = None
 }
 
 module ActionName =

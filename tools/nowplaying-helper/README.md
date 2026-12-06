@@ -251,7 +251,7 @@ While Apple Music plays on the Apple TV, and the conditions for the scene's tabl
 hold (a scene set, power on, the "must be on / off" switches), the helper paints a multicolour
 light strip in the cover's 3-6 dominant colours, placed as they sit on the cover (left to right)
 and sized by how much of it they fill, with soft blends between them. Paused for 30 s, or a
-condition no longer holding, and the scene's look comes back. The light is never turned on.
+condition no longer holding, and the scene's look comes back. The light is never turned on. An optional switch (picked in the scene setup, Album colours) turns this on and off; none picked: always on.
 
 Calibration: write `~/.nowplaying-helper/strip-test.json` with `{"pattern": "blocks"}` (10
 coloured blocks of 5 segments, the first segment white, the last off), `{"pattern": "markers",
