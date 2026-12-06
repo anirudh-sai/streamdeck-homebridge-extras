@@ -263,3 +263,9 @@ Most exact: each segment's place across the desk, 0 at the seat's left, 0.5 the 
 `{"positions": {"0": 0.97, "6": 0.55, ...}}` (segments not listed take the nearest listed one's colour).
 Patterns `split` (left half red, right half white) and `spots` (`{"pattern": "spots", "spots": {"6": [0, 100], ...}}`:
 single segments in their own hue / saturation, the rest dim) help find the places.
+
+Other lights can follow the cover too, each in one colour: `~/.nowplaying-helper/album-lights.json`
+with `{"extra": [{"name": "<light name>", "colour": 1}, ...]}` (1: the cover's main colour, 2: the
+next, ...). Lights that are off are left alone. Every light the album colours change is put back
+as it was when they end (paused, not Apple Music, the switch off), unless another scene has been
+set meanwhile (its own looks then stay).

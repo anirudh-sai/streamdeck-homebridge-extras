@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.34.2"
+HELPER_VERSION = "1.35.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1003,6 +1003,11 @@ class AlbumLight:
         folder = Path(args.lgtv_key_dir).expanduser()
         self.map_file = folder / "strip-map.json"
         self.test_file = folder / "strip-test.json"
+        # Other lights taking a cover colour too: {"extra": [{"name": .., "colour": 1}, ..]}
+        # (colour 1: the cover's main colour, 2: the next, ...).
+        self.extra_file = folder / "album-lights.json"
+        self.saved = {}  # light id -> its look before the album colours (None: it was off)
+        self.active_scene = ""
         self.plugs = plugs
         self.np = now_playing
         self.active = False  # the album colours are on the light
@@ -1054,6 +1059,19 @@ class AlbumLight:
             "display_colors": states[:: max(1, len(states) // 4)][:4],
         }
 
+    def _extras(self) -> list:
+        """(light id, colour rank) for the other lights that follow the cover."""
+        try:
+            listed = json.loads(self.extra_file.read_text()).get("extra") or []
+        except (OSError, ValueError, AttributeError):
+            return []
+        out = []
+        for entry in listed:
+            light = self.plugs.light_named(str(entry.get("name", "")))
+            if light:
+                out.append((light, max(1, int(entry.get("colour", 1)))))
+        return out
+
     async def _hand_back(self, plug_session, table, why) -> None:
         if not self.active:
             return
@@ -1061,11 +1079,23 @@ class AlbumLight:
         self.applied = None
         light, scene = table.setup.get("light"), table.album_scene
         LOG.info("Table light: album colours off (%s)", why)
-        if light and scene and table.album_gate:
+        saved, self.saved = self.saved, {}
+        # Another scene now: it sets its own lights, so nothing is put back over them.
+        if scene != self.active_scene or (why == "conditions" and not scene):
+            return
+        for light_id, look in saved.items():
+            if look is None:
+                continue
             try:
-                await self.plugs.apply_look(plug_session, light, scene)
+                if light_id == light and scene and table.album_gate:
+                    try:
+                        await self.plugs.apply_look(plug_session, light, scene)
+                        continue
+                    except KeyError:
+                        pass
+                await self.plugs.apply_saved(plug_session, light_id, look, "the look before the album colours")
             except Exception as exc:
-                LOG.warning("Table light: scene look not set back: %s", exc)
+                LOG.warning("Table light: %s not set back: %s", light_id, exc)
 
     async def _test(self, plug_session, table, light) -> bool:
         """A calibration pattern while strip-test.json exists (True: one is shown)."""
@@ -1187,6 +1217,25 @@ class AlbumLight:
         if not states:
             return
         self.last_change = now
+        extras = self._extras()
+        if not self.active:
+            # What every light looks like now, to put back afterwards.
+            self.active_scene = table.album_scene
+            self.saved = {}
+            for light_id in [light] + [e[0] for e in extras]:
+                try:
+                    self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
+                except Exception as exc:
+                    LOG.info("Table light: %s look not read: %s", light_id, exc)
+        by_weight = sorted(palette, key=lambda c: -c["weight"])
+        for light_id, rank in extras:
+            if self.saved.get(light_id) is None:
+                continue  # it was off: left alone
+            c = by_weight[min(rank, len(by_weight)) - 1]
+            try:
+                await self.plugs.set_colour(plug_session, light_id, c["hue"], c["sat"])
+            except Exception as exc:
+                LOG.info("Table light: %s colour not set: %s", light_id, exc)
         try:
             if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
                 self.active = True
@@ -1845,6 +1894,52 @@ class PowerDevices:
         info = await self._light(light_id)["plug"].call(session, "get_device_info")
         return bool(info.get("device_on"))
 
+    async def snapshot(self, session, light_id: str):
+        """The light's look now (None when it is off), as a saved look holds it."""
+        light = self._light(light_id)
+        info = await light["plug"].call(session, "get_device_info")
+        if not info.get("device_on"):
+            return None
+        saved = {key: info[key] for key in self.LOOK_KEYS if key in info}
+        for key, method in (("segment_effect", "get_segment_effect_rule"), ("lighting_effect", "get_lighting_effect")):
+            try:
+                rule = await light["plug"].call(session, method)
+                if rule:
+                    saved[key] = rule
+            except Exception:
+                pass
+        return saved
+
+    def light_named(self, name: str):
+        """A light's id by its name (case ignored), or None."""
+        return next((key for key, light in self.lights.items() if light["name"].lower() == name.lower()), None)
+
+    async def set_colour(self, session, light_id: str, hue: int, sat: int) -> bool:
+        """One colour on a light that is on (its brightness kept; an effect turned off)."""
+        plug = self._light(light_id)["plug"]
+        info = await plug.call(session, "get_device_info")
+        if not info.get("device_on"):
+            return False
+        if (info.get("lighting_effect") or {}).get("enable"):
+            try:
+                await plug.call(session, "set_lighting_effect", {**info["lighting_effect"], "enable": 0})
+            except Exception:
+                pass
+        params = {"hue": hue, "saturation": sat, "color_temp": 0}
+        if info.get("dynamic_light_effect_enable"):
+            params["dynamic_light_effect_enable"] = False
+        await plug.call(session, "set_device_info", params)
+        return True
+
+    async def apply_saved(self, session, light_id: str, saved: dict, what_for: str = "") -> bool:
+        """Puts back a look from snapshot(); only when the light is on."""
+        light = self._light(light_id)
+        info = await light["plug"].call(session, "get_device_info")
+        if not info.get("device_on"):
+            return False
+        await self._apply(session, light, info, saved, what_for or "its earlier look")
+        return True
+
     async def learn_look(self, session, light_id: str, look: str) -> dict:
         """Saves the light's current look (it must be on) under that name."""
         light = self._light(light_id)
@@ -1908,11 +2003,15 @@ class PowerDevices:
         saved = self._looks().get(light_id, {}).get(look)
         if saved is None:
             raise KeyError(look)
-        plug = light["plug"]
-        info = await plug.call(session, "get_device_info")
+        info = await light["plug"].call(session, "get_device_info")
         if not info.get("device_on"):
             LOG.info("Light %s: off, look %s not set", light["name"], look)
             return False
+        await self._apply(session, light, info, saved, f"look {look}")
+        return True
+
+    async def _apply(self, session, light, info, saved: dict, what_for: str) -> None:
+        plug = light["plug"]
         segments = saved.get("segment_effect") or {}
         effect = saved.get("lighting_effect") or {}
         if segments.get("enable"):
@@ -1937,8 +2036,7 @@ class PowerDevices:
                 params.update(dynamic_light_effect_enable=True, dynamic_light_effect_id=saved.get("dynamic_light_effect_id"))
             await plug.call(session, "set_device_info", params)
             what = "colour"
-        LOG.info("Light %s: look %s set (%s)", light["name"], look, what)
-        return True
+        LOG.info("Light %s: %s set (%s)", light["name"], what_for, what)
 
     def listing(self) -> dict:
         return {
