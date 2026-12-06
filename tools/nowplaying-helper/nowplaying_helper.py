@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.56.1"
+HELPER_VERSION = "1.56.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1111,7 +1111,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
             # Muted colours stay muted (a sage or silver-green is not gold): only strong ones go
             # to full saturation.
-            "sat": 0 if c.get("white") else light_sat(c["s"], c.get("v", 1.0)),
+            # A near-grey (a black cover's faint cast) is no colour: shown would be a pink or a tan.
+            "sat": 0 if c.get("white") or light_sat(c["s"], c.get("v", 1.0)) < PALETTE_MIN_SAT else light_sat(c["s"], c.get("v", 1.0)),
             "weight": c["weight"] / total,
             "x": c["x"],
             "y": c["y"],
@@ -1198,6 +1199,7 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
+PALETTE_MIN_SAT = 25  # a cover colour less saturated than this (for the lights) counts as grey
 DEEP_V = 0.012   # a dark pixel this bright or more ..
 DEEP_SAT = 0.5   # .. and this saturated is a deep colour (a navy background), not black
 BLEND_REACH = 110 # colours further apart on the wheel than this never blend
@@ -1294,11 +1296,11 @@ def cover_tint(pixels: list):
 
     xs = ys = n = 0.0
     for _, _, h, s_, v in pixels:
-        if v >= 0.12 and 0.08 <= s_:
+        if v >= 0.25 and 0.12 <= s_:
             xs += math.cos(math.radians(h)) * s_
             ys += math.sin(math.radians(h)) * s_
             n += s_
-    if n == 0 or n / max(1, len(pixels)) < 0.06:
+    if n == 0 or n / max(1, len(pixels)) < 0.04:
         return None
     if math.hypot(xs, ys) / n < 0.6:
         return None  # faint colours of every hue: grey, not a tint
