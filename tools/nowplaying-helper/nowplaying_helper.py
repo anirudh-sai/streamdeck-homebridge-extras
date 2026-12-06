@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.49.1"
+HELPER_VERSION = "1.49.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1999,10 +1999,9 @@ class AlbumLight:
             if self.saved.get(light_id) is None:
                 continue  # it was off: left alone
             c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
-            # Each light at its "level" (of full brightness), a little dimmer for a dark cover but
-            # always clearly on.
+            # Each light at its "level" of full brightness (table front full, Footwell lower).
             try:
-                await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level * max(level, 0.6)))
+                await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level))
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", light_id, exc)
         try:
