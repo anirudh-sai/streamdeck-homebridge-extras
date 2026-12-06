@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.51.0"
+HELPER_VERSION = "1.52.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1329,6 +1329,7 @@ UNDER_WAVE_TRAVEL = 0.5  # how far it travels either way as the look sways
 EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of full brightness unless set
 
 
+FLOOR_DARK = 35  # the floor light goes off when the cover's bottom is darker than this (0-100)
 ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow: full (segments dim only for effects)
 
 
@@ -1700,6 +1701,7 @@ class AlbumLight:
         self.test_shown = None  # the test pattern on the light (its file's text)
         self.pinned_logged = None
         self.waiting_logged = None
+        self.darkened = set()  # other lights turned off for a dark cover (on again afterwards)
         self.held_logged = None
 
     def _positions(self) -> dict:
@@ -1808,6 +1810,7 @@ class AlbumLight:
         light, scene = table.setup.get("light"), table.album_scene
         LOG.info("Table light: album colours off (%s)", why)
         saved, self.saved = self.saved, {}
+        darkened, self.darkened = self.darkened, set()
         # Another scene now: it sets its own lights, so nothing is put back over them.
         if scene != self.active_scene or (why == "conditions" and not scene):
             return
@@ -1821,6 +1824,9 @@ class AlbumLight:
                         continue
                     except KeyError:
                         pass
+                if light_id in darkened:
+                    # Turned off for a dark cover: on again first, then its look back.
+                    await self.plugs.set_light_on(plug_session, light_id, True)
                 await self.plugs.apply_saved(plug_session, light_id, look, "the look before the album colours")
             except Exception as exc:
                 LOG.warning("Table light: %s not set back: %s", light_id, exc)
@@ -2029,8 +2035,30 @@ class AlbumLight:
                 whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
                 if not whole.get("empty") and whole["sat"] > 0:
                     c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
+            if band and band[0] >= 0.6 and field and field.get("pixels"):
+                # The floor light (Footwell): a layer under the legs and the glow under the desk,
+                # the cover's bottom across its width; off where the cover's bottom is dark.
+                bottom = map_colour(field["pixels"], palette, 0.0, 1.0001, band[0], 1.0001)
+                if bottom.get("v", 100) < FLOOR_DARK:
+                    if light_id not in self.darkened:
+                        try:
+                            await self.plugs.set_light_on(plug_session, light_id, False)
+                            self.darkened.add(light_id)
+                            LOG.info("Table light: %s off (the cover's bottom is dark)", light_id)
+                        except Exception as exc:
+                            LOG.info("Table light: %s not turned off: %s", light_id, exc)
+                    continue
+                if not bottom.get("empty") and bottom["sat"] > 0:
+                    c = {"hue": bottom["hue"], "sat": bottom["sat"]}
+                elif field and field.get("pixels"):
+                    whole = map_colour(field["pixels"], palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+                    if not whole.get("empty") and whole["sat"] > 0:
+                        c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
             # Each light at its "level" of full brightness (table front full, Footwell lower).
             try:
+                if light_id in self.darkened:
+                    await self.plugs.set_light_on(plug_session, light_id, True)
+                    self.darkened.discard(light_id)
                 await self.plugs.set_colour(plug_session, light_id, led_hue(c["hue"]), c["sat"], round(100 * extra_level))
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", light_id, exc)
@@ -2712,6 +2740,10 @@ class PowerDevices:
     def light_named(self, name: str):
         """A light's id by its name (case ignored), or None."""
         return next((key for key, light in self.lights.items() if light["name"].lower() == name.lower()), None)
+
+    async def set_light_on(self, session, light_id: str, on: bool) -> None:
+        """Turns a light on or off (its look kept)."""
+        await self._light(light_id)["plug"].call(session, "set_device_info", {"device_on": bool(on)})
 
     async def set_colour(self, session, light_id: str, hue: int, sat: int, brightness: int = None) -> bool:
         """One colour on a light that is on (its brightness kept unless given; an effect turned off)."""
