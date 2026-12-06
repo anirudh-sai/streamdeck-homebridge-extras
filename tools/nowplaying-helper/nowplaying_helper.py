@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.33.0"
+HELPER_VERSION = "1.33.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -877,7 +877,20 @@ def _mix(a, b, t):
     return {"hue": round(a["hue"] + dh * t) % 360, "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
 
 
-def strip_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list:
+def strip_states(palette: list, rows: list, total: int = STRIP_SEGMENTS) -> list:
+    """Every run of the strip (rows: each its visible segments, left to right from the seat)
+    takes the same colours at the same place; other segments the nearest coloured one."""
+    by_segment = {}
+    for order in rows:
+        states = _row_states(palette, order, total)
+        for seg in order:
+            by_segment[seg] = states[seg]
+    if not by_segment:
+        return []
+    return [by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total)]
+
+
+def _row_states(palette: list, order: list, total: int = STRIP_SEGMENTS) -> list:
     """One colour per segment: the palette ordered as on the cover (left to right), each given a
     share of the visible segments (in order, as seen from the seat) by how much of the cover it
     fills, a soft blend where two meet; hidden segments take the nearest visible colour."""
@@ -936,14 +949,17 @@ class AlbumLight:
         self.palettes = {}  # artwork id -> palette
         self.test_shown = None  # the test pattern on the light (its file's text)
 
-    def _order(self) -> list:
+    def _rows(self) -> list:
+        """The strip's runs, each its visible segments left to right from the seat (strip-map.json:
+        "rows": [[..], [..]], or one "order")."""
         try:
-            order = json.loads(self.map_file.read_text()).get("order")
-            if order:
-                return [int(s) for s in order]
+            saved = json.loads(self.map_file.read_text())
+            rows = saved.get("rows") or ([saved["order"]] if saved.get("order") else None)
+            if rows:
+                return [[int(seg) for seg in row] for row in rows if row]
         except (OSError, ValueError):
             pass
-        return list(range(STRIP_SEGMENTS))
+        return [list(range(STRIP_SEGMENTS))]
 
     def _rule(self, light, look, states, name) -> dict:
         template = self.plugs.segment_template(light, look)
@@ -1012,8 +1028,9 @@ class AlbumLight:
             states = [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
         elif pattern == "rainbow":
             # Red to violet across the visible segments, left to right from the seat (the map).
-            order = self._order()
-            palette = {seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)}
+            palette = {}
+            for order in self._rows():
+                palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
             states = [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
         else:
             return True
@@ -1072,7 +1089,7 @@ class AlbumLight:
             if len(self.palettes) > 50:
                 self.palettes.clear()
             self.palettes[cover] = palette
-        states = strip_states(palette, self._order())
+        states = strip_states(palette, self._rows())
         if not states:
             return
         self.last_change = now

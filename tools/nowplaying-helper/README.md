@@ -257,4 +257,5 @@ Calibration: write `~/.nowplaying-helper/strip-test.json` with `{"pattern": "blo
 coloured blocks of 5 segments, the first segment white, the last off), `{"pattern": "markers",
 "segments": [..]}` or `{"pattern": "rainbow"}` (red to violet across the mapped order); delete
 it to go back. The map, `~/.nowplaying-helper/strip-map.json`, lists the visible segments in
-order from the seat's left to right: `{"order": [4, 5, ...]}`.
+order from the seat's left to right: `{"order": [4, 5, ...]}`, or several runs (a strip laid in a U)
+that each take the same colours at the same place: `{"rows": [[24, 23, ..., 0], [25, 26, ..., 48]]}`.

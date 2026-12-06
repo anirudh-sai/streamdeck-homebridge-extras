@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.48.1.0] - 2026-12-06
+
+- Album colours (helper 1.33.1): the strip map can hold several runs ("rows", each left to right from the seat), each taking the same colours at the same place, for a strip laid in a U
+
 ## [1.48.0.0] - 2026-12-06
 
 - Table light album colours (helper 1.33.0): while Apple Music plays, under the same conditions as the scene looks, a multicolour strip takes the cover's 3-6 dominant colours, placed as on the cover and blended; paused 30 s or a condition gone: the scene's look again. Scene setup, Table light: an optional Album colours switch to turn it on and off (none: always on). Calibration patterns for the strip's segment map
