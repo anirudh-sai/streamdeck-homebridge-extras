@@ -277,3 +277,7 @@ each column taking its strongest colour; every segment blends between the two co
 place, the "upper" segments of the map (`"upper": [..]`) from the cover's top half, the rest
 from its bottom half; the gradient sways slowly left and right (a small step every 4 s, sent
 only when a segment changes).
+
+Legs: `"heights": {"16": 0, ..}` (0 top, 1 floor) puts segments on a leg; they take the cover's
+left or right edge from top to bottom. Pattern `legs` paints them red (top) to violet (floor).
+`"landmarks": {"name": segment}` names places on the strip for later use.

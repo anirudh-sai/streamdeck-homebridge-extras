@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.37.0"
+HELPER_VERSION = "1.38.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -913,6 +913,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
 
 
 FIELD_BANDS = 16  # the cover is read in this many columns, for each half
+EDGE_ROWS = 8  # and its left and right edges in this many rows, for the legs
 
 
 def _light_colour(r, g, b):
@@ -969,6 +970,14 @@ def cover_field(data: bytes) -> dict:
             field[half] = list(field[other])
             continue
         field[half] = [c or bands[min(known, key=lambda k: abs(k - i))] for i, c in enumerate(bands)]
+    # The left and right edges, top to bottom (for the legs).
+    for side, (x0, x1) in (("left", (0.0, 0.2)), ("right", (0.8, 1.0))):
+        rows = []
+        for i in range(EDGE_ROWS):
+            y0, y1 = i / EDGE_ROWS, (i + 1) / EDGE_ROWS
+            rows.append(_band_colour([(r, g, b) for x, y, r, g, b in pixels if x0 <= x < x1 and y0 <= y < y1]))
+        known = [i for i, c in enumerate(rows) if c]
+        field[side] = [c or rows[min(known, key=lambda k: abs(k - i))] for i, c in enumerate(rows)] if known else None
     if not any(field["top"]) and not any(field["bottom"]):
         field = {"top": [{"hue": 0, "sat": 0}] * FIELD_BANDS, "bottom": [{"hue": 0, "sat": 0}] * FIELD_BANDS}
     return field
@@ -981,12 +990,29 @@ def cover_slices(data: bytes, ranges: list) -> list:
     return [_band_colour([(r, g, b) for x, y, r, g, b in pixels if y0 <= y < y1]) for y0, y1 in ranges]
 
 
-def field_states(field: dict, positions: dict, upper: set, phase: float = 0.0, total: int = STRIP_SEGMENTS) -> list:
+def _along(bands: list, at: float) -> dict:
+    """The colour at a point 0-1 along a list of colours, blended between the two nearest."""
+    at = min(max(at, 0.0), 1.0) * (len(bands) - 1)
+    i = min(int(at), len(bands) - 2) if len(bands) > 1 else 0
+    t = at - i
+    a, b = bands[i], bands[min(i + 1, len(bands) - 1)]
+    if a["sat"] == 0 or b["sat"] == 0:
+        return {"hue": (a if a["sat"] else b)["hue"], "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
+    return _mix(a, b, t)
+
+
+def field_states(field: dict, positions: dict, upper: set, phase: float = 0.0, total: int = STRIP_SEGMENTS, heights: dict = None) -> list:
     """One colour per segment from the cover field: each segment's place across the desk (shifted
     by phase, for the slow drift) picks between the two nearest columns, blended; the upper run
     takes the cover's top half, the rest its bottom half."""
     by_segment = {}
+    heights = heights or {}
     for seg, x in positions.items():
+        edge = field.get("left" if x < 0.5 else "right")
+        if seg in heights and edge:
+            # A leg: the cover's edge on that side, top to bottom.
+            by_segment[seg] = _along(edge, heights[seg])
+            continue
         bands = field["top" if seg in upper else "bottom"]
         if not bands or not bands[0]:
             continue
@@ -1138,6 +1164,13 @@ class AlbumLight:
         except (OSError, ValueError, AttributeError):
             return {}
 
+    def _heights(self) -> dict:
+        """strip-map.json "heights": leg segments -> 0 (top) to 1 (floor)."""
+        try:
+            return {int(seg): float(h) for seg, h in (json.loads(self.map_file.read_text()).get("heights") or {}).items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
     def _upper(self) -> set:
         try:
             return {int(seg) for seg in json.loads(self.map_file.read_text()).get("upper") or []}
@@ -1147,7 +1180,7 @@ class AlbumLight:
     def _states(self, palette: list, field=None, phase: float = 0.0) -> list:
         positions = self._positions()
         if field and positions:
-            return field_states(field, positions, self._upper(), phase)
+            return field_states(field, positions, self._upper(), phase, heights=self._heights())
         return placed_states(palette, positions) if positions else strip_states(palette, self._rows())
 
     def _rows(self) -> list:
@@ -1268,7 +1301,11 @@ class AlbumLight:
         elif pattern == "spots":
             # Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off.
             spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
-            states = [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 1, 0] for seg in range(STRIP_SEGMENTS)]
+            states = [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
+        elif pattern == "legs":
+            # The legs only, red at the top to violet at the floor (the map's heights); the rest off.
+            heights = self._heights()
+            states = [[round(300 * heights[seg]), 100, 100, 0] if seg in heights else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
         elif pattern == "split":
             # Each run's left half red, its right half white (as seen from the seat).
             colour = {}
