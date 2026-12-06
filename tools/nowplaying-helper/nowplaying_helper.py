@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.59.7"
+HELPER_VERSION = "1.59.8"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1811,6 +1811,10 @@ def colour_middle(pixels: list, colour: dict):
     return sum(xs) / len(xs)
 
 
+DEEP_NEAR = 80          # a near-black tint counts only this close in hue to a visible colour ..
+DEEP_NEAR_SHARE = 0.01  # .. one on at least this much of the cover
+
+
 QUAD_SIZE = 0.4     # each corner of the cover read this far in (of its width and height)
 QUAD_APART = 35     # four corners this far apart in hue (each pair) make the four-quarter look
 
@@ -1891,6 +1895,18 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     pixels = (field or {}).get("pixels")
     if not palette or not pixels or not positions:
         return [], []
+    # Near-black pixels count as a colour (a deep navy) only beside a colour the cover visibly
+    # has: a black background's faint cast (magenta in a black JPEG) is black, not a new colour.
+    seen = {}
+    for x, y, h, s_, v in pixels:
+        if v >= MAP_DARK and s_ >= 0.25:
+            seen[int(h // 30) % 12] = seen.get(int(h // 30) % 12, 0) + 1
+    shown = [b * 30 + 15 for b, n in seen.items() if n >= DEEP_NEAR_SHARE * len(pixels)]
+    pixels = [
+        (x, y, h, 0.0, v) if v < MAP_DARK and s_ >= DEEP_SAT and not any(hue_apart(h, k) <= DEEP_NEAR for k in shown)
+        else (x, y, h, s_, v)
+        for x, y, h, s_, v in pixels
+    ]
     # Where each colour goes across the desk: decided from the whole cover. A colour whose pixels
     # sit about its middle (a pool across the cover's centre) goes in the middle, wherever its
     # densest part is; one off to a side keeps its place there.
