@@ -1897,6 +1897,12 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         companion_share(by_segment, palette, positions, upper, heights)
         share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
         share_under(by_segment, palette, pixels, positions, upper, heights)
+        if cast:
+            # A tinted cover shows only its palette (not the faces' soft orange at its edges).
+            for seg, c in by_segment.items():
+                if c["sat"] > 0 and all(p["sat"] <= 0 or min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])) >= 40 for p in palette):
+                    near = min((p for p in palette if p["sat"] > 0), key=lambda p: min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])))
+                    by_segment[seg] = {"hue": near["hue"], "sat": near["sat"], "v": 100}
         blend_back(by_segment, positions, upper, heights)
         vary_legs(by_segment, palette, positions, heights)
         widen_leg_spots(by_segment, heights)
