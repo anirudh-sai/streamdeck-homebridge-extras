@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.34.1"
+HELPER_VERSION = "1.34.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -843,11 +843,34 @@ def cover_palette(data: bytes, most: int = 6) -> list:
             "lab": _lab(r, g, b), "hue": h, "s": s, "v": v,
             "weight": len(grp) / len(points), "x": sum(p[1] for p in grp) / len(grp),
         })
-    # Colours that work as light: no near-black, near-white or grey (unless that is all there is).
-    vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.18 and c["weight"] >= 0.03]
+    # Colours that work as light: no near-black or grey; a cover mostly white keeps white.
+    vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03]
+    light = sum(c["weight"] for c in clusters if c["s"] < 0.25 and c["v"] >= 0.55)
+    if light >= 0.25:
+        whites = [c for c in clusters if c["s"] < 0.25 and c["v"] >= 0.55]
+        vivid.append({
+            "lab": (95, 0, 0), "hue": 0, "s": 0.0, "v": 1.0, "white": True, "weight": light,
+            "x": sum(c["x"] * c["weight"] for c in whites) / light,
+        })
+    # Small but strong accents (a logo, a title): kept, as the cover's eye-catchers.
+    strong = [(x, r, g, b) for x, r, g, b in pixels if _hsv(r, g, b)[1] >= 0.5 and _hsv(r, g, b)[2] >= 0.35]
+    if strong and len(strong) >= 0.004 * len(pixels):
+        hues = [_hsv(r, g, b)[0] for _, r, g, b in strong]
+        # The accent's hue: the mean on the colour wheel.
+        import math
+        ang = math.atan2(sum(math.sin(math.radians(h)) for h in hues), sum(math.cos(math.radians(h)) for h in hues))
+        hue = math.degrees(ang) % 360
+        if not any(c.get("s", 0) >= 0.25 and min(abs(c["hue"] - hue), 360 - abs(c["hue"] - hue)) < 30 for c in vivid):
+            r = sum(p[1] for p in strong) / len(strong)
+            g = sum(p[2] for p in strong) / len(strong)
+            b = sum(p[3] for p in strong) / len(strong)
+            vivid.append({
+                "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
+                "weight": max(0.12, len(strong) / len(pixels)), "x": sum(p[0] for p in strong) / len(strong),
+            })
     if not vivid:
         # A dark cover: its colours even when dark (the light shows them bright).
-        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.18 and c["weight"] >= 0.03]
+        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03]
     if not vivid:
         # Only black, white and grey on the cover: its biggest tones, soft.
         vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
@@ -870,7 +893,7 @@ def cover_palette(data: bytes, most: int = 6) -> list:
             # A little more saturation reads better as light; greys stay soft.
             # Below full saturation the strip mixes in its white LEDs and colours wash out (a
             # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
-            "sat": 100 if c["s"] >= 0.4 else round(70 + (c["s"] - 0.18) / 0.22 * 30) if c["s"] >= 0.18 else round(c["s"] * 100),
+            "sat": 0 if c.get("white") else 100 if c["s"] >= 0.4 else round(75 + (c["s"] - 0.25) / 0.15 * 25) if c["s"] >= 0.25 else round(c["s"] * 100),
             "weight": c["weight"] / total,
             "x": c["x"],
         }
