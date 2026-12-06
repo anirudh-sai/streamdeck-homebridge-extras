@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.45.4.0] - 2026-12-06
+
+- Scene Status: "Set 1h ago" instead of "Set 1 h ago"
+
 ## [1.45.3.0] - 2026-12-06
 
 - Sensors power supply key redesigned as a solid dark card: a bolt badge (green / red) with "Mains", the state large (On / Power cut), how long, and the last cut

@@ -112,7 +112,7 @@ let private ago (since: DateTime) (now: DateTime) =
 
     if minutes < 1 then "Set just now"
     elif minutes < 60 then $"Set {minutes} min ago"
-    elif minutes < 24 * 60 then $"Set {minutes / 60} h ago"
+    elif minutes < 24 * 60 then $"Set {minutes / 60}h ago"
     else ""
 
 type View = {
