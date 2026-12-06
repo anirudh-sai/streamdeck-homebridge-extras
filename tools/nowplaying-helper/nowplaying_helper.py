@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.53.2"
+HELPER_VERSION = "1.54.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -957,7 +957,7 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
             # Muted colours stay muted (a sage or silver-green is not gold): only strong ones go
             # to full saturation.
-            "sat": 0 if c.get("white") else 100 if c["s"] >= 0.55 else round(min(100, c["s"] * 150)),
+            "sat": 0 if c.get("white") else light_sat(c["s"], c.get("v", 1.0)),
             "weight": c["weight"] / total,
             "x": c["x"],
             "y": c["y"],
@@ -1044,6 +1044,16 @@ MAP_GREY = 0.18  # less saturated than this: white or grey
 MAP_WINDOW = 0.13  # each segment reads the cover this far either side of its place (of the width)
 
 
+def light_sat(s_: float, v: float) -> int:
+    """A cover colour's saturation for the lights. Strong colours full; deep, dark colours full
+    too (a dark slate blue is a deep blue, as Apple's background shows it; the lights cannot be
+    dark, only less saturated, which would make it pale); light muted colours (a sage, a silver
+    green) stay soft."""
+    if s_ >= 0.55 or (v < 0.6 and s_ >= 0.25):
+        return 100
+    return round(min(100, s_ * 150))
+
+
 def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1: float, narrow: bool = False) -> dict:
     """The colour of one window of the cover, from its own pixels: the strongest hue there (by
     how many pixels and how vivid), at the saturation it has there; a window that is mostly white
@@ -1063,26 +1073,50 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
             grey += 1
         else:
             b = int(h // 30) % 12
-            bins[b] += s_ * v
-            members[b].append((h, s_))
+            # By how much of the window a colour covers (a dark blue face counts as much as a
+            # bright red background around it), a little more for vivid ones.
+            bins[b] += s_ * (0.4 + v)
+            members[b].append((h, s_, v))
     if total == 0:
         return {"hue": 0, "sat": 0, "v": 0}
     lit = max(0.0, 1 - 0.85 * dark / total)
     best = max(range(12), key=lambda b: bins[b] + 0.5 * (bins[(b - 1) % 12] + bins[(b + 1) % 12]))
     group = members[best] if narrow else members[best] + members[(best - 1) % 12] + members[(best + 1) % 12]
-    strength = sum(s_ for _, s_ in group) / total  # how much of the window is this colour
+    strength = sum(s_ for _, s_, _ in group) / total  # how much of the window is this colour
     if strength < MAP_MIN_COLOUR or not group:
         return {"hue": 0, "sat": 0, "v": round(100 * lit), "empty": True}
-    hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in group),
-                                  sum(math.cos(math.radians(h)) * s_ for h, s_ in group))) % 360
-    mean_s = sum(s_ for _, s_ in group) / len(group)
-    sat = 100 if mean_s >= 0.55 else min(100, mean_s * 150)
+    hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_, _ in group),
+                                  sum(math.cos(math.radians(h)) * s_ for h, s_, _ in group))) % 360
+    mean_s = sum(s_ for _, s_, _ in group) / len(group)
+    mean_v = sum(v for _, _, v in group) / len(group)
+    sat = light_sat(mean_s, mean_v)
     # A colour sharing its window with white reads paler, as on the cover.
     sat = round(sat * (0.55 + 0.45 * min(1.0, strength / 0.35)))
     return {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
 
 
 MAP_MIN_COLOUR = 0.06  # a window with less colour than this (of its pixels) is white or grey
+
+
+COMPANION_WARM = 222  # the companion of a single warm colour (red, orange, pink): a deep blue
+
+
+def companion_colour(palette: list):
+    """For a cover with one colour (besides black, white and grey): the colour to go with it, or
+    None. A warm colour (red, orange, magenta) takes a deep blue; a cool one (green, blue) takes a
+    deeper shade of itself."""
+    import math
+
+    coloured = [c for c in palette if c["sat"] > 0]
+    if not coloured:
+        return None
+    hues = [c["hue"] for c in coloured]
+    if max(min(abs(a - b), 360 - abs(a - b)) for a in hues for b in hues) > 40:
+        return None  # more than one colour: the cover's own
+    hue = coloured[0]["hue"]
+    if hue >= 290 or hue <= 60:
+        return {"hue": COMPANION_WARM, "sat": 100}
+    return {"hue": (hue + 25) % 360, "sat": 100}
 
 
 def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
@@ -1103,8 +1137,14 @@ def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
         if not coloured:
             return
         whole = {"hue": coloured[0]["hue"], "sat": coloured[0]["sat"]}
+    fill = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
+    companion = companion_colour(palette)
+    if companion:
+        # A single-colour cover: its grey and white parts take a companion colour, as Apple's
+        # background brings a deep blue to a red cover, rather than more of the same red.
+        fill = companion
     for seg in empty:
-        by_segment[seg] = {"hue": whole["hue"], "sat": max(whole["sat"], 70), "v": by_segment[seg].get("v", 100)}
+        by_segment[seg] = {"hue": fill["hue"], "sat": fill["sat"], "v": by_segment[seg].get("v", 100)}
 
 
 SPOT_SIDE = 0  # a spot lights its place's segment and this many either side
@@ -2030,6 +2070,11 @@ class AlbumLight:
             return
         palette = self.palettes.get(cover)
         if palette is None:
+            try:
+                # The cover last used, kept for checking how it was read.
+                (self.map_file.parent / "last-cover.img").write_bytes(st.artwork[0])
+            except Exception:
+                pass
             try:
                 palette = await asyncio.get_running_loop().run_in_executor(None, cover_palette, st.artwork[0])
             except Exception as exc:
