@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.3.0"
+ENGINE_VERSION = "1.3.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2044,12 +2044,35 @@ def dark_gaps(states: list, field: dict, desk: dict, palette: list):
             out[seg] = [0, 0, 0, 0]
     if not lit:
         return None
-    # The IR blaster is the centre: lit with its neighbour behind the monitor.
+    # The IR blaster is the centre: a run with one lit patch has it centred there (behind the
+    # monitor on the blaster, under the desk on the segment below it), as wide on both sides.
     centre = (desk.get("landmarks") or {}).get("irblaster")
-    if centre is not None and centre < len(out) and not out[centre][2]:
-        near = [g for g in (centre - 1, centre + 1) if g in upper and 0 <= g < len(out) and out[g][2]]
-        if near:
-            out[centre] = list(states[centre])
+    if centre is not None and centre in positions:
+        under = [g for g in positions if g not in upper and g not in heights]
+        below = min(under, key=lambda g: abs(positions[g] - positions[centre])) if under else None
+        for run, mid in ((sorted(g for g in upper if g in positions), centre), (sorted(under), below)):
+            if mid is None:
+                continue
+            lit_run = [g for g in run if g < len(out) and out[g][2]]
+            patches = []
+            for g in lit_run:
+                if patches and run.index(g) == run.index(patches[-1][-1]) + 1:
+                    patches[-1].append(g)
+                else:
+                    patches.append([g])
+            if len(patches) != 1:
+                continue
+            patch = patches[0]
+            colour = list(out[patch[len(patch) // 2]])
+            i = run.index(mid)
+            # As wide each side as it was: two lit become three (the blaster and one each side);
+            # one beside the blaster lights the other side too.
+            reach = max(abs(run.index(g) - i) for g in patch)
+            half = max(len(patch) // 2, reach if reach <= 1 + len(patch) // 2 else 0)
+            for g in patch:
+                out[g] = [0, 0, 0, 0]
+            for g in run[max(0, i - half):i + half + 1]:
+                out[g] = list(colour)
     # A one-colour cover: every lit segment its colour, full (no paler shades between).
     coloured_palette = [c for c in palette if c["sat"] > 0]
     if len(coloured_palette) == 1:
