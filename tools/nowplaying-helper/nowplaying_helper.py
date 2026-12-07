@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.63.0"
+HELPER_VERSION = "1.64.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -816,6 +816,9 @@ class TableAuto:
             LOG.warning("Table light: %s failed: %s", name, exc)
 
     async def run(self, session, plug_session) -> None:
+        if self.setup.get("light") and self._on_from():
+            # Command only from the start (before the first network scan, which then skips it).
+            self.plugs.no_read[self.setup["light"]] = lambda: self.light_on
         if self.setup.get("light"):
             LOG.info("Table light: watching %d scenes", len(self.setup.get("scenes", [])))
         while True:
@@ -852,6 +855,10 @@ class TableAuto:
         if self.scene_busy:
             return  # no requests to the light while a scene sets it
         stand_in = self._on_from()
+        if stand_in:
+            self.plugs.no_read[light] = lambda: self.light_on
+        else:
+            self.plugs.no_read.pop(light, None)
         if stand_in:
             # Another light that goes on and off with it ("tableOnFrom" in album-lights.json),
             # read through Homebridge: no request to this light at all.
@@ -996,7 +1003,7 @@ class SupplySpot:
         return await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states))
 
     async def _restore(self, plug_session, light, table) -> None:
-        if table.look_set_at > self.green_from_look and table.album_scene:
+        if table.album_scene and (table.look_set_at > self.green_from_look or (self.base or {}).get("commandOnly")):
             # The scene logic set its look meanwhile: that look, without the spot.
             try:
                 await self.plugs.apply_look(plug_session, light, table.album_scene)
@@ -2019,7 +2026,29 @@ class PowerDevices:
         self.motion_log_read = {}  # sensor id -> (monotonic time its trigger log was read, detected then)
         self.motion_log_broken = set()  # sensors whose hub does not answer get_trigger_logs
         self.lights = {}  # id -> {"name", "model", "plug"}: Tapo bulbs and light strips
+        # Command-only lights: never read (no status, no look, no probe), only sent commands;
+        # id -> a function giving its on / off from elsewhere (the Table: the table front).
+        self.no_read = {}
         self.looks_file = Path(args.lgtv_key_dir).expanduser() / "light-looks.json"
+
+    def _remembered_lights(self) -> dict:
+        try:
+            return json.loads((Path(self.args.lgtv_key_dir).expanduser() / "known-lights.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _remember_lights(self) -> None:
+        """The lights found, so a command-only light needs no probe after a restart."""
+        data = {k: {"name": v["name"], "model": v.get("model"), "host": v["plug"].host} for k, v in self.lights.items()}
+        try:
+            (Path(self.args.lgtv_key_dir).expanduser() / "known-lights.json").write_text(json.dumps(data))
+        except OSError:
+            pass
+
+    def no_read_on(self, light_id: str):
+        """A command-only light's on / off, from its stand-in (None: not command-only or unknown)."""
+        fn = self.no_read.get(light_id)
+        return fn() if fn else None
 
     def _config(self) -> dict:
         try:
@@ -2058,6 +2087,17 @@ class PowerDevices:
                 known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
                 hubs = {}
                 lights = {}
+                # Command-only lights (the Table): never probed; known from before (this run or
+                # the last one, known-lights.json).
+                remembered = self._remembered_lights()
+                quiet_hosts = set()
+                for key in self.no_read:
+                    entry = self.lights.get(key) or remembered.get(key)
+                    if entry:
+                        host = entry["plug"].host if "plug" in entry else entry["host"]
+                        plug = known.get(host) or TapoPlug(host, auth)
+                        lights[key] = {"name": entry["name"], "model": entry.get("model"), "plug": plug}
+                        quiet_hosts.add(host)
 
                 async def try_tapo(host):
                     plug = known.get(host) or TapoPlug(host, auth)
@@ -2082,6 +2122,7 @@ class PowerDevices:
                         return None
                     return f"tapo:{mac}", {"name": name or f"Tapo {info.get('model')}", "kind": "Tapo", "model": info.get("model"), "plug": plug}
 
+                hosts = [h for h in hosts if h not in quiet_hosts]
                 for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
                     if result:
                         found[result[0]] = result[1]
@@ -2098,6 +2139,7 @@ class PowerDevices:
                 for key, light in self.lights.items():
                     lights.setdefault(key, light)
                 self.lights = lights
+                self._remember_lights()
                 if lights:
                     LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
             else:
@@ -2245,11 +2287,20 @@ class PowerDevices:
         self.hap_lights = (time.monotonic(), out)
         return out
 
+    def _hb_name(self, name: str) -> str:
+        """A light's name in Homebridge (album-lights.json "homebridgeNames" maps differing ones)."""
+        try:
+            names = json.loads((Path(self.args.lgtv_key_dir).expanduser() / "album-lights.json").read_text()).get("homebridgeNames") or {}
+        except (OSError, ValueError, AttributeError):
+            names = {}
+        names = {str(k).strip().lower(): str(v).strip().lower() for k, v in names.items()}
+        return names.get(name.strip().lower(), name.strip().lower())
+
     async def _hap_light(self, session, light_id: str):
         light = self.lights.get(light_id)
         if not light:
             return None
-        return (await self._hap_map(session)).get(light["name"].strip().lower())
+        return (await self._hap_map(session)).get(self._hb_name(light["name"]))
 
     @staticmethod
     def _direct(light: dict) -> bool:
@@ -2294,10 +2345,12 @@ class PowerDevices:
         """Whether this light's on / off is read through Homebridge (as last found)."""
         light = self.lights.get(light_id)
         cached = getattr(self, "hap_lights", None)
-        return bool(light and cached and light["name"].strip().lower() in cached[1])
+        return bool(light and cached and self._hb_name(light["name"]) in cached[1])
 
     async def light_is_on(self, session, light_id: str) -> bool:
         """Whether the light is on now (KeyError: no such light)."""
+        if light_id in self.no_read:
+            return bool(self.no_read_on(light_id))
         entry = await self._hap_light(session, light_id)
         if entry:
             values = await self._hap_values(session, entry)
@@ -2320,6 +2373,9 @@ class PowerDevices:
     async def snapshot(self, session, light_id: str):
         """The light's look now (None when it is off), as a saved look holds it."""
         light = self._light(light_id)
+        if light_id in self.no_read:
+            # Not read: put back afterwards as the scene's look.
+            return {"commandOnly": True} if self.no_read_on(light_id) else None
         entry = None if self._direct(light) else await self._hap_light(session, light_id)
         if entry:
             values = await self._hap_values(session, entry)
@@ -2386,6 +2442,8 @@ class PowerDevices:
     async def apply_saved(self, session, light_id: str, saved: dict, what_for: str = "") -> bool:
         """Puts back a look from snapshot(); only when the light is on."""
         light = self._light(light_id)
+        if saved.get("commandOnly"):
+            return False  # nothing read, nothing to put back (the scene's look does that)
         if "hap" in saved:
             entry = await self._hap_light(session, light_id)
             if not entry or not (await self._hap_values(session, entry)).get("on"):
@@ -2447,6 +2505,11 @@ class PowerDevices:
         return {}
 
     async def apply_segments(self, session, light_id: str, rule: dict) -> bool:
+        if light_id in self.no_read:
+            if not self.no_read_on(light_id):
+                return False
+            await self._light(light_id)["plug"].call(session, "apply_segment_effect_rule", {**rule, "enable": 1})
+            return True
         """Sets colours per segment (a segment effect rule); only when the light is on."""
         plug = self._light(light_id)["plug"]
         info = await plug.call(session, "get_device_info")
@@ -2461,10 +2524,17 @@ class PowerDevices:
         saved = self._looks().get(light_id, {}).get(look)
         if saved is None:
             raise KeyError(look)
-        info = await light["plug"].call(session, "get_device_info")
-        if not info.get("device_on"):
-            LOG.info("Light %s: off, look %s not set", light["name"], look)
-            return False
+        if light_id in self.no_read:
+            # Command only: on / off from its stand-in, the look sent without reading the light.
+            if not self.no_read_on(light_id):
+                LOG.info("Light %s: off, look %s not set", light["name"], look)
+                return False
+            info = {}
+        else:
+            info = await light["plug"].call(session, "get_device_info")
+            if not info.get("device_on"):
+                LOG.info("Light %s: off, look %s not set", light["name"], look)
+                return False
         await self._apply(session, light, info, saved, f"look {look}")
         return True
 
