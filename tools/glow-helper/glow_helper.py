@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.2"
+ENGINE_VERSION = "1.7.3"
 
 LOG = logging.getLogger("glow")
 
@@ -150,6 +150,7 @@ def _hsv(r, g, b):
 ACCENT_HUE_STEP = 30  # accents are found per this many degrees of hue
 ACCENT_SHARE = 0.004  # an accent covers at least this share of the cover
 ACCENT_DARK_PIXELS = 4  # .. or, on a dark cover, this many pixels
+UNDER_ACCENT_SHIFT = 1  # a dark cover's accent under the desk: this many segments further left
 
 
 def _hotspot(places: list) -> tuple:
@@ -2508,7 +2509,13 @@ def render(artwork: bytes, folder: Path) -> dict:
             run = [g for g in positions if g not in heights and ((g in upper) == (c.get("y", 0.5) < 0.5))]
             if not run:
                 continue
-            g = min(run, key=lambda g: abs(positions[g] - c["x"]))
+            run.sort(key=lambda g: positions[g])
+            i = min(range(len(run)), key=lambda i: abs(positions[run[i]] - c["x"]))
+            if c.get("y", 0.5) >= 0.5:
+                # Under the desk the strip sits a little right of where the cover puts it (as
+                # seen from the seat): this many segments further left.
+                i = max(0, i - UNDER_ACCENT_SHIFT)
+            g = run[i]
             if g < len(states) and not states[g][2]:
                 states[g] = [strip_translate(c["hue"]), 100, STRIP_LEVEL, 0]
                 pinned.append({"place": "accent", "hue": round(c["hue"])})
