@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.1.0"
+ENGINE_VERSION = "1.1.1"
 
 LOG = logging.getLogger("glow")
 
@@ -400,14 +400,34 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
                                   sum(math.cos(math.radians(h)) * s_ for h, s_, _ in group))) % 360
     mean_s = sum(s_ for _, s_, _ in group) / len(group)
     mean_v = sum(v for _, _, v in group) / len(group)
+    # How dark the window's colour is (a navy): shown deeper at the end (deep_blue), so the
+    # placement itself works with the cover's own hue.
+    deep = max(0.0, min(1.0, (DEEP_BLUE_FROM - mean_v) / (DEEP_BLUE_FROM - DEEP_BLUE_FULL)))
     sat = light_sat(mean_s, mean_v)
     # (Not made paler for white around it: at full brightness a paler yellow shows as white.)
     # At full brightness a faint colour reads as white: keep enough of it to show.
     sat = max(sat, MAP_MIN_SAT)
     if 35 <= hue <= 75:
         sat = max(sat, 85)  # a yellow below this shows as white on the strip
-    return {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
+    out = {"hue": round(hue), "sat": sat, "v": round(100 * lit)}
+    if deep > 0:
+        out["deep"] = round(deep, 2)
+    return out
 
+
+def deep_blue(c: dict) -> float:
+    """A segment's hue to show: a dark blue (a navy) as a deeper blue, the darker the further
+    (at full brightness its own hue shows as a light sky blue)."""
+    h = c["hue"]
+    t = c.get("deep", 0)
+    if t and 190 <= h < DEEP_BLUE_HUE:  # blues only (a dark teal stays teal)
+        return h + (DEEP_BLUE_HUE - h) * t
+    return h
+
+
+DEEP_BLUE_HUE = 235    # a dark blue window (a navy) is shown as this deeper blue,
+DEEP_BLUE_FROM = 0.35  # from this brightness (of its pixels) down,
+DEEP_BLUE_FULL = 0.15  # fully at this and darker
 
 MAP_MIN_COLOUR = 0.06  # a window with less colour than this (of its pixels) is white or grey
 
@@ -850,7 +870,7 @@ def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> 
     for i, seg in enumerate(back):
         if src[seg]["sat"] == 0:
             continue
-        xs = ys = w = sat = 0.0
+        xs = ys = w = sat = deep = 0.0
         for j in range(max(0, i - BACK_BLEND), min(len(back), i + BACK_BLEND + 1)):
             c = src[back[j]]
             if c["sat"] == 0 or min(abs(c["hue"] - src[seg]["hue"]), 360 - abs(c["hue"] - src[seg]["hue"])) > BLEND_REACH:
@@ -859,10 +879,13 @@ def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> 
             xs += math.cos(math.radians(c["hue"])) * k
             ys += math.sin(math.radians(c["hue"])) * k
             sat += c["sat"] * k
+            deep += c.get("deep", 0) * k
             w += k
         if w and math.hypot(xs, ys) / w > 0.35:
             # (Two opposite colours side by side, blue and yellow, would mix to grey: kept as they are.)
             by_segment[seg] = {"hue": round(math.degrees(math.atan2(ys, xs)) % 360), "sat": round(sat / w), "v": 100}
+            if deep:
+                by_segment[seg]["deep"] = round(deep / w, 2)  # (a navy stays a deeper blue)
 
 
 def ensure_colours(by_segment: dict, palette: list, positions: dict, upper: set, heights: dict,
@@ -1152,7 +1175,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     level = cover_level(palette)
     states = [
         # Every segment at full brightness: the strip renders colours true only at 100%.
-        [strip_translate(c["hue"]), c["sat"], STRIP_LEVEL, 0]
+        [strip_translate(deep_blue(c)), c["sat"], STRIP_LEVEL, 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
@@ -1351,6 +1374,15 @@ STRIP_YELLOWS = [(25, 27), (43, 53), (55, 60), (70, 72)]  # the table strip (L93
 STRIP_SEEN = [(0, 0), (15, 16), (30, 24), (53, 43), (75, 52), (90, 56), (105, 70), (120, 125),
               (135, 165), (150, 177), (165, 182), (180, 195), (210, 215), (240, 239), (255, 290),
               (270, 305), (285, 312), (300, 320), (330, 338), (360, 360)]
+
+
+def strip_seen(sent: float) -> int:
+    """The hue the strip shows when sent this one (STRIP_SEEN)."""
+    h = sent % 360
+    for (s0, v0), (s1, v1) in zip(STRIP_SEEN, STRIP_SEEN[1:]):
+        if s0 <= h <= s1:
+            return round(v0 + (v1 - v0) * (h - s0) / max(1, s1 - s0)) % 360
+    return round(h) % 360
 
 
 def strip_translate(hue: float) -> int:
@@ -1816,12 +1848,13 @@ def strip_states(palette: list, field: dict, desk: dict, phase: float = 0.0):
 
 def under_hues(states: list, desk: dict) -> list:
     """The glow under the desk as its distinct colours, [(hue, sat)] biggest first: hues at
-    least UNDER_DISTINCT apart, each on at least a quarter of the run."""
+    least UNDER_DISTINCT apart, each on at least a quarter of the run. Hues as they are seen
+    (the strip is sent translated hues), so the other lights take the colour itself."""
     positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
     under = [g for g in positions if g not in upper and g not in heights and g < len(states)]
     groups = []
     for g in under:
-        h, sat = states[g][0], states[g][1]
+        h, sat = strip_seen(states[g][0]), states[g][1]
         if sat <= 0:
             continue
         group = next((gr for gr in groups if hue_apart(gr[0], h) < UNDER_DISTINCT), None)
