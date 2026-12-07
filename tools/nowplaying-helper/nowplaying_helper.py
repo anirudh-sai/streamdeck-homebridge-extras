@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.60.1"
+HELPER_VERSION = "1.61.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -554,7 +554,10 @@ def power_of(data: dict, aid: int) -> dict:
 # Table light ------------------------------------------------------------------
 
 TABLE_POLL_SECONDS = 2
-TABLE_LIGHT_SECONDS = 4  # how often the light's on / off is read (the Stream Decks' night blackout)
+TABLE_LIGHT_SECONDS = 15  # how often the light's on / off is read from the light itself, when Homebridge
+#                           does not show it (the Stream Decks' night blackout); from Homebridge: every poll
+TABLE_QUIET_SECONDS = 6  # after the light went on / off, nothing is sent to it this long (a scene still
+#                          setting it: two writers at once can hang a Tapo strip)
 TABLE_WINDOW_SECONDS = 180  # a scene's look may still be set this long after the scene changed
 TABLE_SETTLE_SECONDS = 3  # after the scene logic finished (lock off, scene set), before the look
 TABLE_NO_LOCK_SECONDS = 15  # the lock never seen: the look once the scene has been set this long
@@ -600,6 +603,8 @@ class TableAuto:
         self.ignored = set()  # other machines whose setup was ignored (logged once)
         self.why = ""  # why the look is not on yet (logged if the window passes)
         self.light_on = None  # the light on now (read every TABLE_LIGHT_SECONDS; None: unknown)
+        self.light_hb = None  # the light's on / off as Homebridge shows it (None: not found there)
+        self.light_changed_at = float("-inf")
         self.supply_on = None  # the power supply's sensor at the last poll (None: unknown or unset)
         self.quiet_from = None  # since when the scene logic is idle (lock off, scene set); None: busy
         self.look_set_at = 0.0  # when the scene logic last set the light's look
@@ -651,9 +656,34 @@ class TableAuto:
                         return bool(values[kind])
         return None
 
+    def quiet(self) -> bool:
+        """The light went on / off a moment ago (a scene setting it): leave it alone for now."""
+        return time.monotonic() - self.light_changed_at < TABLE_QUIET_SECONDS
+
+    def _light_from_bridges(self, bridges: dict):
+        """The light's on / off from Homebridge (a lightbulb named as the light), or None."""
+        light = self.setup.get("light")
+        name = (self.plugs.lights.get(light, {}) or {}).get("name", "").strip().lower() if light else ""
+        if not name:
+            return None
+        for data in bridges.values():
+            for accessory in (data or {}).get("accessories", []):
+                names, on = set(), None
+                for service in accessory.get("services", []):
+                    values = {_short_type(c.get("type")): c.get("value") for c in service.get("characteristics", [])}
+                    if values.get("23"):
+                        names.add(str(values["23"]).strip().lower())
+                    if _short_type(service.get("type")) == "43" and values.get("25") is not None:
+                        on = bool(values["25"])
+                if on is not None and name in names:
+                    return on
+        return None
+
     async def poll(self, session, plug_session) -> None:
         self.album_gate = False
         await self._poll_scene(session, plug_session)
+        if self.quiet():
+            return  # a scene is still setting the light
         if self.album is not None:
             await self.album.step(plug_session, self)
         # After the album colours (handed back in a power cut), so the spot goes over the look.
@@ -667,6 +697,7 @@ class TableAuto:
         bridges = await self._states(session)
         if not bridges:
             return
+        self.light_hb = self._light_from_bridges(bridges)
         on = lambda ref: self._active(bridges, ref)
         scenes = self.setup.get("scenes", [])
         scenes_on = [s for s in scenes if on(s["ref"]) is True]
@@ -746,6 +777,8 @@ class TableAuto:
                 return
         elif now - self.since < (TABLE_NO_LOCK_SECONDS if lock else TABLE_SETTLE_SECONDS):
             return
+        if self.quiet():
+            return  # the light just went on / off: the scene may still be setting it
         set_scene = scene
 
         if on(self.setup.get("supply")) is False:
@@ -788,18 +821,24 @@ class TableAuto:
         if not light:
             self.light_on = None
             return
-        if time.monotonic() - self.light_read_at < TABLE_LIGHT_SECONDS:
-            return
-        self.light_read_at = time.monotonic()
-        try:
-            on = await self.plugs.light_is_on(plug_session, light)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            LOG.debug("Table light: state not read: %s", exc)
-            on = None
+        if self.light_hb is not None:
+            # Homebridge already reads it: no request to the light itself.
+            on = self.light_hb
+        else:
+            if time.monotonic() - self.light_read_at < TABLE_LIGHT_SECONDS:
+                return
+            self.light_read_at = time.monotonic()
+            try:
+                on = await self.plugs.light_is_on(plug_session, light)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.debug("Table light: state not read: %s", exc)
+                on = None
         if on != self.light_on and on is not None:
-            LOG.info("Table light: %s", "on" if on else "off")
+            LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
+            if self.light_on is not None:
+                self.light_changed_at = time.monotonic()
         self.light_on = on
 
 
@@ -1430,6 +1469,9 @@ class PlugError(Exception):
     pass
 
 
+TAPO_MIN_GAP = 0.3  # seconds between two requests to the same Tapo device
+
+
 class TapoPlug:
     """A Tapo device spoken to over KLAP, its local protocol, with the Tapo account login."""
 
@@ -1439,6 +1481,7 @@ class TapoPlug:
         self.key = None
         self.lock = asyncio.Lock()
         self.today = (float("-inf"), None)  # (time read, kWh today)
+        self.last_call = float("-inf")
 
     async def _post(self, session, path, body, cookie=None):
         headers = {"Content-Type": "application/octet-stream"}
@@ -1473,6 +1516,17 @@ class TapoPlug:
 
     async def call(self, session, method: str, params: dict | None = None) -> dict:
         async with self.lock:
+            # One request at a time, a short gap between them: Tapo lights hang when flooded.
+            gap = TAPO_MIN_GAP - (time.monotonic() - self.last_call)
+            if gap > 0:
+                await asyncio.sleep(gap)
+            try:
+                return await self._call(session, method, params)
+            finally:
+                self.last_call = time.monotonic()
+
+    async def _call(self, session, method: str, params: dict | None = None) -> dict:
+        if True:
             for attempt in (0, 1):
                 if self.key is None or time.monotonic() - self.session_at > 12 * 3600:
                     await self._handshake(session)
