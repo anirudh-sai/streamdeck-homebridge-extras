@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.1"
+ENGINE_VERSION = "1.7.2"
 
 LOG = logging.getLogger("glow")
 
@@ -149,6 +149,7 @@ def _hsv(r, g, b):
 
 ACCENT_HUE_STEP = 30  # accents are found per this many degrees of hue
 ACCENT_SHARE = 0.004  # an accent covers at least this share of the cover
+ACCENT_DARK_PIXELS = 4  # .. or, on a dark cover, this many pixels
 
 
 def _hotspot(places: list) -> tuple:
@@ -248,12 +249,15 @@ def cover_palette(data: bytes, most: int = 8) -> list:
 
     strong_all = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
     strong = [p for p in strong_all if p[5][1] >= 0.45 and p[5][2] >= 0.4]
+    # On a dark cover a small spot of colour (a red drop) is an accent from a few pixels.
+    dark_cover = sum(1 for p in strong_all if p[5][2] < 0.18) >= DARK_COVER_SHARE * len(pixels)
+    accent_least = min(ACCENT_SHARE * len(pixels), ACCENT_DARK_PIXELS) if dark_cover else ACCENT_SHARE * len(pixels)
     bins = {}
     for p in strong:
         bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
     added = 0
     for group in sorted(bins.values(), key=len, reverse=True):
-        if tinted_cover or added >= 3 or len(group) < ACCENT_SHARE * len(pixels):
+        if tinted_cover or added >= 3 or len(group) < accent_least:
             break
         ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
         hue = math.degrees(ang) % 360
@@ -2494,6 +2498,20 @@ def render(artwork: bytes, folder: Path) -> dict:
         gaps = dark_gaps(states, field, desk, palette)
         if gaps:
             states = gaps
+    if spots and states:
+        # A dark cover's accents: one segment each at their place on the cover (its lower half
+        # under the desk, its upper half behind the monitor), if not already lit.
+        positions, upper, heights = desk["positions"], set(desk["upper"]), desk["heights"]
+        for c in palette:
+            if not c.get("accent") or c["sat"] <= 0:
+                continue
+            run = [g for g in positions if g not in heights and ((g in upper) == (c.get("y", 0.5) < 0.5))]
+            if not run:
+                continue
+            g = min(run, key=lambda g: abs(positions[g] - c["x"]))
+            if g < len(states) and not states[g][2]:
+                states[g] = [strip_translate(c["hue"]), 100, STRIP_LEVEL, 0]
+                pinned.append({"place": "accent", "hue": round(c["hue"])})
     if (spots or gaps) and states:
         # A dark cover lit only where its colour is: each lit segment one of the cover's own
         # colours (the nearest), never a stray hue from a few pixels.
