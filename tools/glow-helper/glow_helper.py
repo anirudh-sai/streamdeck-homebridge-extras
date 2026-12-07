@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.4"
+ENGINE_VERSION = "1.7.5"
 
 LOG = logging.getLogger("glow")
 
@@ -2174,6 +2174,7 @@ DARK_SPOT_MIN = 0.04    # .. an area with at least this share of them (and 3 pix
 # The cover in six areas (thirds across, halves down), each lighting one segment: the top row
 # behind the monitor at the saved places, the bottom row under the desk below them.
 DARK_SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")
+DARK_SPOT_LINE = 0.15  # a lower area's pixels this close below the middle line belong to the shape above
 
 
 def dark_spots(palette: list, field: dict, desk: dict):
@@ -2192,8 +2193,11 @@ def dark_spots(palette: list, field: dict, desk: dict):
     if not lit:
         return None
     areas = {}
+    heights_of = {}
     for x, y, h, s_ in lit:
-        areas.setdefault((min(2, int(x * 3)), min(1, int(y * 2))), []).append((h, s_))
+        key = (min(2, int(x * 3)), min(1, int(y * 2)))
+        areas.setdefault(key, []).append((h, s_))
+        heights_of.setdefault(key, []).append(y)
     under = [seg for seg in positions if seg not in upper and seg not in heights]
     main = max(coloured, key=lambda c: c["weight"])
     states = [[0, 0, 0, 0] for _ in range(STRIP_SEGMENTS)]
@@ -2205,6 +2209,12 @@ def dark_spots(palette: list, field: dict, desk: dict):
         # part beside a much bigger one in the same row belongs to it.
         if any(len(areas.get((col + d, row), [])) >= 2 * len(members) for d in (-1, 1)):
             continue
+        # One shape across the middle line (an eye in the centre): behind the monitor only, its
+        # lower part (just below the line, no bigger than the upper) is the same shape.
+        if row == 1:
+            near_line = sum(1 for y in heights_of[(col, row)] if y < 0.5 + DARK_SPOT_LINE)
+            if near_line >= 0.6 * len(members) and len(areas.get((col, 0), [])) >= 0.8 * near_line:
+                continue
         place = DARK_SPOT_PLACES[col]
         top = landmarks.get(place)
         if top is None or top not in positions:
@@ -2513,6 +2523,9 @@ def render(artwork: bytes, folder: Path) -> dict:
             i = min(range(len(run)), key=lambda i: abs(positions[run[i]] - c["x"]))
             if run[i] < len(states) and states[run[i]][2]:
                 continue  # already shown there (the cover's main spot)
+            sent = strip_translate(c["hue"])
+            if any(st[2] and st[1] and min(abs(st[0] - sent), 360 - abs(st[0] - sent)) <= 20 for st in states):
+                continue  # already shown on the strip
             if c.get("y", 0.5) >= 0.5:
                 # Under the desk the strip sits a little right of where the cover puts it (as
                 # seen from the seat): this many segments further left.
