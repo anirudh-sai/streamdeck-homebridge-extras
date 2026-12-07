@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.0.1"
 
 LOG = logging.getLogger("glow")
 
@@ -576,6 +576,10 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
         lo, hi = ref + near[len(near) // 10], ref + near[len(near) * 9 // 10]
         if hi - lo < SHADE_MIN_SPAN:
             lo, hi = (lo + hi) / 2 - SHADE_MIN_SPAN / 2, (lo + hi) / 2 + SHADE_MIN_SPAN / 2
+        if 180 <= ref <= 260 and lo < SHADE_BLUE_LIGHTEST:
+            # A blue sky's pale end (cyan near the horizon) stays cyan, never green.
+            lo = SHADE_BLUE_LIGHTEST
+            hi = max(hi, lo + SHADE_MIN_SPAN)
         red = ref >= 340 or ref <= 20
         if red:
             # A red stays red (a paler red shows pink): its shades only from red to red-orange.
@@ -590,6 +594,8 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
             sat = 100 if red else round(SHADE_LIGHT_SAT + (100 - SHADE_LIGHT_SAT) * t)
             by_segment[g] = {"hue": round(lo + (hi - lo) * t) % 360, "sat": sat, "v": 100}
 
+
+SHADE_BLUE_LIGHTEST = 185  # a blue's light end stops at cyan (lower hues show green on the strip)
 
 LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
