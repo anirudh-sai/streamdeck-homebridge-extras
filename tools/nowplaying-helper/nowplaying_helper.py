@@ -811,7 +811,10 @@ class TableAuto:
             self.look_set_at = time.monotonic()
             LOG.info("Table light: %s", f"set to {name}" if done else f"off, {name} not set")
         except KeyError:
-            LOG.info("Table light: no look saved for %s", name)
+            if light not in self.plugs.lights:
+                LOG.info("Table light: %s not set: the light is not known yet (not found on the network)", name)
+            else:
+                LOG.info("Table light: no look saved for %s", name)
         except Exception as exc:
             LOG.warning("Table light: %s failed: %s", name, exc)
 
