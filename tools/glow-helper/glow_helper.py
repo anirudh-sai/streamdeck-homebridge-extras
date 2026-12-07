@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.0.1"
+ENGINE_VERSION = "1.1.0"
 
 LOG = logging.getLogger("glow")
 
@@ -1152,7 +1152,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     level = cover_level(palette)
     states = [
         # Every segment at full brightness: the strip renders colours true only at 100%.
-        [strip_hue(led_hue(c["hue"])), c["sat"], STRIP_LEVEL, 0]
+        [strip_translate(c["hue"]), c["sat"], STRIP_LEVEL, 0]
         for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
     ]
     shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
@@ -1342,6 +1342,26 @@ LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 196), (205, 213), (230, 23
 
 
 STRIP_YELLOWS = [(25, 27), (43, 53), (55, 60), (70, 72)]  # the table strip (L930) shows yellows orange
+
+
+# The translator: how the Table strip (L930) really shows each hue it is sent, measured from
+# photos of calibration patterns beside the same colours on the TV (2026-12-07), corrected by
+# eye where the camera disagreed (lime sent shows yellow; blue-violets show pink).
+# (hue sent, hue seen), rising.
+STRIP_SEEN = [(0, 0), (15, 16), (30, 24), (53, 43), (75, 52), (90, 56), (105, 70), (120, 125),
+              (135, 165), (150, 177), (165, 182), (180, 195), (210, 215), (240, 239), (255, 290),
+              (270, 305), (285, 312), (300, 320), (330, 338), (360, 360)]
+
+
+def strip_translate(hue: float) -> int:
+    """The hue to send the strip so it shows this cover hue (the inverse of STRIP_SEEN)."""
+    h = hue % 360
+    if h >= 348 or h <= 10:
+        return 0  # reds as pure red (a screen's slightly blue reds show pink on the LEDs)
+    for (s0, v0), (s1, v1) in zip(STRIP_SEEN, STRIP_SEEN[1:]):
+        if v0 <= h <= v1:
+            return round(s0 + (s1 - s0) * (h - v0) / max(1, v1 - v0)) % 360
+    return round(h) % 360
 
 
 def strip_hue(h: int) -> int:
