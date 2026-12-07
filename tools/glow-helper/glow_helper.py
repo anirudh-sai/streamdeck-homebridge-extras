@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.4.0"
+ENGINE_VERSION = "1.4.1"
 
 LOG = logging.getLogger("glow")
 
@@ -152,7 +152,10 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             **dict(zip(("x", "y"), _hotspot([(p[1], p[3]) for p in grp]))),
         })
     # Colours that work as light: no near-black or grey; a cover mostly white keeps white.
-    vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03]
+    shadowed = sum(1 for _, _, r, g, b in pixels_xy
+                   if _hsv(r, g, b)[2] < 0.18 or shadow(*_hsv(r, g, b)[1:])) >= SHADOW_COVER * len(pixels_xy)
+    vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03
+             and not (shadowed and shadow(c["s"], c["v"]))]
     light = sum(c["weight"] for c in clusters if c["s"] < 0.25 and c["v"] >= 0.55)
     if light >= 0.25:
         whites = [c for c in clusters if c["s"] < 0.25 and c["v"] >= 0.55]
@@ -192,8 +195,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
     # pixels grouped by hue, up to two accents the colours above do not already have.
     import math
 
-    strong = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
-    strong = [p for p in strong if p[5][1] >= 0.45 and p[5][2] >= 0.4]
+    strong_all = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
+    strong = [p for p in strong_all if p[5][1] >= 0.45 and p[5][2] >= 0.4]
     bins = {}
     for p in strong:
         bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
@@ -214,9 +217,29 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
         })
         added += 1
+    if not vivid and shadowed:
+        # A black (or shadow-toned) cover with a small coloured figure: the figure's colours, by
+        # hue, even when each is only a few pixels.
+        figure = {}
+        for p in strong_all:
+            if p[5][1] >= 0.3 and p[5][2] >= 0.3:
+                figure.setdefault(int(((p[5][0] + 15) % 360) // 30), []).append(p)
+        for group in sorted(figure.values(), key=len, reverse=True)[:3]:
+            if len(group) < 4:
+                break
+            ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
+            r = sum(p[1] for p in group) / len(group)
+            g = sum(p[2] for p in group) / len(group)
+            b = sum(p[3] for p in group) / len(group)
+            vivid.append({
+                "lab": _lab(r, g, b), "hue": math.degrees(ang) % 360, "s": 1.0, "v": 1.0,
+                "weight": len(group) / len(pixels), "accent": True, "share": len(group) / len(pixels),
+                **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
+            })
     if not vivid:
         # A dark cover: its colours even when dark (the light shows them bright).
-        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03]
+        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03
+                 and not (shadowed and shadow(c["s"], c["v"]))]
     if not vivid:
         # Only black, white and grey on the cover: its biggest tones, soft.
         vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
@@ -356,10 +379,28 @@ def ease_states(previous: list, target: list, limits: tuple) -> list:
     return out
 
 
+SHADOW_V = 0.3   # a colour this dark ..
+SHADOW_S = 0.4   # .. and this muted is the cover's black (a maroon-black background), not a colour
+
+
+MAP_DARK_PALETTE = 0.18  # (as MAP_DARK, for the palette)
+
+
+SHADOW_COVER = 0.75  # a cover this much black and shadow has its shadows read as black
+
+
+def shadow(s_: float, v: float) -> bool:
+    return v < SHADOW_V and s_ < SHADOW_S
+
+
 def cover_map(data: bytes) -> dict:
     """The cover's pixels as (x, y, hue, sat, value), x and y 0-1 from its top left: the desk is
-    drawn from it place by place."""
-    return {"pixels": [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _cover_pixels_xy(data)]}
+    drawn from it place by place. On a cover mostly black and shadow (a maroon-black background),
+    its dark, muted pixels read as black."""
+    out = [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _cover_pixels_xy(data)]
+    if out and sum(1 for *_, s_, v in out if v < 0.18 or shadow(s_, v)) >= SHADOW_COVER * len(out):
+        out = [(x, y, h, s_, 0.17 if shadow(s_, v) and v >= 0.18 else v) for x, y, h, s_, v in out]
+    return {"pixels": out}
 
 
 MAP_DARK = 0.18  # pixels darker than this are the cover's black: the light dims there
@@ -2224,6 +2265,23 @@ def render(artwork: bytes, folder: Path) -> dict:
         gaps = dark_gaps(states, field, desk, palette)
         if gaps:
             states = gaps
+    if (spots or gaps) and states:
+        # A dark cover lit only where its colour is: each lit segment one of the cover's own
+        # colours (the nearest), never a stray hue from a few pixels.
+        own = [c["hue"] for c in palette if c["sat"] > 0]
+        if own and not any(c["sat"] == 0 for c in palette):
+            shown = {strip_seen(st[0]) for st in states if st[2] and st[1]}
+            unshown = [h for h in own if all(min(abs(h - x), 360 - abs(h - x)) > 30 for x in shown)]
+            spare = unshown[0] if unshown else own[0]
+            for g, st in enumerate(states):
+                if st[2] and not st[1]:
+                    states[g] = [strip_translate(spare), 100, st[2], st[3]]
+        if own:
+            for g, st in enumerate(states):
+                if st[2] and st[1]:
+                    seen = strip_seen(st[0])
+                    near = min(own, key=lambda h: min(abs(h - seen), 360 - abs(h - seen)))
+                    states[g] = [strip_translate(near), st[1], st[2], st[3]]
     rainbow = spectrum(field)
     if rainbow and states:
         drawn = spectrum_states(states, rainbow, desk)
