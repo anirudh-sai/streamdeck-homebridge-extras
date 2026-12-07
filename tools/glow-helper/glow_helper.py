@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.4.1"
+ENGINE_VERSION = "1.5.0"
 
 LOG = logging.getLogger("glow")
 
@@ -41,6 +41,11 @@ def _cover_pixels(data: bytes):
 
 
 def _cover_pixels_xy(data: bytes):
+    """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], a pastel cover's colours lifted."""
+    return pastel_lift(_raw_cover_pixels(data))
+
+
+def _raw_cover_pixels(data: bytes):
     """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], through macOS sips (-> small BMP)."""
     import subprocess
     import tempfile
@@ -70,6 +75,52 @@ def _cover_pixels_xy(data: bytes):
             b, g, r = bmp[base + col * step: base + col * step + 3]
             pixels.append(((col + 0.5) / width, y, r, g, b))
     return pixels
+
+
+PALE_SHARE = 0.6    # a cover this much pale (bright, faintly tinted) ..
+PALE_V, PALE_S = 0.75, 0.3
+PALE_APART = 12     # .. has its colours read against its background: this far from it (Lab) is a colour,
+PALE_LIFT = 0.6     # .. lifted to at least this saturation (its own hue); the background a soft white
+PALE_MIN_S = 0.06   # (a pixel this grey has no hue to lift)
+PALE_SOFT_S = 0.03   # (below a tint's least saturation: the cream is no colour of its own)
+PALE_VIVID = 0.01    # .. and only on a cover with less than this share of vivid colour (a pastel cover)
+
+
+def pastel_cover(pixels: list):
+    """Whether this is a pastel cover: mostly pale, with no vivid colour of its own."""
+    hsv = [_hsv(r, g, b) for _, _, r, g, b in pixels]
+    pale = sum(1 for _, s_, v in hsv if v >= PALE_V and s_ < PALE_S)
+    vivid = sum(1 for _, s_, v in hsv if s_ >= 0.4 and v >= 0.4)
+    return bool(pixels) and pale >= PALE_SHARE * len(pixels) and vivid < PALE_VIVID * len(pixels)
+
+
+def pastel_lift(pixels: list) -> list:
+    """A pale cover (a cream sleeve with pastel shapes): its colours are measured against the
+    background, not against grey, so a mint or a lavender a little more coloured than the cream
+    counts as the colour it is, and the cream itself as white."""
+    import colorsys
+    if not pastel_cover(pixels):
+        return pixels
+    hsv = [_hsv(r, g, b) for _, _, r, g, b in pixels]
+    pale = [i for i, (_, s_, v) in enumerate(hsv) if v >= PALE_V and s_ < PALE_S]
+    labs = [_lab(r, g, b) for _, _, r, g, b in pixels]
+    # The background: the pale pixels' median colour.
+    bg = tuple(sorted(labs[i][d] for i in pale)[len(pale) // 2] for d in range(3))
+    out = []
+    lifted = 0
+    for (x, y, r, g, b), lab, (h, s_, v) in zip(pixels, labs, hsv):
+        apart = sum((a - c) ** 2 for a, c in zip(lab, bg)) ** 0.5
+        if apart < PALE_APART:
+            s_ = min(s_, PALE_SOFT_S)
+        elif s_ >= PALE_MIN_S and v >= 0.3:
+            s_ = max(s_, PALE_LIFT)
+            lifted += 1
+        else:
+            out.append((x, y, r, g, b))
+            continue
+        rr, gg, bb = colorsys.hsv_to_rgb(h / 360, s_, v)
+        out.append((x, y, round(rr * 255), round(gg * 255), round(bb * 255)))
+    return out
 
 
 def _lab(r, g, b):
@@ -2228,6 +2279,38 @@ def spectrum_states(states: list, hues: list, desk: dict):
     return out
 
 
+PASTEL_REACH = 0.6  # a pastel cover's colours spread from the centre (inner) out to this (of half the run)
+
+
+def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS):
+    """A pastel cover (a cream sleeve with a mint and a lavender shape): its colours as a gradient
+    centred on the IR blaster, the smallest colour (the inner shape) in the middle and the biggest
+    outside (legs too); between two colours the hues between them. None if it has no colour."""
+    colours = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
+    positions, upper, heights = desk["positions"], set(desk["upper"]), desk["heights"]
+    if not colours or not positions:
+        return None
+    centre = positions.get((desk.get("landmarks") or {}).get("irblaster"), 0.5)
+    hues = [c["hue"] for c in colours]
+
+    def at(d):
+        if len(hues) == 1:
+            return hues[0]
+        t = min(1.0, d / PASTEL_REACH) * (len(hues) - 1)
+        i = min(int(t), len(hues) - 2)
+        a, b = hues[i], hues[i + 1]
+        dh = ((b - a + 180) % 360) - 180
+        return (a + dh * (t - i)) % 360
+
+    out = [[0, 0, 0, 0] for _ in range(total)]
+    for seg, x in positions.items():
+        if seg >= total:
+            continue
+        d = 1.0 if seg in heights else min(1.0, abs(x - centre) / 0.5)
+        out[seg] = [strip_translate(at(d)), 100, STRIP_LEVEL, 0]
+    return out
+
+
 def fold_warm_pixels(field, palette):
     """A gold cover with no orange or red colour of its own (its brick or wood in shade folded
     into the gold): its orange and red pixels read as that gold, so no segment shows an orange
@@ -2256,9 +2339,17 @@ def render(artwork: bytes, folder: Path) -> dict:
         LOG.info("cover field not read: %s", exc)
         field = None
     field = fold_warm_pixels(field, palette)
-    spots = dark_spots(palette, field, desk)
+    pastel = None
+    try:
+        if pastel_cover(_raw_cover_pixels(artwork)):
+            pastel = pastel_states(palette, desk)
+    except Exception as exc:
+        LOG.info("pastel check failed: %s", exc)
+    spots = None if pastel else dark_spots(palette, field, desk)
     gaps = None
-    if spots:
+    if pastel:
+        states, pinned = pastel, []
+    elif spots:
         states, pinned = spots
     else:
         states, pinned = strip_states(palette, field, desk)
@@ -2293,6 +2384,17 @@ def render(artwork: bytes, folder: Path) -> dict:
         for name, rank, band, level, translator in desk_file.extras():
             if spots or gaps:
                 lights[name.lower()] = {"off": "a dark cover: its colour only where it is"}
+                continue
+            if pastel:
+                # The front light the sleeve's cream (a soft warm white), the others its colours:
+                # one under the desk the outer colour, one without a place the inner.
+                coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
+                if rank == 1:
+                    lights[name.lower()] = {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
+                else:
+                    c = coloured[-1] if band else coloured[0]
+                    hue = strip_translate(c["hue"]) if translator == "strip" else led_hue(c["hue"])
+                    lights[name.lower()] = {"hue": hue, "sat": 100, "brightness": round(100 * level)}
                 continue
             lights[name.lower()] = light_decision(palette, field, states, desk, rank, band, level, translator)
     under = None
