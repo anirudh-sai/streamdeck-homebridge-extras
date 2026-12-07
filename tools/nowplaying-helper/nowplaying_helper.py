@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.61.0"
+HELPER_VERSION = "1.62.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -604,6 +604,7 @@ class TableAuto:
         self.why = ""  # why the look is not on yet (logged if the window passes)
         self.light_on = None  # the light on now (read every TABLE_LIGHT_SECONDS; None: unknown)
         self.light_hb = None  # the light's on / off as Homebridge shows it (None: not found there)
+        self.scene_busy = False  # the scene logic running (its lock on, or "scene is set" off)
         self.light_changed_at = float("-inf")
         self.supply_on = None  # the power supply's sensor at the last poll (None: unknown or unset)
         self.quiet_from = None  # since when the scene logic is idle (lock off, scene set); None: busy
@@ -682,8 +683,12 @@ class TableAuto:
     async def poll(self, session, plug_session) -> None:
         self.album_gate = False
         await self._poll_scene(session, plug_session)
-        if self.quiet():
-            return  # a scene is still setting the light
+        if self.scene_busy or self.quiet():
+            # A scene is still setting the light: nothing read from or sent to it, and the album
+            # colours step aside (nothing put back over the scene's lights).
+            if self.album is not None:
+                self.album.pause("the scene is being set")
+            return
         if self.album is not None:
             await self.album.step(plug_session, self)
         # After the album colours (handed back in a power cut), so the spot goes over the look.
@@ -712,6 +717,12 @@ class TableAuto:
             self.quiet_from = None
         elif self.quiet_from is None:
             self.quiet_from = now
+        if (locked or not is_set) and not self.scene_busy:
+            LOG.info("Table light: scene setting (%s): the light left alone until it is set",
+                     "scene logic running" if locked else "scene not set")
+        elif self.scene_busy and not (locked or not is_set):
+            LOG.info("Table light: scene set")
+        self.scene_busy = locked or not is_set
         # Album colours: under the same conditions as the scene's look, once it is set (a
         # scene on and settled, power on, every "must be on / off" switch as it should be).
         self.album_scene = scene
@@ -821,6 +832,8 @@ class TableAuto:
         if not light:
             self.light_on = None
             return
+        if self.scene_busy:
+            return  # no requests to the light while a scene sets it
         if self.light_hb is not None:
             # Homebridge already reads it: no request to the light itself.
             on = self.light_hb
@@ -839,6 +852,11 @@ class TableAuto:
             LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
             if self.light_on is not None:
                 self.light_changed_at = time.monotonic()
+                own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
+                if time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
+                    # Switched from outside (the Home app, a switch, an automation): the album
+                    # colours leave it to that until the next song.
+                    self.album.pause("the light was switched from outside", until_next_song=True)
         self.light_on = on
 
 
@@ -1149,6 +1167,28 @@ class AlbumLight:
         except (OSError, TypeError, ValueError) as exc:
             LOG.debug("Table light: darkened lights not kept: %s", exc)
 
+    def _song(self) -> str:
+        """The track playing, as title | artist | album ("" when unknown)."""
+        playing = getattr(self.np, "playing", None)
+        if not playing:
+            return ""
+        return "|".join(str(getattr(playing, k, "") or "") for k in ("title", "artist", "album")).strip("|")
+
+    def pause(self, why: str, until_next_song: bool = False) -> None:
+        """Steps aside without touching the lights (a scene or someone else is setting them):
+        the looks saved are dropped, so nothing is put back over theirs. Until the scene is set
+        (or with until_next_song, until the next song)."""
+        if until_next_song:
+            self.paused_song = self._song() or "?"
+        if self.active or until_next_song:
+            LOG.info("Table light: album colours paused (%s)%s", why, " until the next song" if until_next_song else "")
+        self.active = False
+        self.applied = None
+        self.saved = {}
+        self.darkened = set()
+        self._keep_dark()
+        self.paused_since = None
+
     async def _hand_back(self, plug_session, table, why) -> None:
         if not self.active:
             return
@@ -1317,6 +1357,14 @@ class AlbumLight:
             st._refresh_app()
         music = _is_apple_music(st.app_id)
         playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
+        paused_song = getattr(self, "paused_song", None)
+        if paused_song is not None:
+            song = self._song()
+            if song and song != paused_song:
+                self.paused_song = None
+                LOG.info("Table light: album colours back (next song)")
+            else:
+                return
         held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
                 else "light off" if table.light_on is False else "not playing" if not playing else None)
         if held != self.held_logged:
@@ -2119,6 +2167,9 @@ class PowerDevices:
 
     async def set_light_on(self, session, light_id: str, on: bool) -> None:
         """Turns a light on or off (its look kept)."""
+        if not hasattr(self, "own_onoff"):
+            self.own_onoff = {}
+        self.own_onoff[light_id] = time.monotonic()  # the helper's own: not an outside change
         await self._light(light_id)["plug"].call(session, "set_device_info", {"device_on": bool(on)})
 
     async def set_colour(self, session, light_id: str, hue: int, sat: int, brightness: int = None) -> bool:
