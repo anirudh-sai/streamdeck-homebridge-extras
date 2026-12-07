@@ -1290,7 +1290,9 @@ class AlbumLight:
             if look is None:
                 continue
             try:
-                if light_id == light and scene and table.album_gate:
+                # The scene's look back on the Table: when its conditions hold, or the album
+                # colours were only switched off (the scene is still as it was).
+                if light_id == light and scene and (table.album_gate or getattr(table, "album_switch_was", None) is False):
                     try:
                         await self.plugs.apply_look(plug_session, light, scene)
                         continue
