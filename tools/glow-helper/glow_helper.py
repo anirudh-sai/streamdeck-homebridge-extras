@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.5.0"
+ENGINE_VERSION = "1.5.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2279,10 +2279,20 @@ def spectrum_states(states: list, hues: list, desk: dict):
     return out
 
 
-PASTEL_REACH = 0.6  # a pastel cover's colours spread from the centre (inner) out to this (of half the run)
+PASTEL_REACH = 0.85  # a pastel cover's colours spread from the centre (inner) out to this (of half the run)
+PASTEL_BACKGROUND_SAT = 75  # its background (a cream: gold on the lights, as Apple's backdrop shows it)
 
 
-def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS):
+def pastel_background(pixels: list):
+    """A pastel cover's background hue (its pale pixels' tint), or None if it is a true white."""
+    hues = sorted(h for h, s_, v in (_hsv(r, g, b) for _, _, r, g, b in pixels)
+                  if v >= PALE_V and 0.05 <= s_ < PALE_S)
+    if len(hues) < 0.3 * len(pixels):
+        return None
+    return hues[len(hues) // 2]
+
+
+def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS, background=None):
     """A pastel cover (a cream sleeve with a mint and a lavender shape): its colours as a gradient
     centred on the IR blaster, the smallest colour (the inner shape) in the middle and the biggest
     outside (legs too); between two colours the hues between them. None if it has no colour."""
@@ -2291,23 +2301,32 @@ def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS):
     if not colours or not positions:
         return None
     centre = positions.get((desk.get("landmarks") or {}).get("irblaster"), 0.5)
-    hues = [c["hue"] for c in colours]
+    hues = [c["hue"] for c in colours] + ([background] if background is not None else [])
+
+    sats = [100] * len(colours) + ([PASTEL_BACKGROUND_SAT] if background is not None else [])
 
     def at(d):
+        """(hue, sat) at this distance from the centre: neighbouring colours blend when close on
+        the wheel (lavender into mint through blue), otherwise they meet at an edge (no lime
+        between mint and gold)."""
         if len(hues) == 1:
-            return hues[0]
+            return hues[0], sats[0]
         t = min(1.0, d / PASTEL_REACH) * (len(hues) - 1)
         i = min(int(t), len(hues) - 2)
         a, b = hues[i], hues[i + 1]
         dh = ((b - a + 180) % 360) - 180
-        return (a + dh * (t - i)) % 360
+        f = t - i
+        if abs(dh) > 90:
+            return (a, sats[i]) if f < 0.5 else (b, sats[i + 1])
+        return (a + dh * f) % 360, round(sats[i] + (sats[i + 1] - sats[i]) * f)
 
     out = [[0, 0, 0, 0] for _ in range(total)]
     for seg, x in positions.items():
         if seg >= total:
             continue
         d = 1.0 if seg in heights else min(1.0, abs(x - centre) / 0.5)
-        out[seg] = [strip_translate(at(d)), 100, STRIP_LEVEL, 0]
+        hue, sat = at(d)
+        out[seg] = [strip_translate(hue), sat, STRIP_LEVEL, 0]
     return out
 
 
@@ -2340,9 +2359,12 @@ def render(artwork: bytes, folder: Path) -> dict:
         field = None
     field = fold_warm_pixels(field, palette)
     pastel = None
+    pastel_bg = None
     try:
-        if pastel_cover(_raw_cover_pixels(artwork)):
-            pastel = pastel_states(palette, desk)
+        raw = _raw_cover_pixels(artwork)
+        if pastel_cover(raw):
+            pastel_bg = pastel_background(raw)
+            pastel = pastel_states(palette, desk, background=pastel_bg)
     except Exception as exc:
         LOG.info("pastel check failed: %s", exc)
     spots = None if pastel else dark_spots(palette, field, desk)
@@ -2389,7 +2411,10 @@ def render(artwork: bytes, folder: Path) -> dict:
                 # The front light the sleeve's cream (a soft warm white), the others its colours:
                 # one under the desk the outer colour, one without a place the inner.
                 coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
-                if rank == 1:
+                if rank == 1 and pastel_bg is not None:
+                    hue = strip_translate(pastel_bg) if translator == "strip" else led_hue(pastel_bg)
+                    lights[name.lower()] = {"hue": hue, "sat": PASTEL_BACKGROUND_SAT, "brightness": round(100 * level)}
+                elif rank == 1:
                     lights[name.lower()] = {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
                 else:
                     c = coloured[-1] if band else coloured[0]
