@@ -22,6 +22,18 @@ the new file compiles). The cover on the lights is then drawn again.
   `strip-map.json` (the strip's calibration) and `album-lights.json` (the other lights).
   A change to either redraws the cover too.
 
+## The other lights
+
+`album-lights.json` lists the lights that follow the cover besides the strip, e.g.
+
+```json
+{"extra": [{"name": "table front", "band": [0.35, 0.65], "colour": 1, "level": 1.0},
+           {"name": "Footwell", "band": [0.7, 1.0], "colour": 2, "level": 0.75, "translator": "strip"}]}
+```
+
+`"translator": "strip"` gives that light the strip's measured colour translator (for a light
+that shows colours like the strip); without it, the general LED correction.
+
 ## Install
 
 ```sh

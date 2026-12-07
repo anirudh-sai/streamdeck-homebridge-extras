@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.1.1"
+ENGINE_VERSION = "1.2.0"
 
 LOG = logging.getLogger("glow")
 
@@ -1810,7 +1810,7 @@ class Desk:
         }
 
     def extras(self) -> list:
-        """[(name, colour rank, (top, bottom) band or None, level)] from album-lights.json."""
+        """[(name, colour rank, (top, bottom) band or None, level, translator)] from album-lights.json."""
         try:
             listed = json.loads(self.extra_file.read_text()).get("extra") or []
         except (OSError, ValueError, AttributeError):
@@ -1824,7 +1824,8 @@ class Desk:
             band = (float(band[0]), float(band[1])) if isinstance(band, list) and len(band) == 2 else None
             level = entry.get("level")
             level = min(1.0, max(0.05, float(level))) if isinstance(level, (int, float)) else EXTRA_LEVEL
-            out.append((name, max(1, int(entry.get("colour", 1))), band, level))
+            # "translator": "strip" uses the strip's measured translator for this light's hue.
+            out.append((name, max(1, int(entry.get("colour", 1))), band, level, str(entry.get("translator", ""))))
         return out
 
 
@@ -1866,7 +1867,8 @@ def under_hues(states: list, desk: dict) -> list:
     return [(gr[0], gr[1]) for gr in big]
 
 
-def light_decision(palette: list, field: dict, states: list, desk: dict, rank: int, band, level: float) -> dict:
+def light_decision(palette: list, field: dict, states: list, desk: dict, rank: int, band, level: float,
+                   translator: str = "") -> dict:
     """What one of the other lights does for this cover: {"off": why} or {"hue", "sat",
     "brightness"} (hue as the lights take it)."""
     by_weight = sorted(palette, key=lambda c: -c["weight"])
@@ -1917,8 +1919,71 @@ def light_decision(palette: list, field: dict, states: list, desk: dict, rank: i
             if not whole.get("empty") and whole["sat"] > 0:
                 c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
     # Each light at its "level" of full brightness (table front full, Footwell lower).
-    return {"hue": led_hue(c["hue"]), "sat": c["sat"],
+    hue = strip_translate(c["hue"]) if translator == "strip" else led_hue(c["hue"])
+    return {"hue": hue, "sat": c["sat"],
             "brightness": round(100 * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))}
+
+
+DARK_COVER_SHARE = 0.9  # a cover this dark (share of black pixels) shows only spots ..
+DARK_SPOT_LIT = 0.1     # .. where its lit parts are (pixels at least this bright)
+DARK_SPOT_MIN = 0.04    # .. an area with at least this share of them (and 3 pixels) lights its spot
+# The cover in six areas (thirds across, halves down), each lighting one segment: the top row
+# behind the monitor at the saved places, the bottom row under the desk below them.
+DARK_SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")
+
+
+def dark_spots(palette: list, field: dict, desk: dict):
+    """A nearly black cover with its colour in a few places (Metallica's black album): those
+    places as single segments, the rest of the strip off. (states, pinned) or None."""
+    import math
+
+    pixels = (field or {}).get("pixels") or []
+    positions, upper, heights, landmarks = desk["positions"], desk["upper"], desk["heights"], desk["landmarks"]
+    coloured = [c for c in palette if c["sat"] > 0]
+    if not pixels or not positions or not coloured:
+        return None
+    if sum(1 for *_, v in pixels if v < MAP_DARK) < DARK_COVER_SHARE * len(pixels):
+        return None
+    lit = [(x, y, h, s_) for x, y, h, s_, v in pixels if v >= DARK_SPOT_LIT]
+    if not lit:
+        return None
+    areas = {}
+    for x, y, h, s_ in lit:
+        areas.setdefault((min(2, int(x * 3)), min(1, int(y * 2))), []).append((h, s_))
+    under = [seg for seg in positions if seg not in upper and seg not in heights]
+    main = max(coloured, key=lambda c: c["weight"])
+    states = [[0, 0, 0, 0] for _ in range(STRIP_SEGMENTS)]
+    pinned = []
+    for (col, row), members in sorted(areas.items()):
+        if len(members) < 3 or len(members) < DARK_SPOT_MIN * len(lit):
+            continue
+        # One shape across an area's edge (a snake reaching into the middle third): the smaller
+        # part beside a much bigger one in the same row belongs to it.
+        if any(len(areas.get((col + d, row), [])) >= 2 * len(members) for d in (-1, 1)):
+            continue
+        place = DARK_SPOT_PLACES[col]
+        top = landmarks.get(place)
+        if top is None or top not in positions:
+            continue
+        if row == 0:
+            seg = top
+        else:
+            if not under:
+                continue
+            seg = min(under, key=lambda g: abs(positions[g] - positions[top]))
+        # The area's own colour when the cover has more than one, else the cover's colour.
+        colour = main
+        tinted = [(h, s_) for h, s_ in members if s_ >= 0.05]
+        if len(coloured) > 1 and tinted:
+            hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in tinted),
+                                          sum(math.cos(math.radians(h)) * s_ for h, s_ in tinted))) % 360
+            colour = min(coloured, key=lambda c: hue_apart(c["hue"], hue))
+        if seg < STRIP_SEGMENTS:
+            states[seg] = [strip_translate(colour["hue"]), colour["sat"], STRIP_LEVEL, 0]
+            pinned.append({"place": place + ("" if row == 0 else " (under)"), "hue": colour["hue"]})
+    if not pinned:
+        return None
+    return states, pinned
 
 
 def render(artwork: bytes, folder: Path) -> dict:
@@ -1931,11 +1996,18 @@ def render(artwork: bytes, folder: Path) -> dict:
     except Exception as exc:
         LOG.info("cover field not read: %s", exc)
         field = None
-    states, pinned = strip_states(palette, field, desk)
+    spots = dark_spots(palette, field, desk)
+    if spots:
+        states, pinned = spots
+    else:
+        states, pinned = strip_states(palette, field, desk)
     lights = {}
     if states:
-        for name, rank, band, level in desk_file.extras():
-            lights[name.lower()] = light_decision(palette, field, states, desk, rank, band, level)
+        for name, rank, band, level, translator in desk_file.extras():
+            if spots:
+                lights[name.lower()] = {"off": "a dark cover: spots only"}
+                continue
+            lights[name.lower()] = light_decision(palette, field, states, desk, rank, band, level, translator)
     under = None
     if states and desk["positions"]:
         positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
