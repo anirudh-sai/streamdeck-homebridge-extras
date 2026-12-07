@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.6.2"
+ENGINE_VERSION = "1.7.0"
 
 LOG = logging.getLogger("glow")
 
@@ -655,6 +655,65 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
 ACCENT_RIGHT = 0.6   # an accent this far right on the cover goes to the strip's right end ..
 ACCENT_LEFT = 0.4    # .. this far left to its left end; between them it is centred on the IR blaster
 ACCENT_SEGMENTS = 2  # each accent lights this many segments, together at the left of the run behind the monitor
+
+
+ACCENT_COLUMN = 0.25   # a segment shows an accent where its column of the cover has this share of the accent's busiest column
+ACCENT_HUE_NEAR = 20   # an accent's pixels: this close in hue, and vivid
+ACCENT_MOST = 5        # segments one accent lights at most
+ACCENT_MIRROR = 0.08   # an accent centred within this of the middle is drawn symmetrical on the IR blaster
+
+
+def accent_map(highlights: list, pixels: list, positions: dict, upper, landmarks: dict, palette: list = None) -> dict:
+    """segment -> colour for the accents, as the cover shows them: each segment of the run behind
+    the monitor lights an accent where that accent is in its column of the cover (any height),
+    so a small sun in the middle lights only the IR blaster, a wider one its neighbours too, and
+    colour at both sides but not the middle lights the sides with the middle off. An accent in
+    the middle is kept symmetrical on the IR blaster."""
+    run = sorted((g for g in upper if g in positions), key=lambda g: positions[g])
+    if not highlights or not run or not pixels:
+        return accent_run(highlights, positions, upper, landmarks)
+    xs = [positions[g] for g in run]
+    edges = [0.0] + [(a + b) / 2 for a, b in zip(xs, xs[1:])] + [1.0001]
+    centre = (landmarks or {}).get("irblaster")
+    best = {}
+    hues = [k["hue"] for k in (palette or highlights) if k["sat"] > 0]
+
+    def gap(a, b):
+        return min(abs(a - b), 360 - abs(a - b))
+
+    for c in highlights:
+        # Its pixels: vivid, near its hue, and nearer it than any other colour of the cover.
+        mine = [p for p in pixels if p[3] >= 0.4 and p[4] >= 0.35
+                and gap(p[2], c["hue"]) <= ACCENT_HUE_NEAR
+                and gap(p[2], c["hue"]) <= min(gap(p[2], h) for h in hues)]
+        if not mine:
+            continue
+        counts = [sum(1 for p in mine if edges[i] <= p[0] < edges[i + 1]) for i in range(len(run))]
+        peak = max(counts)
+        if not peak:
+            continue
+        # One patch, grown from its busiest column to the busier side while the cover still
+        # shows it there, at most ACCENT_MOST wide (an accent stays an accent).
+        i0 = counts.index(peak)
+        lo = hi = i0
+        while hi - lo + 1 < ACCENT_MOST:
+            left = counts[lo - 1] if lo > 0 else -1
+            right = counts[hi + 1] if hi + 1 < len(run) else -1
+            if max(left, right) < ACCENT_COLUMN * peak:
+                break
+            if right > left:
+                hi += 1
+            else:
+                lo -= 1
+        lit = set(range(lo, hi + 1))
+        mid = sum(p[0] for p in mine) / len(mine)
+        if centre in run and abs(mid - 0.5) <= ACCENT_MIRROR:
+            k = run.index(centre)
+            lit |= {2 * k - i for i in lit if 0 <= 2 * k - i < len(run)}
+        for i in lit:
+            if counts[i] >= best.get(run[i], (0, None))[0] or run[i] not in best:
+                best[run[i]] = (max(counts[i], 1), c)
+    return {g: {"hue": c["hue"], "sat": c["sat"], "v": 100} for g, (_, c) in best.items()}
 
 
 def accent_run(highlights: list, positions: dict, upper, landmarks: dict) -> dict:
@@ -1334,7 +1393,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         shade_gradient(by_segment, pixels, positions, upper, heights)
         centre_back_patch(by_segment, positions, upper, landmarks)
         highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-        for seg, c in accent_run(highlights, positions, upper, landmarks).items():
+        for seg, c in accent_map(highlights, pixels, positions, upper, landmarks, palette).items():
             by_segment[seg] = c
     snap_minor(by_segment, palette, pixels)
     level = cover_level(palette)
