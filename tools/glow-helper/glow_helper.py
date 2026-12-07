@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.3.1"
+ENGINE_VERSION = "1.3.3"
 
 LOG = logging.getLogger("glow")
 
@@ -111,6 +111,10 @@ def _hotspot(places: list) -> tuple:
         cells.setdefault((min(int(x * 3), 2), min(int(y * 3), 2)), []).append((x, y))
     best = max(cells.values(), key=len)
     return sum(p[0] for p in best) / len(best), sum(p[1] for p in best) / len(best)
+
+
+GOLD_FROM, GOLD_TO = 32, 62  # a cover's gold / yellow ..
+BROWN_V = 0.45               # .. takes in a warm colour this dark (its shade), not shown as orange
 
 
 def cover_palette(data: bytes, most: int = 8) -> list:
@@ -243,6 +247,24 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             twin["weight"] = total
         else:
             grouped.append(dict(c))
+    # A warm colour in shadow (brick, wood, a brown: hue below gold, dark) beside the cover's
+    # bright gold is that gold in shade: as light it would be a strong orange the cover lacks.
+    golds = [c for c in grouped if not c.get("white") and GOLD_FROM <= c["hue"] <= GOLD_TO
+             and c["s"] >= 0.25 and c.get("v", 1.0) >= BROWN_V + 0.15]
+    if golds:
+        kept = []
+        for c in grouped:
+            hue = c["hue"] % 360
+            if (not c.get("white") and not c.get("accent") and (hue < GOLD_FROM or hue >= 350)
+                    and c.get("v", 1.0) < BROWN_V and c["s"] >= 0.25):
+                gold = max(golds, key=lambda m: m["weight"])
+                total = gold["weight"] + c["weight"]
+                for key in ("x", "y"):
+                    gold[key] = (gold[key] * gold["weight"] + c[key] * c["weight"]) / total
+                gold["weight"] = total
+            else:
+                kept.append(c)
+        grouped = kept
     merged = sorted(grouped, key=lambda c: -c["weight"])[:min(most, 5)]
     LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
     total = sum(c["weight"] for c in merged) or 1
@@ -2083,6 +2105,23 @@ def dark_gaps(states: list, field: dict, desk: dict, palette: list):
     return out
 
 
+def fold_warm_pixels(field, palette):
+    """A gold cover with no orange or red colour of its own (its brick or wood in shade folded
+    into the gold): its orange and red pixels read as that gold, so no segment shows an orange
+    the cover does not have."""
+    pixels = (field or {}).get("pixels")
+    coloured = [c for c in palette if c["sat"] > 0]
+    golds = [c for c in coloured if GOLD_FROM <= c["hue"] <= GOLD_TO]
+    if not pixels or not golds:
+        return field
+    if any(c["hue"] < GOLD_FROM or c["hue"] >= 345 for c in coloured):
+        return field
+    gold = max(golds, key=lambda c: c["weight"])["hue"]
+    return {**field, "pixels": [
+        (x, y, gold, s_, v) if (h < GOLD_FROM or h >= 345) and s_ >= MAP_GREY else (x, y, h, s_, v)
+        for x, y, h, s_, v in pixels]}
+
+
 def render(artwork: bytes, folder: Path) -> dict:
     """Everything the helper needs for one cover."""
     desk_file = Desk(folder)
@@ -2093,6 +2132,7 @@ def render(artwork: bytes, folder: Path) -> dict:
     except Exception as exc:
         LOG.info("cover field not read: %s", exc)
         field = None
+    field = fold_warm_pixels(field, palette)
     spots = dark_spots(palette, field, desk)
     gaps = None
     if spots:
@@ -2150,12 +2190,15 @@ class Engine:
         if stamp != self.desk_stamp:
             self.desk_stamp, self.cache = stamp, {}
         key = hashlib.sha1(data).hexdigest()
-        out = self.cache.get(key)
-        if out is None:
+        if key != getattr(self, "last_key", None):
+            # The cover now (also one drawn before): for checking a cover by hand.
+            self.last_key = key
             try:
                 (self.folder / "last-cover.img").write_bytes(data)
             except OSError:
                 pass
+        out = self.cache.get(key)
+        if out is None:
             try:
                 out = await asyncio.get_running_loop().run_in_executor(None, render, data, self.folder)
             except Exception as exc:
