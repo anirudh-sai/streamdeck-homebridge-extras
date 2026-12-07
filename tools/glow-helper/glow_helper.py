@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.3.5"
+ENGINE_VERSION = "1.4.0"
 
 LOG = logging.getLogger("glow")
 
@@ -2115,6 +2115,78 @@ def dark_gaps(states: list, field: dict, desk: dict, palette: list):
     return out
 
 
+SPECTRUM_FAMILIES = 6     # a dark cover's colours in at least this many hue families (30 degrees) ..
+SPECTRUM_SPAN = 180       # .. from red round to at least this hue ..
+SPECTRUM_ORDER = 0.6      # .. lying in hue order across the cover (correlation of place with hue)
+RAINBOW_ANCHORS = (0, 30, 58, 120, 180, 230, 270)  # red, orange, yellow, green, cyan, blue, violet
+SPECTRUM_DARK = 0.75      # .. on a cover this dark: a prism's rainbow, drawn as a rainbow
+
+
+def spectrum(field):
+    """A dark cover whose colour is a rainbow (a prism's spectrum): its hues in order, red first
+    (the median hue of each family present), or None."""
+    pixels = (field or {}).get("pixels") or []
+    if not pixels or sum(1 for *_, v in pixels if v < MAP_DARK) < SPECTRUM_DARK * len(pixels):
+        return None
+    families = {}
+    for x, y, h, s_, v in pixels:
+        if s_ >= 0.3 and v >= 0.3 and (h < 285 or h >= 345):
+            k = int(((h + 15) % 360) // 30)
+            families.setdefault(k, []).append((((h + 15) % 360) - 15, x, y))
+    families = {k: f for k, f in families.items() if len(f) >= 2}
+    if len(families) < SPECTRUM_FAMILIES or 0 not in families or max(families) * 30 < SPECTRUM_SPAN:
+        return None
+    keys = sorted(families)
+    # The families in hue order lie in order across the cover (down or across it).
+    def corr(a, b):
+        ma, mb = sum(a) / len(a), sum(b) / len(b)
+        da = sum((x - ma) ** 2 for x in a) ** 0.5
+        db = sum((x - mb) ** 2 for x in b) ** 0.5
+        return 0 if not da or not db else sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (da * db)
+    order = max(abs(corr(keys, [sum(p[i] for p in families[k]) / len(families[k]) for k in keys]))
+                for i in (1, 2))
+    if order < SPECTRUM_ORDER:
+        return None
+    hues = []
+    for k in keys:
+        hs = sorted(p[0] for p in families[k])
+        hues.append(round(hs[len(hs) // 2]) % 360)
+    return hues
+
+
+def spectrum_states(states: list, hues: list, desk: dict):
+    """The rainbow between the TV legs (left red, right blue), the rest of the run behind the
+    monitor off; under the desk as it was."""
+    span = (desk.get("spans") or {}).get("tvstands")
+    upper = desk.get("upper") or []
+    if not span or not states:
+        return None
+    a, b = sorted(span)
+    segs = [g for g in range(a, b + 1) if g < len(states)]
+    if len(segs) < 3:
+        return None
+    out = [list(st) for st in states]
+    for g in upper:
+        if g < len(out):
+            out[g] = [0, 0, 0, 0]
+    # The rainbow's own colours first (the cover's hue nearest each), then the cover's others
+    # where they fill the widest gaps; red to blue in order.
+    chosen = []
+    for anchor in RAINBOW_ANCHORS:
+        if anchor > max(hues) + 20:
+            break
+        near = min((h for h in hues if h not in chosen), key=lambda h: abs(h - anchor), default=None)
+        if near is not None and abs(near - anchor) <= 30 and len(chosen) < len(segs):
+            chosen.append(near)
+    while len(chosen) < len(segs) and len(chosen) < len(hues):
+        chosen.append(max((h for h in hues if h not in chosen), key=lambda h: min(abs(h - c) for c in chosen)))
+    chosen.sort()
+    for i, g in enumerate(segs):
+        hue = chosen[round(i * (len(chosen) - 1) / (len(segs) - 1))]
+        out[g] = [strip_translate(hue), 100, STRIP_LEVEL, 0]
+    return out
+
+
 def fold_warm_pixels(field, palette):
     """A gold cover with no orange or red colour of its own (its brick or wood in shade folded
     into the gold): its orange and red pixels read as that gold, so no segment shows an orange
@@ -2152,6 +2224,12 @@ def render(artwork: bytes, folder: Path) -> dict:
         gaps = dark_gaps(states, field, desk, palette)
         if gaps:
             states = gaps
+    rainbow = spectrum(field)
+    if rainbow and states:
+        drawn = spectrum_states(states, rainbow, desk)
+        if drawn:
+            states, gaps = drawn, drawn
+            pinned = (pinned or []) + [{"place": "tvstands (rainbow)", "hue": h} for h in rainbow]
     lights = {}
     if states:
         for name, rank, band, level, translator in desk_file.extras():
