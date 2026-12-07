@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.6.1"
+ENGINE_VERSION = "1.6.2"
 
 LOG = logging.getLogger("glow")
 
@@ -652,7 +652,8 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
     return spots
 
 
-ACCENT_RIGHT = 0.55  # an accent this far right on the cover goes to the strip's right end
+ACCENT_RIGHT = 0.6   # an accent this far right on the cover goes to the strip's right end ..
+ACCENT_LEFT = 0.4    # .. this far left to its left end; between them it is centred on the IR blaster
 ACCENT_SEGMENTS = 2  # each accent lights this many segments, together at the left of the run behind the monitor
 
 
@@ -667,7 +668,20 @@ def accent_run(highlights: list, positions: dict, upper, landmarks: dict) -> dic
     # Each accent at the end of its own side of the cover: right of centre on the art, the right
     # end (from the phone stand out); otherwise the left (from the Stream Deck out).
     right = sorted((c for c in highlights if c["x"] >= ACCENT_RIGHT), key=lambda c: -c["x"])
-    left = sorted((c for c in highlights if c["x"] < ACCENT_RIGHT), key=lambda c: c["x"])
+    left = sorted((c for c in highlights if c["x"] < ACCENT_LEFT), key=lambda c: c["x"])
+    middle = sorted((c for c in highlights if ACCENT_LEFT <= c["x"] < ACCENT_RIGHT), key=lambda c: -c["weight"])
+    centre = (landmarks or {}).get("irblaster")
+    if middle and centre in run:
+        # In the middle of the cover: centred on the IR blaster, the biggest on it and one either
+        # side, each further one around it (one segment either side).
+        k = run.index(centre)
+        for n, c in enumerate(middle):
+            reach = [0, -1, 1] if n == 0 else [-(n + 1), n + 1]
+            for d in reach:
+                if 0 <= k + d < len(run):
+                    spots[run[k + d]] = {"hue": c["hue"], "sat": c["sat"], "v": 100}
+    else:
+        left = left + sorted(middle, key=lambda c: c["x"])
     for side, mark in ((left, "streamdeck"), (right, "phonestand")):
         seq = run if side is left else run[::-1]
         start = (landmarks or {}).get(mark)
