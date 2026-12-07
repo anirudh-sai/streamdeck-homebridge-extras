@@ -585,6 +585,7 @@ class TableAuto:
     """
 
     def __init__(self, args, hap: HapReader, plugs) -> None:
+        self.args = args
         self.hap = hap
         self.plugs = plugs
         self.file = Path(args.lgtv_key_dir).expanduser() / "table-auto.json"
@@ -827,6 +828,21 @@ class TableAuto:
             await self.read_light(plug_session)
             await asyncio.sleep(TABLE_POLL_SECONDS)
 
+    def _on_from(self) -> str:
+        """The light whose on / off stands for this one's (album-lights.json "tableOnFrom")."""
+        try:
+            path = Path(self.args.lgtv_key_dir).expanduser() / "album-lights.json"
+            mtime = path.stat().st_mtime
+            cache = getattr(self, "on_from_cache", (None, None))
+            if cache[0] != mtime:
+                name = str(json.loads(path.read_text()).get("tableOnFrom") or "")
+                if name != cache[1]:
+                    LOG.info("Table light: on / off %s", f"from {name} (through Homebridge)" if name else "from the light")
+                self.on_from_cache = (mtime, name)
+            return self.on_from_cache[1]
+        except (OSError, ValueError, AttributeError):
+            return ""
+
     async def read_light(self, plug_session) -> None:
         """The light's on / off, for the Stream Decks (their night blackout)."""
         light = self.setup.get("light")
@@ -835,7 +851,19 @@ class TableAuto:
             return
         if self.scene_busy:
             return  # no requests to the light while a scene sets it
-        if self.light_hb is not None:
+        stand_in = self._on_from()
+        if stand_in:
+            # Another light that goes on and off with it ("tableOnFrom" in album-lights.json),
+            # read through Homebridge: no request to this light at all.
+            if time.monotonic() - self.light_read_at < TABLE_POLL_SECONDS:
+                return
+            self.light_read_at = time.monotonic()
+            try:
+                on = await self.plugs.homebridge_on(plug_session, stand_in)
+            except Exception as exc:
+                LOG.debug("Table light: %s not read: %s", stand_in, exc)
+                on = None
+        elif self.light_hb is not None:
             # Homebridge already reads it: no request to the light itself.
             on = self.light_hb
         else:
@@ -2253,6 +2281,14 @@ class PowerDevices:
             if response.status not in (200, 204, 207):
                 raise PlugError(f"Homebridge refused the change ({response.status})")
         self.hap.cache.pop(entry["key"], None)  # the next read sees it
+
+    async def homebridge_on(self, session, name: str):
+        """A light's on / off through Homebridge, by its name there (None when not found)."""
+        entry = (await self._hap_map(session)).get(name.strip().lower())
+        if not entry:
+            return None
+        on = (await self._hap_values(session, entry)).get("on")
+        return None if on is None else bool(on)
 
     def through_homebridge(self, light_id: str) -> bool:
         """Whether this light's on / off is read through Homebridge (as last found)."""
