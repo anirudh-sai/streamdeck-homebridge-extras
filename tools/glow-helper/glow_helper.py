@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.5.1"
+ENGINE_VERSION = "1.6.0"
 
 LOG = logging.getLogger("glow")
 
@@ -649,6 +649,26 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
         for s_, v in [(seg, 100)] + [(seg + d, 75) for d in range(-SPOT_SIDE, SPOT_SIDE + 1) if d]:
             if s_ in positions and (s_ not in spots or v == 100):
                 spots[s_] = {"hue": c["hue"], "sat": c["sat"], "v": v}
+    return spots
+
+
+ACCENT_SEGMENTS = 2  # each accent lights this many segments, together at the left of the run behind the monitor
+
+
+def accent_run(highlights: list, positions: dict, upper, landmarks: dict) -> dict:
+    """segment -> colour for the accents: a few segments at the left end of the run behind the
+    monitor (from the Stream Deck's left), each accent ACCENT_SEGMENTS wide, in their order
+    across the cover; the rest of the strip keeps the cover's main colours."""
+    run = sorted((g for g in upper if g in positions), key=lambda g: positions[g])
+    if not highlights or not run:
+        return {}
+    start = (landmarks or {}).get("streamdeck")
+    i = max(0, run.index(start) - 1) if start in run else 0
+    spots = {}
+    for c in sorted(highlights, key=lambda c: c["x"]):
+        for g in run[i:i + ACCENT_SEGMENTS]:
+            spots[g] = {"hue": c["hue"], "sat": c["sat"], "v": 100}
+        i += ACCENT_SEGMENTS
     return spots
 
 
@@ -1293,7 +1313,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         shade_gradient(by_segment, pixels, positions, upper, heights)
         centre_back_patch(by_segment, positions, upper, landmarks)
         highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-        for seg, c in view_spots(highlights, positions, landmarks).items():
+        for seg, c in accent_run(highlights, positions, upper, landmarks).items():
             by_segment[seg] = c
     snap_minor(by_segment, palette, pixels)
     level = cover_level(palette)
@@ -2421,7 +2441,16 @@ def render(artwork: bytes, folder: Path) -> dict:
                     hue = strip_translate(c["hue"]) if translator == "strip" else led_hue(c["hue"])
                     lights[name.lower()] = {"hue": hue, "sat": 100, "brightness": round(100 * level)}
                 continue
-            lights[name.lower()] = light_decision(palette, field, states, desk, rank, band, level, translator)
+            decided = light_decision(palette, field, states, desk, rank, band, level, translator)
+            # Accents are the strip's (a few segments at its left): a light that would take one
+            # takes the cover's main colour instead.
+            main = sorted((c for c in palette if not c.get("accent") and c["sat"] > 0 and c["weight"] >= 0.2),
+                          key=lambda c: -c["weight"])
+            to_light = (lambda h: strip_translate(h)) if translator == "strip" else led_hue
+            accents = [to_light(c["hue"]) for c in palette if c.get("accent")]
+            if main and decided.get("sat") and any(min(abs(decided["hue"] - h), 360 - abs(decided["hue"] - h)) <= 12 for h in accents):
+                decided = {**decided, "hue": to_light(main[0]["hue"]), "sat": main[0]["sat"]}
+            lights[name.lower()] = decided
     under = None
     if states and desk["positions"]:
         positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
