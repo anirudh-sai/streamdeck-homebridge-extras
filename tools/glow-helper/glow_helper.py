@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.0"
+ENGINE_VERSION = "1.7.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2392,7 +2392,7 @@ def pastel_background(pixels: list):
     return hues[len(hues) // 2]
 
 
-def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS, background=None):
+def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS, background=None, pixels=None):
     """A pastel cover (a cream sleeve with a mint and a lavender shape): its colours as a gradient
     centred on the IR blaster, the smallest colour (the inner shape) in the middle and the biggest
     outside (legs too); between two colours the hues between them. None if it has no colour."""
@@ -2423,6 +2423,22 @@ def pastel_states(palette: list, desk: dict, total: int = STRIP_SEGMENTS, backgr
     out = [[0, 0, 0, 0] for _ in range(total)]
     for seg, x in positions.items():
         if seg >= total:
+            continue
+        if seg in heights and pixels:
+            # A leg: its edge of the cover top to bottom (the left edge on the left leg): the
+            # cover's colour there where a shape reaches the edge, else the background.
+            y = 0.15 + 0.85 * heights[seg]
+            reach = LEG_EDGE + LEG_FLARE * heights[seg]
+            x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
+            part = [p for p in pixels if x0 <= p[0] < x1 and y - 0.08 <= p[1] < y + 0.08]
+            shapes = [p for p in part if p[3] >= 0.3]
+            if part and len(shapes) >= 0.2 * len(part):
+                near = min(range(len(colours)), key=lambda i: sum(
+                    min(abs(p[2] - colours[i]["hue"]), 360 - abs(p[2] - colours[i]["hue"])) for p in shapes))
+                out[seg] = [strip_translate(colours[near]["hue"]), 100, STRIP_LEVEL, 0]
+            else:
+                hue, sat = (background, PASTEL_BACKGROUND_SAT) if background is not None else at(1.0)
+                out[seg] = [strip_translate(hue), sat, STRIP_LEVEL, 0]
             continue
         d = 1.0 if seg in heights else min(1.0, abs(x - centre) / 0.5)
         hue, sat = at(d)
@@ -2464,7 +2480,7 @@ def render(artwork: bytes, folder: Path) -> dict:
         raw = _raw_cover_pixels(artwork)
         if pastel_cover(raw):
             pastel_bg = pastel_background(raw)
-            pastel = pastel_states(palette, desk, background=pastel_bg)
+            pastel = pastel_states(palette, desk, background=pastel_bg, pixels=(field or {}).get("pixels"))
     except Exception as exc:
         LOG.info("pastel check failed: %s", exc)
     spots = None if pastel else dark_spots(palette, field, desk)
