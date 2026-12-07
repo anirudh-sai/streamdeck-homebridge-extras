@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.3"
+ENGINE_VERSION = "1.7.4"
 
 LOG = logging.getLogger("glow")
 
@@ -2511,6 +2511,8 @@ def render(artwork: bytes, folder: Path) -> dict:
                 continue
             run.sort(key=lambda g: positions[g])
             i = min(range(len(run)), key=lambda i: abs(positions[run[i]] - c["x"]))
+            if run[i] < len(states) and states[run[i]][2]:
+                continue  # already shown there (the cover's main spot)
             if c.get("y", 0.5) >= 0.5:
                 # Under the desk the strip sits a little right of where the cover puts it (as
                 # seen from the seat): this many segments further left.
