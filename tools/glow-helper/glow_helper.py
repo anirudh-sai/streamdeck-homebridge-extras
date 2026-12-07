@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.3.4"
+ENGINE_VERSION = "1.3.5"
 
 LOG = logging.getLogger("glow")
 
@@ -623,6 +623,7 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
             lo = SHADE_BLUE_LIGHTEST
             hi = max(hi, lo + SHADE_MIN_SPAN)
         red = ref >= 345 or ref <= 10
+        warm = not red and 10 < ref < SHADE_ORANGE_TO  # an orange (a gold or yellow keeps its way)
         if not red and 10 < ref < 60 and lo < SHADE_WARM_LOWEST:
             # An orange or amber's deep end stops short of red (the strip shows red from there):
             # a sepia cover is orange, not red.
@@ -639,11 +640,14 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
             # Lighter = the lower hue for blues (towards cyan), as Apple's background lightens.
             # and paler (a light sky), the deep end fully saturated.
             sat = 100 if red else round(SHADE_LIGHT_SAT + (100 - SHADE_LIGHT_SAT) * t)
-            by_segment[g] = {"hue": round(lo + (hi - lo) * t) % 360, "sat": sat, "v": 100}
+            # A warm colour lightens toward yellow (the higher hue), a blue toward cyan (lower).
+            hue = hi - (hi - lo) * t if warm else lo + (hi - lo) * t
+            by_segment[g] = {"hue": round(hue) % 360, "sat": sat, "v": 100}
 
 
 SHADE_BLUE_LIGHTEST = 185  # a blue's light end stops at cyan (lower hues show green on the strip)
 SHADE_WARM_LOWEST = 14     # an orange's deep end stops here (lower shows red on the strip)
+SHADE_ORANGE_TO = 30       # an orange (below this) lightens toward amber, not toward red
 
 LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
