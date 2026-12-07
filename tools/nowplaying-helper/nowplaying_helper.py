@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.60.0"
+HELPER_VERSION = "1.60.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -696,6 +696,17 @@ class TableAuto:
             and all(on(ref) is True for ref in self.setup.get("needOn", []))
             and all(on(ref) is False for ref in self.setup.get("needOff", []))
         )
+        # Which condition holds the album colours back (for the log).
+        self.gate_why = ", ".join(why for why, bad in (
+            (f"{len(scenes_on)} scenes on" if scenes_on else "no scene on", not scene),
+            ("scene logic running", locked),
+            ("scene not set", not is_set),
+            ("power off", on(self.setup.get("supply")) is False),
+            ("album switch off", on(self.setup.get("album")) is False),
+            ("power spot showing", bool(self.spot and self.spot.busy)),
+            ("a must-be-on switch off", not all(on(ref) is True for ref in self.setup.get("needOn", []))),
+            ("a must-be-off switch on", not all(on(ref) is False for ref in self.setup.get("needOff", []))),
+        ) if bad)
         if scene != self.seen:
             # The scene already on when the helper starts is left alone.
             self.handled = scene == "" or self.seen is None
@@ -1267,7 +1278,7 @@ class AlbumLight:
             st._refresh_app()
         music = _is_apple_music(st.app_id)
         playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
-        held = ("conditions" if not table.album_gate else "not Apple Music" if not music
+        held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
                 else "light off" if table.light_on is False else "not playing" if not playing else None)
         if held != self.held_logged:
             self.held_logged = held
@@ -1336,6 +1347,15 @@ class AlbumLight:
                     self.darkened.add(light_id)
                     self._keep_dark()
             self.kept_dark = {}
+        else:
+            # A light off when the glow started (or added to the list since), switched on
+            # later: its look now, so the glow takes it in and puts it back afterwards.
+            for light_id in [e[0] for e in extras]:
+                if self.saved.get(light_id) is None and light_id not in self.darkened:
+                    try:
+                        self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
+                    except Exception as exc:
+                        LOG.info("Table light: %s look not read: %s", light_id, exc)
         decisions = out.get("lights") or {}
         for light_id, rank, band, extra_level in extras:
             name = self.plugs.lights.get(light_id, {}).get("name", light_id)
