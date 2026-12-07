@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.6.0"
+ENGINE_VERSION = "1.6.1"
 
 LOG = logging.getLogger("glow")
 
@@ -652,23 +652,30 @@ def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
     return spots
 
 
+ACCENT_RIGHT = 0.55  # an accent this far right on the cover goes to the strip's right end
 ACCENT_SEGMENTS = 2  # each accent lights this many segments, together at the left of the run behind the monitor
 
 
 def accent_run(highlights: list, positions: dict, upper, landmarks: dict) -> dict:
-    """segment -> colour for the accents: a few segments at the left end of the run behind the
-    monitor (from the Stream Deck's left), each accent ACCENT_SEGMENTS wide, in their order
-    across the cover; the rest of the strip keeps the cover's main colours."""
+    """segment -> colour for the accents: a few segments at an end of the run behind the monitor,
+    the end on the accent's side of the cover (left from the Stream Deck, right from the phone
+    stand), each ACCENT_SEGMENTS wide; the rest of the strip keeps the cover's main colours."""
     run = sorted((g for g in upper if g in positions), key=lambda g: positions[g])
     if not highlights or not run:
         return {}
-    start = (landmarks or {}).get("streamdeck")
-    i = max(0, run.index(start) - 1) if start in run else 0
     spots = {}
-    for c in sorted(highlights, key=lambda c: c["x"]):
-        for g in run[i:i + ACCENT_SEGMENTS]:
-            spots[g] = {"hue": c["hue"], "sat": c["sat"], "v": 100}
-        i += ACCENT_SEGMENTS
+    # Each accent at the end of its own side of the cover: right of centre on the art, the right
+    # end (from the phone stand out); otherwise the left (from the Stream Deck out).
+    right = sorted((c for c in highlights if c["x"] >= ACCENT_RIGHT), key=lambda c: -c["x"])
+    left = sorted((c for c in highlights if c["x"] < ACCENT_RIGHT), key=lambda c: c["x"])
+    for side, mark in ((left, "streamdeck"), (right, "phonestand")):
+        seq = run if side is left else run[::-1]
+        start = (landmarks or {}).get(mark)
+        i = max(0, seq.index(start) - 1) if start in seq else 0
+        for c in side:
+            for g in seq[i:i + ACCENT_SEGMENTS]:
+                spots[g] = {"hue": c["hue"], "sat": c["sat"], "v": 100}
+            i += ACCENT_SEGMENTS
     return spots
 
 
