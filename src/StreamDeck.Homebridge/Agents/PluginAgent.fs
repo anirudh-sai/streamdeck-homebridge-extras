@@ -665,10 +665,12 @@ let private npShuffleOf(info: obj) : string = jsNative
 [<Emit("(typeof ($0 || {}).repeat === 'string' ? $0.repeat : '')")>]
 let private npRepeatOf(info: obj) : string = jsNative
 
-[<Emit("(($0 || {}).canShuffle === true)")>]
+// While AutoPlay is on, Apple Music greys out shuffle and repeat (the Apple TV still reports
+// them as settable): not offered then.
+[<Emit("(($0 || {}).canShuffle === true && ($0 || {}).autoplay !== 'on')")>]
 let private npCanShuffle(info: obj) : bool = jsNative
 
-[<Emit("(($0 || {}).canRepeat === true)")>]
+[<Emit("(($0 || {}).canRepeat === true && ($0 || {}).autoplay !== 'on')")>]
 let private npCanRepeat(info: obj) : bool = jsNative
 
 [<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
@@ -678,7 +680,7 @@ let private npPickAppOf(info: obj) : string = jsNative
 [<Emit("(typeof ($0 || {}).autoplay === 'string' ? $0.autoplay : '')")>]
 let private npAutoplayOf(info: obj) : string = jsNative
 
-/// The picker's rows: Shuffle, Repeat and AutoPlay (the last a status only).
+/// The picker's rows: AutoPlay (a status only), Shuffle and Repeat.
 let private npPickRows = 3
 
 /// Shuffle and repeat now: a change just sent wins until the helper reports it (4 s at most).
@@ -741,12 +743,13 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
             title = title
             message = ""
             rows = [|
+                autoplayRow(index = 0)
                 box {|
                     kind = "shuffle"
                     name = "Shuffle"
                     value = (if shuffle = "on" then "ON" else "OFF")
                     on = (shuffle = "on")
-                    picked = (index = 0)
+                    picked = (index = 1)
                     available = canShuffle
                 |}
                 box {|
@@ -758,10 +761,9 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
                          | "one" -> "ONE"
                          | _ -> "OFF")
                     on = (repeat = "all" || repeat = "one")
-                    picked = (index = 1)
+                    picked = (index = 2)
                     available = canRepeat
                 |}
-                autoplayRow(index = 2)
             |]
         |}
 
@@ -769,10 +771,10 @@ let private npPickModel (context: string) (info: obj) (index: int) : obj =
 let private npPickToggle (context: string) (url: string) (info: obj) (index: int) =
     let shuffle, repeat = npShuffleRepeat context info
 
-    if index = 0 && npCanShuffle info then
+    if index = 1 && npCanShuffle info then
         npPickSent[context] <- ("shuffle", (if shuffle = "on" then "off" else "on"), DateTime.Now.AddSeconds 4.0)
         NowPlaying.sendCommand(url, "shuffle")
-    elif index = 1 && npCanRepeat info then
+    elif index = 2 && npCanRepeat info then
         let next =
             match repeat with
             | "all" -> "one"
@@ -7749,7 +7751,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 if pickOpen then
                                     npPick.Remove event.context |> ignore
                                 else
-                                    let first = if not(npCanShuffle info) && npCanRepeat info then 1 else 0
+                                    // Opens on Shuffle (Repeat when only it is offered; AutoPlay alone otherwise).
+                                    let first =
+                                        if npCanShuffle info then 1
+                                        elif npCanRepeat info then 2
+                                        else 0
+
                                     npPick[event.context] <- (first, DateTime.Now.AddSeconds npPickSeconds)
                                     scheduleTimer.Value event.context "nppick" (int(npPickSeconds * 1000.0) + 100)
                             elif pickOpen then

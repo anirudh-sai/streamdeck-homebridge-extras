@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.4.0] - 2026-12-07
+
+- Now Playing picker: AutoPlay first, then Shuffle and Repeat; while AutoPlay is on (Apple Music greys out shuffle and repeat), AutoPlay's status is shown on its own
+
 ## [1.50.3.0] - 2026-12-07
 
 - Blackout switch: only while Sleep is off; with Sleep on, the keys go black as before (Sleep on and the table light off)
