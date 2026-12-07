@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.7.5"
+ENGINE_VERSION = "1.8.0"
 
 LOG = logging.getLogger("glow")
 
@@ -1258,6 +1258,18 @@ def quadrant_colours(pixels: list, palette: list):
     return quads
 
 
+LEG_MIN_V = 0.3     # a leg's part of the cover lit at least this bright (its coloured pixels) has a colour
+LEG_MIN_SHARE = 0.1  # .. on this share of the window
+LEG_MIN_CHROMA = 0.15  # .. or this deeply coloured (a dark navy, not a dim grey-blue shadow)
+
+
+def leg_lit(pixels: list, x0: float, x1: float, y0: float, y1: float) -> bool:
+    """Whether this part of the cover's edge has colour or light of its own (not black, not only
+    a dim shadow)."""
+    part = [p for p in pixels if x0 <= p[0] < x1 and y0 <= p[1] < y1]
+    return bool(part) and sum(1 for p in part if p[4] >= LEG_MIN_V or p[3] * p[4] >= LEG_MIN_CHROMA) >= LEG_MIN_SHARE * len(part)
+
+
 def map_states(palette: list, field: dict, positions: dict, heights: dict, upper: set, landmarks: dict,
                angle: float = 0.0, total: int = STRIP_SEGMENTS, spans: dict = None):
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
@@ -1303,6 +1315,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         ]
     sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
     by_segment = {}
+    leg_dark = []
     # The run under the desk is seen only as a wash of light: one colour, the cover's biggest.
     # The cover's detail goes where it is seen: the run behind the monitor (left to right) and the
     # legs, lighting the wall at the desk's sides (each its edge of the cover, top to bottom).
@@ -1326,20 +1339,30 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             # The cover's very edge (a stripe down its side shows on that leg).
             # Lower down, the leg reads further in (as the cover's bottom spreads to the floor).
             reach = LEG_EDGE + LEG_FLARE * heights[seg]
-            edge = map_colour(pixels, palette, *((0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)), y - 0.12, y + 0.12)
+            ex = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
+            edge = map_colour(pixels, palette, *ex, y - 0.12, y + 0.12)
+            if not leg_lit(pixels, *ex, y - 0.12, y + 0.12):
+                edge = {"empty": True}
             if not edge.get("empty") and edge["sat"] > 0 and main_hue is not None and hue_apart(edge["hue"], main_hue) >= 40:
                 # A stripe of its own down the cover's side (not its main colour): the leg is it.
                 by_segment[seg] = edge
                 continue
             x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
+            # The leg is its edge of the cover (left edge, left leg), top to bottom.
+            x0, x1 = ex
             c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
-            # A black or white edge (space, a border): the nearest colour inwards at that height,
-            # so the leg still follows the cover top to bottom rather than taking its main colour.
-            step = 0
-            while c.get("empty") and step < 5:
-                step += 1
-                shift = step * 0.08 * (1 if x < 0.5 else -1)
-                c = map_colour(pixels, palette, x0 + shift, x1 + shift, y - 0.12, y + 0.12)
+            if not leg_lit(pixels, x0, x1, y - 0.12, y + 0.12):
+                # The edge black or only dim shadow there: no colour of its own (the leg carries
+                # its colour from further along, below).
+                c = {"empty": True}
+            elif c.get("empty"):
+                # A white or grey edge (a white sleeve): the leg white there.
+                part = [p for p in pixels if x0 <= p[0] < x1 and y - 0.12 <= p[1] < y + 0.12]
+                if part and sum(1 for p in part if p[4] >= 0.6 and p[3] < MAP_GREY) >= 0.5 * len(part):
+                    c = {"hue": 0, "sat": 0, "v": 100}
+            if c.get("empty"):
+                leg_dark.append(seg)
+                continue
         elif seg in upper:
             # The cover's upper part at that place across it (where its picture mostly is).
             c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, BACK_DEPTH)
@@ -1350,6 +1373,23 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                 wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
                 c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
         by_segment[seg] = c
+    # Legs: where its edge has no colour, a leg carries the colour of the nearest part of the same
+    # leg that has one; a leg whose whole edge is black reads inwards at each height instead.
+    for left in (True, False):
+        leg = [g for g in heights if (positions[g] < 0.5) == left]
+        dark = [g for g in leg if g in leg_dark]
+        shown = [g for g in leg if g not in leg_dark and g in by_segment]
+        for g in dark:
+            if shown:
+                near = min(shown, key=lambda o: (abs(heights[o] - heights[g]), o))
+                by_segment[g] = dict(by_segment[near])
+                continue
+            # A whole edge black: the leg the colour of the run it meets at the desk's top
+            # (the end of the run behind the monitor on its side), no new colour.
+            back = [o for o in positions if o in upper and o not in heights and o in by_segment]
+            if back:
+                end = min(back, key=lambda o: positions[o]) if left else max(back, key=lambda o: positions[o])
+                by_segment[g] = dict(by_segment[end])
     quads = quadrant_colours(pixels, palette)
     row = None if quads else figure_row(pixels)
     if row:
@@ -1393,7 +1433,7 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                     near = min((p for p in palette if p["sat"] > 0), key=lambda p: min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])))
                     by_segment[seg] = {"hue": near["hue"], "sat": near["sat"], "v": 100}
         blend_back(by_segment, positions, upper, heights)
-        vary_legs(by_segment, palette, positions, heights)
+        # (Legs are their edges of the cover: no second colour added to a plain leg.)
         widen_leg_spots(by_segment, heights)
         shade_gradient(by_segment, pixels, positions, upper, heights)
         centre_back_patch(by_segment, positions, upper, landmarks)
