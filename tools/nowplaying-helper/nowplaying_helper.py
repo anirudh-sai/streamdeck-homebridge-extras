@@ -728,6 +728,13 @@ class TableAuto:
         # Album colours: under the same conditions as the scene's look, once it is set (a
         # scene on and settled, power on, every "must be on / off" switch as it should be).
         self.album_scene = scene
+        # The album colours' switch turned on: a pause after an outside change ends with it.
+        album_on = on(self.setup.get("album"))
+        if album_on is True and getattr(self, "album_switch_was", None) is False and self.album is not None \
+                and getattr(self.album, "paused_song", None) is not None:
+            self.album.paused_song = None
+            LOG.info("Table light: album colours back (their switch turned on)")
+        self.album_switch_was = album_on
         self.album_gate = bool(
             scene
             and not locked
@@ -919,7 +926,8 @@ class TableAuto:
             if self.light_on is not None:
                 self.light_changed_at = time.monotonic()
                 own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
-                if time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
+                # Only switching it off counts (on from outside: the glow simply takes it).
+                if not on and time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
                     # Switched from outside (the Home app, a switch, an automation): the album
                     # colours leave it to that until the next song.
                     self.album.pause("the light was switched from outside", until_next_song=True)

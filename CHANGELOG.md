@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.50.8.0] - 2026-12-07
+
+- Scene picker: Reset scene logic also while Scene is set is off (last in the list); while Executing is on the list still changes to Album glow, Reset scene and Reset scene logic
+- Helper: a light switched on from outside no longer pauses the album colours (only switching it off does, until the next song); turning the album colours' switch on ends such a pause
+
 ## [1.50.7.0] - 2026-12-07
 
 - Smart Panel scene dial: a plain turn picks right after a scene was set (it was ignored for up to 10 s, until the dial went back to the sensor status)

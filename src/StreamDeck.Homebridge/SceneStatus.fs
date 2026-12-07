@@ -517,7 +517,7 @@ let pickItems(cfg: Domain.SceneConfig) = [|
 
 /// What the picker offers now: while the scene logic runs (Executing on) only the album glow,
 /// resetting the scene and resetting the scene logic (the lock, scene set and the trigger off);
-/// otherwise every item.
+/// otherwise every item, with Reset scene logic last while Scene is set is off.
 let pickItemsFor (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
     if isOn characteristics cfg.ExecutingId = Some true then
         [|
@@ -527,6 +527,8 @@ let pickItemsFor (characteristics: Climate.Characteristics) (cfg: Domain.SceneCo
                 "resetscene"
             "resetlogic"
         |]
+    elif cfg.SetId.IsSome && isOn characteristics cfg.SetId = Some false then
+        Array.append (pickItems cfg) [| "resetlogic" |]
     else
         pickItems cfg
 
