@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.2.2"
+ENGINE_VERSION = "1.3.0"
 
 LOG = logging.getLogger("glow")
 
@@ -2001,6 +2001,65 @@ def dark_spots(palette: list, field: dict, desk: dict):
     return states, pinned
 
 
+GAP_DARK_SHARE = 0.75   # a cover this dark (share of black pixels) ..
+GAP_COLOUR_SHARE = 0.05  # .. with this little colour in it (bright, saturated pixels) shows gaps:
+GAP_MIN = 0.02           # .. a segment stays lit only where its part of the cover has this much colour
+GAP_WINDOW = 0.05        # .. reading this far either side of its place (of the width)
+
+
+def dark_gaps(states: list, field: dict, desk: dict, palette: list):
+    """A dark cover with a little colour (ELO's gold logo on a night sky): the strip as usual,
+    but off wherever its part of the cover has no colour, so the colour shows only where it is.
+    The states with the gaps, or None."""
+    pixels = (field or {}).get("pixels") or []
+    positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
+    if not pixels or not positions or not states:
+        return None
+    if sum(1 for *_, v in pixels if v < MAP_DARK) < GAP_DARK_SHARE * len(pixels):
+        return None
+
+    def coloured(p):
+        return p[4] >= 0.35 and p[3] >= 0.25
+
+    if sum(1 for p in pixels if coloured(p)) >= GAP_COLOUR_SHARE * len(pixels):
+        return None
+    out = [list(st) for st in states]
+    lit = 0
+    for seg, x in positions.items():
+        if seg >= len(out):
+            continue
+        if seg in heights:
+            y = 0.15 + 0.85 * heights[seg]
+            reach = LEG_EDGE + LEG_FLARE * heights[seg]
+            x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
+            y0, y1 = y - 0.08, y + 0.08
+        elif seg in upper:
+            x0, x1, y0, y1 = x - GAP_WINDOW, x + GAP_WINDOW, 0.0, BACK_DEPTH
+        else:
+            x0, x1, y0, y1 = x - GAP_WINDOW, x + GAP_WINDOW, 0.35, 1.0001
+        part = [p for p in pixels if x0 <= p[0] < x1 and y0 <= p[1] < y1]
+        if part and sum(1 for p in part if coloured(p)) >= GAP_MIN * len(part):
+            lit += 1
+        else:
+            out[seg] = [0, 0, 0, 0]
+    if not lit:
+        return None
+    # The IR blaster is the centre: lit with its neighbour behind the monitor.
+    centre = (desk.get("landmarks") or {}).get("irblaster")
+    if centre is not None and centre < len(out) and not out[centre][2]:
+        near = [g for g in (centre - 1, centre + 1) if g in upper and 0 <= g < len(out) and out[g][2]]
+        if near:
+            out[centre] = list(states[centre])
+    # A one-colour cover: every lit segment its colour, full (no paler shades between).
+    coloured_palette = [c for c in palette if c["sat"] > 0]
+    if len(coloured_palette) == 1:
+        c = coloured_palette[0]
+        for g, st in enumerate(out):
+            if st[2]:
+                out[g] = [strip_translate(c["hue"]), c["sat"], STRIP_LEVEL, 0]
+    return out
+
+
 def render(artwork: bytes, folder: Path) -> dict:
     """Everything the helper needs for one cover."""
     desk_file = Desk(folder)
@@ -2012,15 +2071,19 @@ def render(artwork: bytes, folder: Path) -> dict:
         LOG.info("cover field not read: %s", exc)
         field = None
     spots = dark_spots(palette, field, desk)
+    gaps = None
     if spots:
         states, pinned = spots
     else:
         states, pinned = strip_states(palette, field, desk)
+        gaps = dark_gaps(states, field, desk, palette)
+        if gaps:
+            states = gaps
     lights = {}
     if states:
         for name, rank, band, level, translator in desk_file.extras():
-            if spots:
-                lights[name.lower()] = {"off": "a dark cover: spots only"}
+            if spots or gaps:
+                lights[name.lower()] = {"off": "a dark cover: its colour only where it is"}
                 continue
             lights[name.lower()] = light_decision(palette, field, states, desk, rank, band, level, translator)
     under = None
