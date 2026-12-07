@@ -873,6 +873,14 @@ class TableAuto:
             except Exception as exc:
                 LOG.debug("Table light: %s not read: %s", stand_in, exc)
                 on = None
+            stand_id = self.plugs.light_named(stand_in)
+            if on is False and self.album is not None and stand_id and (
+                    stand_id in self.album.darkened
+                    or stand_id in (getattr(self.album, "kept_dark", None) or {})
+                    or time.monotonic() - getattr(self.plugs, "own_onoff", {}).get(stand_id, float("-inf")) < TABLE_LIGHT_SECONDS + 5):
+                # The album colours turned the stand-in off themselves (a cover dark below): the
+                # Table is still on.
+                on = True
         elif self.light_hb is not None:
             # Homebridge already reads it: no request to the light itself.
             on = self.light_hb
@@ -1240,11 +1248,19 @@ class AlbumLight:
             self.paused_song = self._song() or "?"
         if self.active or until_next_song:
             LOG.info("Table light: album colours paused (%s)%s", why, " until the next song" if until_next_song else "")
+        # Lights the glow turned off stay remembered (with their looks before it): the next glow
+        # puts them back, and the Table's stand-in is not mistaken for switched off.
+        dark = {k: self.saved[k] for k in self.darkened if self.saved.get(k) is not None}
+        self.kept_dark = {**(getattr(self, "kept_dark", None) or {}), **dark}
+        try:
+            if self.kept_dark:
+                self.dark_file.write_text(json.dumps({"looks": self.kept_dark}))
+        except (OSError, TypeError, ValueError) as exc:
+            LOG.debug("Table light: darkened lights not kept: %s", exc)
         self.active = False
         self.applied = None
         self.saved = {}
         self.darkened = set()
-        self._keep_dark()
         self.paused_since = None
 
     async def _hand_back(self, plug_session, table, why) -> None:
