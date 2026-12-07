@@ -754,6 +754,12 @@ class TableAuto:
                      "scene logic running" if locked else "scene not set")
         elif self.scene_busy and not (locked or not is_set):
             LOG.info("Table light: scene set")
+            if self.album is not None:
+                # A scene reset done: the album colours again once its look is on (when their
+                # switch is on and Apple Music plays), whatever paused them meanwhile (the scene
+                # switching the lights off and on is not an outside change).
+                self.album.paused_song = None
+                self.album.applied = None
         self.scene_busy = locked or not is_set
         # Album colours: under the same conditions as the scene's look, once it is set (a
         # scene on and settled, power on, every "must be on / off" switch as it should be).
