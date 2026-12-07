@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.5.0] - 2026-12-07
+
+- Now Playing picker: Shuffle and Repeat follow what the Apple TV reports again (also while AutoPlay is on); the order stays AutoPlay, Shuffle, Repeat
+
 ## [1.50.4.0] - 2026-12-07
 
 - Now Playing picker: AutoPlay first, then Shuffle and Repeat; while AutoPlay is on (Apple Music greys out shuffle and repeat), AutoPlay's status is shown on its own

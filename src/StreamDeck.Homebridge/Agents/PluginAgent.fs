@@ -665,12 +665,10 @@ let private npShuffleOf(info: obj) : string = jsNative
 [<Emit("(typeof ($0 || {}).repeat === 'string' ? $0.repeat : '')")>]
 let private npRepeatOf(info: obj) : string = jsNative
 
-// While AutoPlay is on, Apple Music greys out shuffle and repeat (the Apple TV still reports
-// them as settable): not offered then.
-[<Emit("(($0 || {}).canShuffle === true && ($0 || {}).autoplay !== 'on')")>]
+[<Emit("(($0 || {}).canShuffle === true)")>]
 let private npCanShuffle(info: obj) : bool = jsNative
 
-[<Emit("(($0 || {}).canRepeat === true && ($0 || {}).autoplay !== 'on')")>]
+[<Emit("(($0 || {}).canRepeat === true)")>]
 let private npCanRepeat(info: obj) : bool = jsNative
 
 [<Emit("(typeof ($0 || {}).app === 'string' ? $0.app : '')")>]
