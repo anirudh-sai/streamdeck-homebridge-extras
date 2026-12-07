@@ -2272,7 +2272,13 @@ class PowerDevices:
 
     async def light_is_on_direct(self, session, light_id: str) -> bool:
         """Whether the light is on, from the light itself."""
-        info = await self._light(light_id)["plug"].call(session, "get_device_info")
+        light = self._light(light_id)
+        info = await light["plug"].call(session, "get_device_info")
+        signal = (info.get("rssi"), info.get("signal_level"))
+        if signal != light.get("signal_logged"):
+            light["signal_logged"] = signal
+            LOG.info("Light %s: Wi-Fi signal %s dBm (level %s of 3), on for %s s", light["name"],
+                     signal[0], signal[1], info.get("on_time"))
         return bool(info.get("device_on"))
 
     async def snapshot(self, session, light_id: str):
