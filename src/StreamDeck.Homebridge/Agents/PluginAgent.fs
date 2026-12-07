@@ -4988,7 +4988,8 @@ let private smartLive(state: PluginInnerState) =
 
     // The layout for what is on: the TV off or its screen off with something playing → Now
     // Playing (whatever the input); on the Apple TV's input, Apple Music playing → Album art,
-    // anything else playing (video) → Now Playing; another input or the TV off → Auto.
+    // anything else playing (video) → Now Playing; another input: Apple Music playing → Album
+    // art, else Auto.
     let darkInfo =
         match npInfos.TryGetValue npUrl with
         | true, info -> info
@@ -5031,7 +5032,37 @@ let private smartLive(state: PluginInnerState) =
                         |> Option.map(fun i -> i.Id)
                     )
 
-            if atvInput.IsNone || Some input <> atvInput then
+            let otherApp = (npAppOf darkInfo).ToLower()
+
+            let otherMusic =
+                otherApp.Contains "tvmusic"
+                || otherApp.Contains "com.apple.music"
+                || otherApp.EndsWith "|music"
+                || otherApp.Contains "apple music"
+
+            if
+                (atvInput.IsNone || Some input <> atvInput)
+                && npStateOf darkInfo = "playing"
+                && otherMusic
+            then
+                // Another input (the Mac) with Apple Music playing on the Apple TV (heard, not
+                // seen): Album art all the same; video there stays Auto (it is not on screen).
+                smartNotPlayingSince <- DateTime.MinValue
+                smartWantApp <- $"input {input} ({otherApp})"
+                smartWantLayout <- "album"
+                smartWantKey <- "album|" + input + "|" + otherApp
+            elif
+                (atvInput.IsNone || Some input <> atvInput)
+                && smartWantLayout = "album"
+            then
+                // The music stopped on another input: back to Auto after 30 s, as on the Apple TV's.
+                if smartNotPlayingSince = DateTime.MinValue then
+                    smartNotPlayingSince <- now
+
+                if (now - smartNotPlayingSince).TotalSeconds >= 30.0 then
+                    smartWantLayout <- "auto"
+                    smartWantKey <- "auto|" + input
+            elif atvInput.IsNone || Some input <> atvInput then
                 smartWantApp <- $"input {input} ({npStateOf darkInfo})"
                 smartWantLayout <- "auto"
                 smartWantKey <- "auto|" + input

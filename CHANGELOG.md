@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.6.0] - 2026-12-07
+
+- Smart Panel: on another input (a Mac on the TV), Apple Music playing on the Apple TV switches to the Album art layout too; back to Auto 30 s after it stops. Video there still leaves the layout on Auto
+
 ## [1.50.5.0] - 2026-12-07
 
 - Now Playing picker: Shuffle and Repeat follow what the Apple TV reports again (also while AutoPlay is on); the order stays AutoPlay, Shuffle, Repeat
