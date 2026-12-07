@@ -663,6 +663,36 @@ class TableAuto:
         """The light went on / off a moment ago (a scene setting it): leave it alone for now."""
         return time.monotonic() - self.light_changed_at < TABLE_QUIET_SECONDS
 
+    def _glow_need_off(self) -> list:
+        try:
+            path = Path(self.args.lgtv_key_dir).expanduser() / "album-lights.json"
+            return [str(n) for n in json.loads(path.read_text()).get("glowNeedOff") or []]
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    @staticmethod
+    def _named_on(bridges: dict, name: str) -> bool:
+        """Whether the switch (or sensor) with this name is on, on any bridge read."""
+        want = name.strip().lower()
+        for data in bridges.values():
+            for accessory in (data or {}).get("accessories", []):
+                names, value = set(), None
+                for service in accessory.get("services", []):
+                    vals = {_short_type(c.get("type")): c.get("value") for c in service.get("characteristics", [])}
+                    if vals.get("23"):
+                        names.add(str(vals["23"]).strip().lower())
+                    for kind in ACTIVE_TYPES:
+                        if vals.get(kind) is not None and value is None:
+                            value = bool(vals[kind])
+                if want in names:
+                    return bool(value)
+        if bridges and want not in TableAuto._missing_logged:
+            TableAuto._missing_logged.add(want)
+            LOG.info("Table light: glow condition %s not found in Homebridge", name)
+        return False
+
+    _missing_logged = set()
+
     def _light_from_bridges(self, bridges: dict):
         """The light's on / off from Homebridge (a lightbulb named as the light), or None."""
         light = self.setup.get("light")
@@ -749,8 +779,14 @@ class TableAuto:
             and all(on(ref) is True for ref in self.setup.get("needOn", []))
             and all(on(ref) is False for ref in self.setup.get("needOff", []))
         )
+        # Switches named in album-lights.json "glowNeedOff" (the living room's FP2 off state):
+        # on, the album colours do nothing at all.
+        blockers = [name for name in self._glow_need_off() if self._named_on(bridges, name)]
+        if blockers:
+            self.album_gate = False
         # Which condition holds the album colours back (for the log).
         self.gate_why = ", ".join(why for why, bad in (
+            (", ".join(blockers) + " on", bool(blockers)),
             (f"{len(scenes_on)} scenes on" if scenes_on else "no scene on", not scene),
             ("scene logic running", locked),
             ("scene not set", not is_set),
@@ -1457,6 +1493,12 @@ class AlbumLight:
             self.held_logged = held
             if held:
                 LOG.info("Table light: album colours held (%s; app %s)", held, st.app_id)
+        if not table.album_gate and getattr(table, "album_switch_was", None) is not False:
+            # The look's conditions not met (or the FP2 off state on): nothing at all for the
+            # glow, not even putting lights back (whatever holds the scene sets them).
+            if self.active:
+                self.pause("conditions not met: " + (getattr(table, "gate_why", "") or "the scene look first"))
+            return
         if not table.album_gate or not music or table.light_on is False:
             self.paused_since = None
             await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
