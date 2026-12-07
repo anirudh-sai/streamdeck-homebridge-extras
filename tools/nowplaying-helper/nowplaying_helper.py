@@ -101,7 +101,7 @@ from pathlib import Path
 
 import pyatv
 from aiohttp.web_log import AccessLogger
-from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, UnixConnector, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, UnixConnector, WSMsgType, web
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pyatv.const import DeviceState, FeatureName, FeatureState, Protocol, RepeatState, ShuffleState
@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.62.0"
+HELPER_VERSION = "1.63.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -556,6 +556,7 @@ def power_of(data: dict, aid: int) -> dict:
 TABLE_POLL_SECONDS = 2
 TABLE_LIGHT_SECONDS = 15  # how often the light's on / off is read from the light itself, when Homebridge
 #                           does not show it (the Stream Decks' night blackout); from Homebridge: every poll
+TABLE_DIRECT_CHECK_SECONDS = 60  # Homebridge showing the light off: confirmed with the light this often
 TABLE_QUIET_SECONDS = 6  # after the light went on / off, nothing is sent to it this long (a scene still
 #                          setting it: two writers at once can hang a Tapo strip)
 TABLE_WINDOW_SECONDS = 180  # a scene's look may still be set this long after the scene changed
@@ -838,11 +839,30 @@ class TableAuto:
             # Homebridge already reads it: no request to the light itself.
             on = self.light_hb
         else:
-            if time.monotonic() - self.light_read_at < TABLE_LIGHT_SECONDS:
+            # Through Homebridge's Tapo bridge (no request to the light): every poll; else from
+            # the light itself, seldom.
+            every = TABLE_POLL_SECONDS if self.plugs.through_homebridge(light) else TABLE_LIGHT_SECONDS
+            if time.monotonic() - self.light_read_at < every:
                 return
             self.light_read_at = time.monotonic()
             try:
                 on = await self.plugs.light_is_on(plug_session, light)
+                if on is False and self.plugs.through_homebridge(light) and \
+                        time.monotonic() - getattr(self, "direct_check_at", float("-inf")) > TABLE_DIRECT_CHECK_SECONDS:
+                    # Homebridge says off: checked with the light itself now and then (after a
+                    # restart of the light, Homebridge's state can stay stale).
+                    self.direct_check_at = time.monotonic()
+                    direct = await self.plugs.light_is_on_direct(plug_session, light)
+                    if direct != on:
+                        if not getattr(self, "stale_logged", False):
+                            LOG.info("Table light: Homebridge shows it off, the light says on: going by the light")
+                            self.stale_logged = True
+                        on = direct
+                    self.stale_on = direct
+                elif on is False and getattr(self, "stale_on", None):
+                    on = True  # Homebridge still stale: the last direct reading stands
+                elif on:
+                    self.stale_on = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1518,6 +1538,7 @@ class PlugError(Exception):
 
 
 TAPO_MIN_GAP = 0.3  # seconds between two requests to the same Tapo device
+TAPO_REST_MIN, TAPO_REST_MAX = 30, 300  # a device not answering is left alone this long (doubling)
 
 
 class TapoPlug:
@@ -1530,6 +1551,8 @@ class TapoPlug:
         self.lock = asyncio.Lock()
         self.today = (float("-inf"), None)  # (time read, kWh today)
         self.last_call = float("-inf")
+        self.rest_until = float("-inf")  # not answering: no requests until then
+        self.rest_for = 0
 
     async def _post(self, session, path, body, cookie=None):
         headers = {"Content-Type": "application/octet-stream"}
@@ -1564,12 +1587,25 @@ class TapoPlug:
 
     async def call(self, session, method: str, params: dict | None = None) -> dict:
         async with self.lock:
+            # Not answering lately: left alone for a while (retries would only load it more).
+            if time.monotonic() < self.rest_until:
+                raise PlugError(f"not answering, resting {round(self.rest_until - time.monotonic())} s")
             # One request at a time, a short gap between them: Tapo lights hang when flooded.
             gap = TAPO_MIN_GAP - (time.monotonic() - self.last_call)
             if gap > 0:
                 await asyncio.sleep(gap)
             try:
-                return await self._call(session, method, params)
+                result = await self._call(session, method, params)
+                if self.rest_for:
+                    LOG.info("Tapo %s answering again", self.host)
+                self.rest_for = 0
+                return result
+            except (asyncio.TimeoutError, OSError, ClientError) as exc:
+                self.rest_for = min(TAPO_REST_MAX, max(TAPO_REST_MIN, self.rest_for * 2))
+                self.rest_until = time.monotonic() + self.rest_for
+                self.key = None
+                LOG.info("Tapo %s not answering (%s): left alone %d s", self.host, type(exc).__name__, self.rest_for)
+                raise PlugError("not answering") from exc
             finally:
                 self.last_call = time.monotonic()
 
@@ -1933,6 +1969,9 @@ def tuya_sensor(device: dict, source: str):
     return None
 
 
+HAP_LIGHTS_SECONDS = 300  # how often the lights on Homebridge's Tapo bridge are looked up again
+
+
 class PowerDevices:
     """The plugs the helper can read, found from Homebridge's config and the network."""
 
@@ -2140,14 +2179,111 @@ class PowerDevices:
             raise KeyError(light_id)
         return light
 
+    # Lights through Homebridge: its Tapo bridge already talks to them, so the helper does not
+    # add a second writer. Light strips with segments (L93x) stay direct (their segments and
+    # effects are not in HomeKit), but their on / off is read through Homebridge too.
+
+    async def _hap_map(self, session) -> dict:
+        """Light name (lower case) -> {"key": "host:port", "aid", "on", "hue", "sat", "bri"} from
+        Homebridge's Tapo bridges (re-read every HAP_LIGHTS_SECONDS)."""
+        cached = getattr(self, "hap_lights", None)
+        if cached and time.monotonic() - cached[0] < HAP_LIGHTS_SECONDS:
+            return cached[1]
+        out = {}
+        ports = []
+        for platform in self._config().get("platforms", []):
+            port = (platform.get("_bridge") or {}).get("port")
+            if port and "tapo" in str(platform.get("platform", "")).lower():
+                ports.append(int(port))
+        for port in ports:
+            try:
+                data = await self.hap.accessories(session, "127.0.0.1", port)
+            except Exception as exc:
+                LOG.debug("Lights through Homebridge: bridge %s not read: %s", port, exc)
+                continue
+            for accessory in data.get("accessories", []):
+                name, entry = "", None
+                for service in accessory.get("services", []):
+                    chars = {_short_type(c.get("type")): c for c in service.get("characteristics", [])}
+                    if "23" in chars and chars["23"].get("value"):
+                        name = name or str(chars["23"]["value"]).strip().lower()
+                    if _short_type(service.get("type")) == "43" and "25" in chars:
+                        entry = {"key": f"127.0.0.1:{port}", "aid": accessory.get("aid"),
+                                 **{k: chars[t]["iid"] for k, t in (("on", "25"), ("hue", "13"), ("sat", "2F"), ("bri", "8")) if t in chars}}
+                if name and entry:
+                    out[name] = entry
+        if out != (cached[1] if cached else None):
+            LOG.info("Lights through Homebridge: %s", ", ".join(sorted(out)) or "none found")
+        self.hap_lights = (time.monotonic(), out)
+        return out
+
+    async def _hap_light(self, session, light_id: str):
+        light = self.lights.get(light_id)
+        if not light:
+            return None
+        return (await self._hap_map(session)).get(light["name"].strip().lower())
+
+    @staticmethod
+    def _direct(light: dict) -> bool:
+        """A strip with segments: its looks are set directly (not through Homebridge)."""
+        return str(light.get("model", "")).upper().startswith("L93")
+
+    async def _hap_values(self, session, entry: dict) -> dict:
+        host, _, port = entry["key"].rpartition(":")
+        data = await self.hap.accessories(session, host, int(port))
+        values = {}
+        for accessory in data.get("accessories", []):
+            if accessory.get("aid") != entry["aid"]:
+                continue
+            for service in accessory.get("services", []):
+                for c in service.get("characteristics", []):
+                    for k in ("on", "hue", "sat", "bri"):
+                        if entry.get(k) == c.get("iid"):
+                            values[k] = c.get("value")
+        return values
+
+    async def _hap_put(self, session, entry: dict, values: dict) -> None:
+        pin = homebridge_pin(self.args)
+        if not pin:
+            raise PlugError("no bridge PIN")
+        body = {"characteristics": [{"aid": entry["aid"], "iid": entry[k], "value": v}
+                                    for k, v in values.items() if entry.get(k) is not None]}
+        async with session.put(f"http://{entry['key']}/characteristics", json=body,
+                               headers={"Authorization": pin}) as response:
+            if response.status not in (200, 204, 207):
+                raise PlugError(f"Homebridge refused the change ({response.status})")
+        self.hap.cache.pop(entry["key"], None)  # the next read sees it
+
+    def through_homebridge(self, light_id: str) -> bool:
+        """Whether this light's on / off is read through Homebridge (as last found)."""
+        light = self.lights.get(light_id)
+        cached = getattr(self, "hap_lights", None)
+        return bool(light and cached and light["name"].strip().lower() in cached[1])
+
     async def light_is_on(self, session, light_id: str) -> bool:
         """Whether the light is on now (KeyError: no such light)."""
+        entry = await self._hap_light(session, light_id)
+        if entry:
+            values = await self._hap_values(session, entry)
+            if values.get("on") is not None:
+                return bool(values["on"])
+        info = await self._light(light_id)["plug"].call(session, "get_device_info")
+        return bool(info.get("device_on"))
+
+    async def light_is_on_direct(self, session, light_id: str) -> bool:
+        """Whether the light is on, from the light itself."""
         info = await self._light(light_id)["plug"].call(session, "get_device_info")
         return bool(info.get("device_on"))
 
     async def snapshot(self, session, light_id: str):
         """The light's look now (None when it is off), as a saved look holds it."""
         light = self._light(light_id)
+        entry = None if self._direct(light) else await self._hap_light(session, light_id)
+        if entry:
+            values = await self._hap_values(session, entry)
+            if not values.get("on"):
+                return None
+            return {"hap": {k: values[k] for k in ("hue", "sat", "bri") if values.get(k) is not None}}
         info = await light["plug"].call(session, "get_device_info")
         if not info.get("device_on"):
             return None
@@ -2170,11 +2306,25 @@ class PowerDevices:
         if not hasattr(self, "own_onoff"):
             self.own_onoff = {}
         self.own_onoff[light_id] = time.monotonic()  # the helper's own: not an outside change
+        entry = await self._hap_light(session, light_id)
+        if entry:
+            await self._hap_put(session, entry, {"on": bool(on)})
+            return
         await self._light(light_id)["plug"].call(session, "set_device_info", {"device_on": bool(on)})
 
     async def set_colour(self, session, light_id: str, hue: int, sat: int, brightness: int = None) -> bool:
         """One colour on a light that is on (its brightness kept unless given; an effect turned off)."""
-        plug = self._light(light_id)["plug"]
+        light = self._light(light_id)
+        entry = None if self._direct(light) else await self._hap_light(session, light_id)
+        if entry:
+            if not (await self._hap_values(session, entry)).get("on"):
+                return False
+            values = {"hue": int(hue) % 360, "sat": max(0, min(100, int(sat)))}
+            if brightness is not None:
+                values["bri"] = max(1, min(100, int(brightness)))
+            await self._hap_put(session, entry, values)
+            return True
+        plug = light["plug"]
         info = await plug.call(session, "get_device_info")
         if not info.get("device_on"):
             return False
@@ -2194,6 +2344,12 @@ class PowerDevices:
     async def apply_saved(self, session, light_id: str, saved: dict, what_for: str = "") -> bool:
         """Puts back a look from snapshot(); only when the light is on."""
         light = self._light(light_id)
+        if "hap" in saved:
+            entry = await self._hap_light(session, light_id)
+            if not entry or not (await self._hap_values(session, entry)).get("on"):
+                return False
+            await self._hap_put(session, entry, saved["hap"])
+            return True
         info = await light["plug"].call(session, "get_device_info")
         if not info.get("device_on"):
             return False
