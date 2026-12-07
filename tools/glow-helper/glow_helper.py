@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.2.0"
+ENGINE_VERSION = "1.2.1"
 
 LOG = logging.getLogger("glow")
 
@@ -1867,6 +1867,9 @@ def under_hues(states: list, desk: dict) -> list:
     return [(gr[0], gr[1]) for gr in big]
 
 
+FRONT_MIN_SHARE = 0.1  # the table front takes the under-desk colour only if the cover has this much of it
+
+
 def light_decision(palette: list, field: dict, states: list, desk: dict, rank: int, band, level: float,
                    translator: str = "") -> dict:
     """What one of the other lights does for this cover: {"off": why} or {"hue", "sat",
@@ -1887,6 +1890,12 @@ def light_decision(palette: list, field: dict, states: list, desk: dict, rank: i
         hues = under_hues(states, desk)
         if len(hues) >= 2:
             return {"off": f"the glow under the desk is {len(hues)} colours"}
+        if hues:
+            # The front floods the floor: only with a main colour of the cover, never an accent
+            # the glow under the desk happens to show (a small red title on a cream cover).
+            share = sum(c["weight"] for c in palette if c["sat"] > 0 and hue_apart(c["hue"], hues[0][0]) < UNDER_DISTINCT)
+            if share < FRONT_MIN_SHARE:
+                return {"off": "the glow under the desk is an accent of the cover"}
         if hues and hue_apart(c["hue"], hues[0][0]) >= 40:
             c = {"hue": hues[0][0], "sat": hues[0][1]}
     if neutral:
