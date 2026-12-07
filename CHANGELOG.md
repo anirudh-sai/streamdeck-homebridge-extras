@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.50.7.0] - 2026-12-07
+
+- Smart Panel scene dial: a plain turn picks right after a scene was set (it was ignored for up to 10 s, until the dial went back to the sensor status)
+- Scene picker: while the scene logic runs (Executing on), it offers only Album glow, Reset scene and Reset scene logic (the trigger, the lock and Scene is set off); otherwise as before
+
 ## [1.50.6.0] - 2026-12-07
 
 - Smart Panel: on another input (a Mac on the TV), Apple Music playing on the Apple TV switches to the Album art layout too; back to Auto 30 s after it stops. Video there still leaves the layout on Auto

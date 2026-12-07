@@ -515,6 +515,21 @@ let pickItems(cfg: Domain.SceneConfig) = [|
         "resetscene"
 |]
 
+/// What the picker offers now: while the scene logic runs (Executing on) only the album glow,
+/// resetting the scene and resetting the scene logic (the lock, scene set and the trigger off);
+/// otherwise every item.
+let pickItemsFor (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
+    if isOn characteristics cfg.ExecutingId = Some true then
+        [|
+            if cfg.AlbumLightId.IsSome then
+                "album"
+            if cfg.TriggerId.IsSome then
+                "resetscene"
+            "resetlogic"
+        |]
+    else
+        pickItems cfg
+
 /// The scene switch that is on, as an index into pickItems.
 let currentIndex (characteristics: Climate.Characteristics) (cfg: Domain.SceneConfig) =
     pickItems cfg
@@ -641,7 +656,7 @@ let pickModel
     (index: int)
     (hint: string)
     =
-    let items = pickItems cfg
+    let items = pickItemsFor characteristics cfg
     let item = items[index % items.Length]
 
     let name =
@@ -660,6 +675,8 @@ let pickModel
                 "Reset bedtime"
             else
                 "Reset scene"
+        elif item = "resetlogic" then
+            "Reset scene logic"
         else
             cfg.Scenes
             |> Array.tryFind(fun s -> "scene:" + s.Id = item)
@@ -669,7 +686,11 @@ let pickModel
     {
         emptyControl with
             kind = "pick"
-            title = "Pick a scene"
+            title =
+                if isOn characteristics cfg.ExecutingId = Some true then
+                    "Scene setting"
+                else
+                    "Pick a scene"
             name = name
             index = index % items.Length
             count = items.Length

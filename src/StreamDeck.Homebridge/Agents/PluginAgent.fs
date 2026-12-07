@@ -3142,7 +3142,7 @@ let private sceneControlPress (state: PluginInnerState) (context: string) =
 let private moveScenePick (state: PluginInnerState) (context: string) (steps: int) (forMs: int) =
     match sharedScene state with
     | Some cfg ->
-        let count = (SceneStatus.pickItems cfg).Length
+        let count = (SceneStatus.pickItemsFor state.characteristics cfg).Length
 
         let start =
             match scenePick context with
@@ -3162,7 +3162,7 @@ let private setScenePick (state: PluginInnerState) (context: string) =
 
     match scenePick context, sharedScene state with
     | Some index, Some cfg ->
-        let items = SceneStatus.pickItems cfg
+        let items = SceneStatus.pickItemsFor state.characteristics cfg
         let index = index % items.Length
         scenePicks.Remove context |> ignore
 
@@ -3180,6 +3180,11 @@ let private setScenePick (state: PluginInnerState) (context: string) =
         | "resetscene" ->
             confirm()
             resetCurrentScene state context cfg
+        | "resetlogic" ->
+            // As the Home app's Reset Scene Logic: the trigger, the lock and scene set off.
+            confirm()
+            let state = setSwitch state context cfg.TriggerId false
+            resetScene state context
         | item when Climate.number state.characteristics (item.Substring 6) "On" = Some 1.0 ->
             // Already the scene: no command, straight back to the scene status (SET).
             state
@@ -7010,8 +7015,12 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
             smartAirSwapHold <- DateTime.Now.AddSeconds smartAirSwapHoldSeconds
             smartFlashUntil <- DateTime.Now
             soon()
-        | PluginEvent.DialRotate(e, payload) when isSmart e && sceneResting e ->
-            toController e
+        | PluginEvent.DialRotate(e, payload) when isSmart e && (sceneResting e || sceneSwitcher e) ->
+            // At rest or on the switcher after a pick: any turn picks (no press needed).
+            if sceneResting e then
+                toController e
+            else
+                touched e |> ignore
 
             agent.Value.Post(
                 PluginEvent.DialRotate(
