@@ -730,10 +730,12 @@ class TableAuto:
         self.album_scene = scene
         # The album colours' switch turned on: a pause after an outside change ends with it.
         album_on = on(self.setup.get("album"))
-        if album_on is True and getattr(self, "album_switch_was", None) is False and self.album is not None \
-                and getattr(self.album, "paused_song", None) is not None:
+        if album_on is True and getattr(self, "album_switch_was", None) is False and self.album is not None:
+            # Switched on: the colours now, whatever paused them (an outside change) and even for
+            # the cover already drawn (the scene's look may be on the light meanwhile).
             self.album.paused_song = None
-            LOG.info("Table light: album colours back (their switch turned on)")
+            self.album.applied = None
+            LOG.info("Table light: album colours switched on: applying now")
         self.album_switch_was = album_on
         self.album_gate = bool(
             scene
