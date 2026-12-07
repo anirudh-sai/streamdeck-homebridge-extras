@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.3.3"
+ENGINE_VERSION = "1.3.4"
 
 LOG = logging.getLogger("glow")
 
@@ -622,7 +622,12 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
             # A blue sky's pale end (cyan near the horizon) stays cyan, never green.
             lo = SHADE_BLUE_LIGHTEST
             hi = max(hi, lo + SHADE_MIN_SPAN)
-        red = ref >= 340 or ref <= 20
+        red = ref >= 345 or ref <= 10
+        if not red and 10 < ref < 60 and lo < SHADE_WARM_LOWEST:
+            # An orange or amber's deep end stops short of red (the strip shows red from there):
+            # a sepia cover is orange, not red.
+            lo = SHADE_WARM_LOWEST
+            hi = max(hi, lo + SHADE_MIN_SPAN)
         if red:
             # A red stays red (a paler red shows pink): its shades only from red to red-orange.
             lo, hi = 0, 14
@@ -638,6 +643,7 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
 
 
 SHADE_BLUE_LIGHTEST = 185  # a blue's light end stops at cyan (lower hues show green on the strip)
+SHADE_WARM_LOWEST = 14     # an orange's deep end stops here (lower shows red on the strip)
 
 LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
