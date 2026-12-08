@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.66.0"
+HELPER_VERSION = "1.66.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1175,7 +1175,8 @@ class OpenRgbGlow:
     """The PC's RGB (OpenRGB's SDK server) taking the album glow's colour for the PC light.
 
     album-lights.json: {"openrgb": {"host": "<PC address>", "port": 6742, "name": "PC",
-    "devices": ["corsair", ..]}} (name: the light's name in "extra", default PC; devices: only
+    "devices": ["corsair", ..], "profile": "<OpenRGB profile>"}} (profile: loaded to put the PC
+    back; without it, each zone's colours from before the glow, kept in pc-look.json) (name: the light's name in "extra", default PC; devices: only
     those whose name contains one of these, default all) and an "extra" entry with that name
     (with "translator": "screen" for the cover's own hue). Needs `pip install openrgb-python`
     in the helper's Python. Its look before the glow is put back afterwards.
@@ -1183,7 +1184,8 @@ class OpenRgbGlow:
 
     def __init__(self, extra_file: Path) -> None:
         self.extra_file = extra_file
-        self.saved = None  # [(device name, active mode index, colours)] before the glow
+        self.look_file = extra_file.parent / "pc-look.json"  # the look before the glow, across restarts
+        self.saved = self._load_look()  # [(device name, active mode index, {zone: colours})] before the glow
         self.retry_at = 0.0
         self.warned = None  # the last problem logged (so it is logged once)
 
@@ -1193,6 +1195,22 @@ class OpenRgbGlow:
         except (OSError, ValueError, AttributeError):
             return None
         return conf if isinstance(conf, dict) and conf.get("host") else None
+
+    def _load_look(self):
+        try:
+            return [(n, int(m), {z: [tuple(c) for c in cs] for z, cs in zones.items()})
+                    for n, m, zones in json.loads(self.look_file.read_text())]
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _keep_look(self) -> None:
+        try:
+            if self.saved is None:
+                self.look_file.unlink(missing_ok=True)
+            else:
+                self.look_file.write_text(json.dumps(self.saved))
+        except OSError as exc:
+            LOG.debug("PC glow: look not kept: %s", exc)
 
     def name(self) -> str:
         return str((self.config() or {}).get("name") or "PC").lower()
@@ -1218,28 +1236,46 @@ class OpenRgbGlow:
         try:
             devices = self._devices(client, conf)
             if self.saved is None:
-                self.saved = [(d.name, d.active_mode, list(d.colors)) for d in devices]
+                self.saved = [(d.name, d.active_mode, {z.name: [(c.red, c.green, c.blue) for c in z.colors] for z in d.zones})
+                              for d in devices]
+                self._keep_look()
+            colour = RGBColor(*rgb)
             for d in devices:
-                try:
-                    d.set_mode("direct")
-                except Exception:
-                    pass  # a device without Direct keeps its mode; the colour is still sent
-                d.set_color(RGBColor(*rgb))
+                if str(d.modes[d.active_mode].name).lower() != "direct":
+                    try:
+                        d.set_mode("direct")
+                    except Exception:
+                        pass  # a device without Direct keeps its mode; the colour is still sent
+                # Zone by zone: a whole-device update reaches only the first zone on some boards
+                # (a Gigabyte's ARGB headers kept their colours).
+                zones = [z for z in d.zones if z.leds]
+                for z in zones:
+                    z.set_color(colour, fast=True)
+                if not zones:
+                    d.set_color(colour)
         finally:
             client.disconnect()
 
     def _put_back(self, conf: dict) -> None:
+        from openrgb.utils import RGBColor
+
         client = self._connect(conf)
         try:
+            if conf.get("profile"):
+                client.load_profile(str(conf["profile"]))
+                return
             for d in self._devices(client, conf):
-                before = next((s for s in self.saved if s[0] == d.name), None)
+                before = next((s for s in self.saved or [] if s[0] == d.name), None)
                 if before is None:
                     continue
-                _name, mode, colours = before
+                _name, mode, zones = before
                 try:
                     d.set_mode(mode)
-                    if str(d.modes[mode].name).lower() in ("direct", "custom") and colours:
-                        d.set_colors(colours)
+                    if str(d.modes[mode].name).lower() in ("direct", "custom"):
+                        for z in d.zones:
+                            colours = zones.get(z.name) or []
+                            if z.leds and len(colours) == len(z.leds):
+                                z.set_colors([RGBColor(*c) for c in colours], fast=True)
                 except Exception as exc:
                     LOG.info("PC glow: %s not put back: %s", d.name, exc)
         finally:
@@ -1276,9 +1312,11 @@ class OpenRgbGlow:
         try:
             await asyncio.wait_for(asyncio.to_thread(self._put_back, conf), OPENRGB_TIMEOUT * 3)
             self.saved = None
-            LOG.info("PC glow: put back")
+            self._keep_look()
+            LOG.info("PC glow: put back%s", f" (profile {conf['profile']})" if conf.get("profile") else "")
         except Exception as exc:
             self.saved = None  # no retry loop: the PC is a side light
+            self._keep_look()
             LOG.warning("PC glow: not put back (%s)", exc or type(exc).__name__)
 
 
@@ -1678,6 +1716,8 @@ class AlbumLight:
         if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
             self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
             return
+        if light not in self.plugs.lights:
+            return  # just started: the lights not found yet (all of them go together once they are)
         out = await self._render(cover, st.artwork[0], now)
         if out is None:
             return
