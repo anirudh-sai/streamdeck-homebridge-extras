@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.10.0"
+ENGINE_VERSION = "1.10.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2536,19 +2536,23 @@ def fold_warm_pixels(field, palette):
 # {"start", "leds", "from": [x, y], "to": [x, y]} (a line)]}; "turn": where LED 0 sits on a ring
 # (0 the top, 0.25 the right ..), "dir": 1 clockwise, -1 the other way.
 PC_LAYOUT = {
-    "ARGB_V2_1": [  # the intake fans (12 LEDs each), a column at the right, top to bottom
-        {"start": 0, "leds": 12, "at": [0.88, 0.2], "r": 0.09},
-        {"start": 12, "leds": 12, "at": [0.88, 0.5], "r": 0.09},
-        {"start": 24, "leds": 12, "at": [0.88, 0.8], "r": 0.09},
+    # The intake fans (12 LEDs each): the cover's right edge. Chained from the bottom fan up
+    # (seen in the calibration photo: 1st bottom, 2nd middle, 3rd top).
+    "ARGB_V2_1": [
+        {"start": 0, "leds": 12, "at": [0.92, 5 / 6], "r": 0.08},
+        {"start": 12, "leds": 12, "at": [0.92, 0.5], "r": 0.08},
+        {"start": 24, "leds": 12, "at": [0.92, 1 / 6], "r": 0.08},
     ],
-    "ARGB_V2_3": [  # the bottom fans (12 LEDs each), a row along the bottom, left to right
-        {"start": 0, "leds": 12, "at": [0.15, 0.88], "r": 0.09},
-        {"start": 12, "leds": 12, "at": [0.42, 0.88], "r": 0.09},
-        {"start": 24, "leds": 12, "at": [0.69, 0.88], "r": 0.09},
+    # The bottom fans (12 LEDs each): the cover's bottom edge, left to right as seen. Chained
+    # middle first, then the left, then the right (the calibration photo).
+    "ARGB_V2_3": [
+        {"start": 0, "leds": 12, "at": [0.5, 0.92], "r": 0.08},
+        {"start": 12, "leds": 12, "at": [1 / 6, 0.92], "r": 0.08},
+        {"start": 24, "leds": 12, "at": [5 / 6, 0.92], "r": 0.08},
     ],
-    # The AIO: its top fans and pump cap share 8 LEDs, a row across the top.
-    "ARGB_V2_2": [{"start": 0, "leds": 8, "from": [0.1, 0.1], "to": [0.75, 0.1]}],
-    "Motherboard": [{"start": 0, "leds": 7, "from": [0.5, 0.45], "to": [0.5, 0.45]}],  # one light
+    # The AIO (its fans and pump cap in parallel, 8 LEDs each): a circle around the whole cover.
+    "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33}],
+    "Motherboard": [{"start": 0, "leds": 7, "from": [0.5, 0.5], "to": [0.5, 0.5]}],  # one light: the middle
 }
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
