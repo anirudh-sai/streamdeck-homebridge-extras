@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.9.0"
+ENGINE_VERSION = "1.10.0"
 
 LOG = logging.getLogger("glow")
 
@@ -2529,6 +2529,95 @@ def fold_warm_pixels(field, palette):
         for x, y, h, s_, v in pixels]}
 
 
+# The PC's RGB (through OpenRGB), LED by LED -------------------------------------
+# The PC's side seen as a window onto the cover: each fan sits at a place on it and each of its
+# LEDs (a ring) takes the colour of the cover just there. album-lights.json "openrgb" "layout"
+# overrides PC_LAYOUT: {zone: [{"start", "leds", "at": [x, y], "r"} (a ring) or
+# {"start", "leds", "from": [x, y], "to": [x, y]} (a line)]}; "turn": where LED 0 sits on a ring
+# (0 the top, 0.25 the right ..), "dir": 1 clockwise, -1 the other way.
+PC_LAYOUT = {
+    "ARGB_V2_1": [  # the intake fans (12 LEDs each), a column at the right, top to bottom
+        {"start": 0, "leds": 12, "at": [0.88, 0.2], "r": 0.09},
+        {"start": 12, "leds": 12, "at": [0.88, 0.5], "r": 0.09},
+        {"start": 24, "leds": 12, "at": [0.88, 0.8], "r": 0.09},
+    ],
+    "ARGB_V2_3": [  # the bottom fans (12 LEDs each), a row along the bottom, left to right
+        {"start": 0, "leds": 12, "at": [0.15, 0.88], "r": 0.09},
+        {"start": 12, "leds": 12, "at": [0.42, 0.88], "r": 0.09},
+        {"start": 24, "leds": 12, "at": [0.69, 0.88], "r": 0.09},
+    ],
+    # The AIO: its top fans and pump cap share 8 LEDs, a row across the top.
+    "ARGB_V2_2": [{"start": 0, "leds": 8, "from": [0.1, 0.1], "to": [0.75, 0.1]}],
+    "Motherboard": [{"start": 0, "leds": 7, "from": [0.5, 0.45], "to": [0.5, 0.45]}],  # one light
+}
+PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
+
+
+def pc_places(layout: dict) -> list:
+    """[(zone, LED index, x, y)] for every LED the layout places."""
+    import math
+
+    out = []
+    for zone, parts in (layout or {}).items():
+        for part in parts or []:
+            n = int(part.get("leds", 0))
+            start = int(part.get("start", 0))
+            for i in range(n):
+                if "at" in part:
+                    turn = float(part.get("turn", 0)) + int(part.get("dir", 1)) * i / max(1, n)
+                    r = float(part.get("r", 0.08))
+                    x = part["at"][0] + r * math.sin(2 * math.pi * turn)
+                    y = part["at"][1] - r * math.cos(2 * math.pi * turn)
+                else:
+                    t = i / max(1, n - 1)
+                    x = part["from"][0] + (part["to"][0] - part["from"][0]) * t
+                    y = part["from"][1] + (part["to"][1] - part["from"][1]) * t
+                out.append((str(zone), start + i, min(1.0, max(0.0, x)), min(1.0, max(0.0, y))))
+    return out
+
+
+def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
+    """{zone: {LED index: [r, g, b]}}: each LED the cover's colour at its place (the cover's own
+    hue, no LED correction). A black place takes the nearest lit LED's colour (on a dark cover,
+    whose colour is only where it is, it stays off); a white place is white."""
+    import colorsys
+
+    pixels = (field or {}).get("pixels") or []
+    places = pc_places(layout)
+    if not pixels or not places:
+        return {}
+    w = PC_WINDOW
+    got, dark = {}, []
+    for zone, i, x, y in places:
+        x0, x1, y0, y1 = x - w, x + w, y - w, y + w
+        if not leg_lit(pixels, x0, x1, y0, y1):
+            dark.append((zone, i, x, y))
+            continue
+        c = map_colour(pixels, palette, x0, x1, y0, y1)
+        if c.get("empty") or not c.get("sat"):
+            rgb = [255, 255, 255]
+        else:
+            r, g, b = colorsys.hsv_to_rgb((deep_blue(c) % 360) / 360, min(100, c["sat"]) / 100, 1.0)
+            rgb = [round(r * 255), round(g * 255), round(b * 255)]
+        got[(zone, i)] = (x, y, rgb)
+    main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
+    for zone, i, x, y in dark:
+        if dark_cover:
+            got[(zone, i)] = (x, y, [0, 0, 0])
+        elif any(v[2] != [0, 0, 0] for v in got.values()):
+            near = min((v for v in got.values() if v[2] != [0, 0, 0]), key=lambda v: (v[0] - x) ** 2 + (v[1] - y) ** 2)
+            got[(zone, i)] = (x, y, near[2])
+        elif main is not None:
+            r, g, b = colorsys.hsv_to_rgb(main["hue"] / 360, min(100, main["sat"]) / 100, 1.0)
+            got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
+        else:
+            got[(zone, i)] = (x, y, [255, 255, 255])
+    out = {}
+    for (zone, i), (_x, _y, rgb) in got.items():
+        out.setdefault(zone, {})[i] = rgb
+    return out
+
+
 def render(artwork: bytes, folder: Path) -> dict:
     """Everything the helper needs for one cover."""
     desk_file = Desk(folder)
@@ -2643,8 +2732,18 @@ def render(artwork: bytes, folder: Path) -> dict:
         positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
         mid = min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))
         under = states[mid][:2]
+    pc = None
+    try:
+        conf = json.loads(desk_file.extra_file.read_text()).get("openrgb")
+        if isinstance(conf, dict) and conf.get("host"):
+            layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
+            leds = pc_leds(field, palette, layout, bool(spots or gaps))
+            pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
+    except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
+        LOG.info("PC LEDs not mapped: %s", exc)
     return {
         "engine": ENGINE_VERSION,
+        "pc": pc,
         "states": states,
         "pinned": pinned,
         "under": under,

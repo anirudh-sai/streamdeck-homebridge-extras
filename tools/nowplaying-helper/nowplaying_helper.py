@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.66.2"
+HELPER_VERSION = "1.67.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1229,7 +1229,7 @@ class OpenRgbGlow:
 
         return OpenRGBClient(address=str(conf["host"]), port=int(conf.get("port", 6742)), name="Now Playing helper")
 
-    def _paint(self, conf: dict, rgb: tuple) -> None:
+    def _paint(self, conf: dict, rgb: tuple, leds=None) -> None:
         from openrgb.utils import RGBColor
 
         client = self._connect(conf)
@@ -1247,10 +1247,16 @@ class OpenRgbGlow:
                     except Exception:
                         pass  # a device without Direct keeps its mode; the colour is still sent
                 # Zone by zone: a whole-device update reaches only the first zone on some boards
-                # (a Gigabyte's ARGB headers kept their colours).
+                # (a Gigabyte's ARGB headers kept their colours). A zone the glow engine mapped
+                # LED by LED (the cover at each LED's place) takes those; LEDs it does not place
+                # (past the fans) are off; a zone it does not map takes the one colour.
                 zones = [z for z in d.zones if z.leds]
                 for z in zones:
-                    z.set_color(colour, fast=True)
+                    mapped = (leds or {}).get(z.name)
+                    if mapped:
+                        z.set_colors([RGBColor(*mapped.get(str(i), (0, 0, 0))) for i in range(len(z.leds))], fast=True)
+                    else:
+                        z.set_color(colour, fast=True)
                 if not zones:
                     d.set_color(colour)
         finally:
@@ -1281,8 +1287,9 @@ class OpenRgbGlow:
         finally:
             client.disconnect()
 
-    async def show(self, decision) -> None:
-        """The PC light's decision ({"hue", "sat", "brightness"} or {"off": why}) on the PC."""
+    async def show(self, decision, leds=None) -> None:
+        """The PC light's decision ({"hue", "sat", "brightness"} or {"off": why}) on the PC, with
+        the engine's LED by LED colours ({zone: {index: [r, g, b]}}) where it maps them."""
         conf = self.config()
         if not conf or not decision or time.monotonic() < self.retry_at:
             return
@@ -1294,9 +1301,12 @@ class OpenRgbGlow:
             r, g, b = colorsys.hsv_to_rgb((int(decision["hue"]) % 360) / 360, int(decision["sat"]) / 100, int(decision["brightness"]) / 100)
             rgb = (round(r * 255), round(g * 255), round(b * 255))
         try:
-            await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb), OPENRGB_TIMEOUT * 3)
+            await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb, leds), OPENRGB_TIMEOUT * 3)
             self.warned = None
-            LOG.info("PC glow: rgb %s", rgb)
+            if leds:
+                LOG.info("PC glow: %s", "; ".join(f"{z} {len(set(tuple(c) for c in v.values()))} colours" for z, v in leds.items()))
+            else:
+                LOG.info("PC glow: rgb %s", rgb)
         except ImportError:
             self.retry_at = time.monotonic() + 3600
             self._warn("openrgb-python is not installed (pip install openrgb-python)")
@@ -1793,7 +1803,7 @@ class AlbumLight:
                 LOG.info("Table light: %s colour not set: %s", name, exc)
 
         async def pc():
-            await self.pc.show(decisions.get(self.pc.name()))
+            await self.pc.show(decisions.get(self.pc.name()), out.get("pc"))
 
         async def strip():
             try:
