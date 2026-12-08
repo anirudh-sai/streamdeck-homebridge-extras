@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.10"
+ENGINE_VERSION = "1.13.1"
 
 LOG = logging.getLogger("glow")
 
@@ -45,8 +45,9 @@ def _cover_pixels_xy(data: bytes):
     return pastel_lift(_raw_cover_pixels(data))
 
 
-def _raw_cover_pixels(data: bytes):
+def _raw_cover_pixels(data: bytes, size: int = None):
     """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], through macOS sips (-> small BMP)."""
+    size = size or ALBUM_SIZE
     import subprocess
     import tempfile
 
@@ -55,7 +56,7 @@ def _raw_cover_pixels(data: bytes):
         out = Path(tmp) / "cover.bmp"
         src.write_bytes(data)
         subprocess.run(
-            ["/usr/bin/sips", "-s", "format", "bmp", "-z", str(ALBUM_SIZE), str(ALBUM_SIZE), str(src), "--out", str(out)],
+            ["/usr/bin/sips", "-s", "format", "bmp", "-z", str(size), str(size), str(src), "--out", str(out)],
             check=True, capture_output=True, timeout=10,
         )
         bmp = out.read_bytes()
@@ -2555,9 +2556,9 @@ PC_LAYOUT = {
     ],
     # The AIO (its fans and pump cap in parallel, 8 LEDs each): a circle around the whole cover.
     "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33, "turn": 0.0, "dir": 1}],
-    # The board: its 0x20 channel is the AORUS logo (one colour), from the cover's middle; the
-    # other onboard channels light nothing that shows (off).
-    "Motherboard": [{"start": 0, "leds": 1, "from": [0.5, 0.5], "to": [0.5, 0.5]}],
+    # The board (its 0x20 channel the AORUS logo) and the 12V header: off while the glow shows.
+    "Motherboard": [],
+    "12V RGB Strip": [],
 }
 PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their white blades wash the
                     # colour out (too light); the AIO stays full
@@ -2567,6 +2568,12 @@ PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cove
 PC_BALANCE = {}  # per zone (red, green, blue) channel scales, none now: the PC's own hue
                  # correction already serves the logo (its blue turned down made it greener than the fans)
 PC_NEAR_COVER = 40  # a place's hue this far from all the cover's and the desk's colours is noise (black)
+PC_DOT_SIZE = 128     # the cover read this fine for the fans' dots
+PC_DOTTED_DARK, PC_DOTTED_LIT = 0.6, 0.05  # a dotted cover: this much black, this much lit detail
+PC_DOT_WINDOW = 0.025  # .. this far around each fan LED's place
+PC_FAN_LIT = 0.3  # a fan LED lights where this share of its place has colour or light (else a dot off)
+PC_FAN_WINDOW = 0.04  # a fan LED reads this far around its place (finer than the AIO's, so dots show)
+PC_DOT_LIT = 1  # a fan keeps its LEDs over black off (dotted) while this many of its own are lit
 PC_AIO_MIN_SAT = 60  # the AIO's colours at least this saturated (else the cover's own)
 PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
@@ -2612,7 +2619,7 @@ def pc_places(layout: dict) -> list:
     return out
 
 
-def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None) -> dict:
+def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None, dark_out=None, fine=None) -> dict:
     """{zone: {LED index: [r, g, b]}}: each LED the cover's colour at its place (the cover's own
     hue, no LED correction). A black place takes the nearest lit LED's colour (on a dark cover,
     whose colour is only where it is, it stays off); a white place is white."""
@@ -2625,8 +2632,17 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None) ->
     w = PC_WINDOW
     got, dark = {}, []
     for zone, i, x, y in places:
+        w = PC_FAN_WINDOW if zone in PC_FANS else PC_WINDOW  # a fan's LEDs read finer (dots show)
         x0, x1, y0, y1 = x - w, x + w, y - w, y + w
-        if not leg_lit(pixels, x0, x1, y0, y1):
+        if zone in PC_FANS and fine:
+            # Whether a fan LED lights: the cover read finer just at its place (lines and dots
+            # of the art blur together at the glow's size).
+            f = PC_DOT_WINDOW
+            part = [p for p in fine if x - f <= p[0] < x + f and y - f <= p[1] < y + f]
+        else:
+            part = [p for p in pixels if x0 <= p[0] < x1 and y0 <= p[1] < y1]
+        lit_share = (sum(1 for p in part if p[4] >= LEG_MIN_V or p[3] * p[4] >= LEG_MIN_CHROMA) / len(part)) if part else 0
+        if lit_share < (PC_FAN_LIT if zone in PC_FANS else LEG_MIN_SHARE):
             dark.append((zone, i, x, y))
             continue
         c = map_colour(pixels, palette, x0, x1, y0, y1)
@@ -2661,6 +2677,8 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None) ->
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
+    if dark_out is not None:
+        dark_out.update((zone, i) for zone, i, _x, _y in dark)
     for zone, i, x, y in dark:
         if dark_cover:
             got[(zone, i)] = (x, y, [0, 0, 0])
@@ -2676,6 +2694,27 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None) ->
     for (zone, i), (_x, _y, rgb) in got.items():
         out.setdefault(zone, {})[i] = rgb
     return out
+
+
+def pc_dots(leds: dict, layout: dict, dark: set, dotted: bool = False) -> None:
+    """A fan partly over black art: its LEDs there off (dots and lines as the art has them). A fan
+    with none of its own lit keeps the nearest colour (not left dark): on a dotted cover (mostly
+    black with fine lit detail, text or stars) as every third LED, the cover's texture."""
+    for zone, parts in (layout or {}).items():
+        if zone not in PC_FANS:
+            continue
+        for part in parts or []:
+            if "at" not in part:
+                continue
+            n, start = int(part.get("leds", 0)), int(part.get("start", 0))
+            off = [start + i for i in range(n) if (zone, start + i) in dark]
+            if off and n - len(off) >= PC_DOT_LIT:
+                for i in off:
+                    leds[zone][i] = [0, 0, 0]
+            elif dotted and len(off) == n:
+                for k, i in enumerate(off):
+                    if k % 3:
+                        leds[zone][i] = [0, 0, 0]
 
 
 def pc_unmix(leds: dict, layout: dict) -> None:
@@ -2859,14 +2898,25 @@ def render(artwork: bytes, folder: Path) -> dict:
             # The colours the desk shows (as the cover's hues): a PC place far from all of them
             # is noise.
             shown = sorted({strip_seen(st[0]) for st in states if st[1] and st[2]})
-            leds = pc_leds(field, palette, layout, bool(spots or gaps), shown)
+            dark_places = set()
+            try:
+                fine = [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _raw_cover_pixels(artwork, PC_DOT_SIZE)]
+            except Exception:
+                fine = None
+            leds = pc_leds(field, palette, layout, bool(spots or gaps), shown, dark_places, fine)
             pc_unmix(leds, layout)
+            dotted = bool(fine) and sum(1 for p in fine if p[4] < MAP_DARK) >= PC_DOTTED_DARK * len(fine) and \
+                sum(1 for p in fine if p[4] >= LEG_MIN_V) >= PC_DOTTED_LIT * len(fine)
+            pc_dots(leds, layout, dark_places, dotted)
             if rainbow:
                 pc_rainbow(leds, layout, list(rainbow))
             leds = {z: ({i: [round(c * PC_FAN_LEVEL) for c in rgb] for i, rgb in v.items()} if z in PC_FANS else v)
                     for z, v in leds.items()}
             leds = {z: ({i: [round(c * k) for c, k in zip(rgb, PC_BALANCE[z])] for i, rgb in v.items()} if z in PC_BALANCE else v)
                     for z, v in leds.items()}
+            for zone, parts in layout.items():
+                if not parts:  # listed with nothing placed: off during the glow (the logo)
+                    leds[zone] = {0: [0, 0, 0]}
             pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
         LOG.info("PC LEDs not mapped: %s", exc)
