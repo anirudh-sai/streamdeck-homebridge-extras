@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.65.0"
+HELPER_VERSION = "1.65.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1143,7 +1143,7 @@ class SupplySpot:
 
 STRIP_SEGMENTS = 50  # the light strip's segments (numbered 0-49)
 ALBUM_HOLD_SECONDS = 30  # paused: the album colours stay this long, then the scene's look
-ALBUM_SETTLE_SECONDS = 0.3  # a new cover is used once it has stayed this long (skipping)
+ALBUM_SETTLE_SECONDS = 1.0  # a new cover is used once it has stayed this long (skipping)
 ALBUM_MIN_GAP_SECONDS = 1.0  # at most one change to the light this often
 ALBUM_SIZE = 48  # the cover is read at this size (pixels a side)
 ALBUM_DRIFT_SECONDS = 4  # the gradient's slow sway: one small step this often
