@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.7"
+ENGINE_VERSION = "1.12.8"
 
 LOG = logging.getLogger("glow")
 
@@ -2571,6 +2571,23 @@ PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mi
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
 
+# The PC's own hue correction (its fans, AIO and logo show teals bluer still than the room's
+# lights): screen hue -> hue to send, between these points.
+PC_HUES = [(100, 100), (132, 115), (160, 132), (175, 142), (190, 185), (205, 213), (230, 236), (250, 250)]
+
+
+def pc_hue(hue: float) -> int:
+    """A cover hue as the PC's LEDs should be sent it: reds near pink as red, teals drawn well
+    toward green (they read blue on these LEDs), sky blues deeper."""
+    h = hue % 360
+    if h >= 348 or h <= 10:
+        return 0
+    for (a0, b0), (a1, b1) in zip(PC_HUES, PC_HUES[1:]):
+        if a0 <= h <= a1:
+            return round(b0 + (b1 - b0) * (h - a0) / (a1 - a0)) % 360
+    return round(h) % 360
+
+
 def pc_places(layout: dict) -> list:
     """[(zone, LED index, x, y)] for every LED the layout places."""
     import math
@@ -2632,7 +2649,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             sat = 1.0 if zone in PC_FANS or zone == "Motherboard" else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
             # The LEDs' hue correction (the other lights' measured one): a teal reads blue on
             # them unless drawn toward green, a sky blue cyan unless drawn deeper.
-            r, g, b = colorsys.hsv_to_rgb(led_hue(hue) / 360, sat, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(pc_hue(hue) / 360, sat, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2643,7 +2660,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             near = min((v for v in got.values() if v[2] != [0, 0, 0]), key=lambda v: (v[0] - x) ** 2 + (v[1] - y) ** 2)
             got[(zone, i)] = (x, y, near[2])
         elif main is not None:
-            r, g, b = colorsys.hsv_to_rgb(led_hue(main["hue"]) / 360, 1.0, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(pc_hue(main["hue"]) / 360, 1.0, 1.0)
             got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
         else:
             got[(zone, i)] = (x, y, [255, 255, 255])
@@ -2702,7 +2719,7 @@ def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
                 a, b = hues[int(at) % len(hues)], hues[(int(at) + 1) % len(hues)]
                 d = ((b - a + 180) % 360) - 180
                 hue = (a + d * (at - int(at))) % 360
-                r, g, b_ = colorsys.hsv_to_rgb(led_hue(hue) / 360, 1.0, 1.0)
+                r, g, b_ = colorsys.hsv_to_rgb(pc_hue(hue) / 360, 1.0, 1.0)
                 leds.setdefault(zone, {})[start + i] = [round(r * 255), round(g * 255), round(b_ * 255)]
 
 
