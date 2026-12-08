@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.68.1"
+HELPER_VERSION = "1.68.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1271,6 +1271,7 @@ class OpenRgbGlow:
         # with the same name keeps running (each needs a name of its own).
         plugin.update()
         twins = sorted({e.name for e in plugin.effects if e.enabled})
+        self.stuck = set(twins)  # not stopped by name: the watch does not paint again for these
         if twins:
             self._warn("effects still running (another effect has the same name; give each its own "
                        "name in the Effects plugin): " + ", ".join(twins))
@@ -1383,7 +1384,11 @@ class OpenRgbGlow:
         client = self._connect(conf)
         try:
             plugin = self._effects_plugin(client)
-            return bool(plugin and any(e.enabled for e in plugin.effects))
+            stuck = getattr(self, "stuck", set())
+            on = [e.name for e in plugin.effects if e.enabled] if plugin else []
+            # A same-named second effect keeps running whatever is sent: only count it once more
+            # than were left running (a scene started one again).
+            return any(on.count(n) > (1 if n in stuck else 0) for n in set(on))
         finally:
             client.disconnect()
 
