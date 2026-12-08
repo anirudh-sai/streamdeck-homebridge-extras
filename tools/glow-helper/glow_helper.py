@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.3"
+ENGINE_VERSION = "1.12.4"
 
 LOG = logging.getLogger("glow")
 
@@ -2562,7 +2562,9 @@ PC_LAYOUT = {
 PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their white blades wash the
                     # colour out (too light); the AIO stays full
 PC_FANS = ("ARGB_V2_1", "ARGB_V2_3")
-PC_PINK_FROM, PC_PINK_NEAR = 300, 0  # on the fans a hue from 300 up to red is red, unless the cover has a pink
+PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cover has a pink
+PC_PALE_SAT = 60    # on a fan a colour paler than this is white (a pale red reads pink)
+PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
 
@@ -2618,13 +2620,15 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             # glow fading to white stays a gradient) and show no pink a cover does not have (a
             # deep crimson is red); the AIO its hue at full colour.
             hue = deep_blue(c) % 360
-            sat = 1.0
-            if zone in PC_FANS:
-                sat = min(100, c["sat"]) / 100
-                if PC_PINK_FROM <= hue < 360 - PC_PINK_NEAR and not any(
-                        p["sat"] > 0 and PC_PINK_FROM - 10 <= p["hue"] < 350 for p in palette):
-                    hue = 0
-            r, g, b = colorsys.hsv_to_rgb(hue / 360, sat, 1.0)
+            # No pink a cover does not have (a deep crimson is red), on the fans and the AIO.
+            if PC_PINK_FROM <= hue < 360 and not any(
+                    p["sat"] > 0 and PC_PINK_FROM - 10 <= p["hue"] < 350 for p in palette):
+                hue = 0
+            if zone in PC_FANS and c["sat"] < PC_PALE_SAT:
+                # A pale colour on a fan reads pink or white: a pale place is white.
+                got[(zone, i)] = (x, y, [255, 255, 255])
+                continue
+            r, g, b = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2643,6 +2647,30 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
     for (zone, i), (_x, _y, rgb) in got.items():
         out.setdefault(zone, {})[i] = rgb
     return out
+
+
+def pc_unmix(leds: dict, layout: dict) -> None:
+    """One fan's LEDs blend in its diffuser: white beside a colour reads pink. A fan mostly white
+    is all white, else its white LEDs take the nearest colour on its ring; the AIO (its fans and
+    pump cap each show all its LEDs) takes no white at all while it has a colour."""
+    white = [255, 255, 255]
+    for zone, parts in (layout or {}).items():
+        for part in parts or []:
+            if "at" not in part:
+                continue
+            n, start = int(part.get("leds", 0)), int(part.get("start", 0))
+            ring = [leds.get(zone, {}).get(start + i) for i in range(n)]
+            whites = [i for i, c in enumerate(ring) if c == white]
+            coloured = [i for i, c in enumerate(ring) if c and c != white and c != [0, 0, 0]]
+            if not whites or not coloured:
+                continue
+            if zone != "ARGB_V2_2" and len(whites) >= PC_WHITE_HALF * len([c for c in ring if c and c != [0, 0, 0]]):
+                for i in coloured:
+                    leds[zone][start + i] = list(white)
+                continue
+            for i in whites:
+                near = min(coloured, key=lambda j: min(abs(i - j), n - abs(i - j)))
+                leds[zone][start + i] = list(ring[near])
 
 
 def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
@@ -2794,6 +2822,7 @@ def render(artwork: bytes, folder: Path) -> dict:
         if isinstance(conf, dict) and conf.get("host"):
             layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
             leds = pc_leds(field, palette, layout, bool(spots or gaps))
+            pc_unmix(leds, layout)
             if rainbow:
                 pc_rainbow(leds, layout, list(rainbow))
             leds = {z: ({i: [round(c * PC_FAN_LEVEL) for c in rgb] for i, rgb in v.items()} if z in PC_FANS else v)
