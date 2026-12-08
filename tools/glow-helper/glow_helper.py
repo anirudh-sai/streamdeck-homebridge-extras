@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.11.4"
+ENGINE_VERSION = "1.12.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2562,6 +2562,7 @@ PC_LAYOUT = {
 PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their white blades wash the
                     # colour out (too light); the AIO stays full
 PC_FANS = ("ARGB_V2_1", "ARGB_V2_3")
+PC_WHITE_SHARE = 0.1  # white on the PC only when white is this much of the cover's colours
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
 
@@ -2599,6 +2600,9 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
     if not pixels or not places:
         return {}
     w = PC_WINDOW
+    # White only where white is one of the cover's colours (as on the strip); elsewhere a pale
+    # place takes the nearest colour, like a black one.
+    white_ok = any(c["sat"] == 0 and c["weight"] >= PC_WHITE_SHARE for c in palette)
     got, dark = {}, []
     for zone, i, x, y in places:
         x0, x1, y0, y1 = x - w, x + w, y - w, y + w
@@ -2607,11 +2611,20 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             continue
         c = map_colour(pixels, palette, x0, x1, y0, y1)
         if c.get("empty") or not c.get("sat"):
+            if not white_ok:
+                dark.append((zone, i, x, y))
+                continue
             rgb = [255, 255, 255]
         else:
             # Full colour: the fans' white diffusers wash a pale colour out to white (only a
             # white or grey place is white).
-            r, g, b = colorsys.hsv_to_rgb((deep_blue(c) % 360) / 360, 1.0, 1.0)
+            # The strip's own values for this colour (its translator): the PC's LEDs then show
+            # the colour the desk does.
+            hue = deep_blue(c) % 360
+            own = [p["hue"] for p in palette if p["sat"] > 0]
+            if own:  # snapped to the nearest of the cover's colours, as the strip's are
+                hue = min(own, key=lambda h: min(abs(h - hue), 360 - abs(h - hue)))
+            r, g, b = colorsys.hsv_to_rgb(strip_translate(hue) / 360, 1.0, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2622,7 +2635,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             near = min((v for v in got.values() if v[2] != [0, 0, 0]), key=lambda v: (v[0] - x) ** 2 + (v[1] - y) ** 2)
             got[(zone, i)] = (x, y, near[2])
         elif main is not None:
-            r, g, b = colorsys.hsv_to_rgb(main["hue"] / 360, 1.0, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(strip_translate(main["hue"]) / 360, 1.0, 1.0)
             got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
         else:
             got[(zone, i)] = (x, y, [255, 255, 255])
@@ -2657,7 +2670,7 @@ def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
                 a, b = hues[int(at) % len(hues)], hues[(int(at) + 1) % len(hues)]
                 d = ((b - a + 180) % 360) - 180
                 hue = (a + d * (at - int(at))) % 360
-                r, g, b_ = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
+                r, g, b_ = colorsys.hsv_to_rgb(strip_translate(hue) / 360, 1.0, 1.0)
                 leds.setdefault(zone, {})[start + i] = [round(r * 255), round(g * 255), round(b_ * 255)]
 
 
