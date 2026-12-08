@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.10.5"
+ENGINE_VERSION = "1.11.0"
 
 LOG = logging.getLogger("glow")
 
@@ -2628,6 +2628,35 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
     return out
 
 
+def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
+    """A rainbow cover (a prism's spectrum): the AIO and every fan the cover lights show its
+    rainbow around their ring, red at the top and on round clockwise as seen (like the desk's
+    between the TV's legs, left to right); a fan the cover leaves dark stays off."""
+    import colorsys
+    import math
+
+    if not hues:
+        return
+    hues = [h % 360 for h in hues]
+    for zone, parts in (layout or {}).items():
+        for part in parts or []:
+            if "at" not in part:
+                continue
+            n, start = int(part.get("leds", 0)), int(part.get("start", 0))
+            mine = [leds.get(zone, {}).get(start + i) for i in range(n)]
+            if zone != "ARGB_V2_2" and not any(c and c != [0, 0, 0] for c in mine):
+                continue
+            for i in range(n):
+                # Where this LED sits round the ring (0 the top, clockwise as seen).
+                turn = (float(part.get("turn", 0)) + int(part.get("dir", 1)) * i / max(1, n)) % 1.0
+                at = turn * len(hues)
+                a, b = hues[int(at) % len(hues)], hues[(int(at) + 1) % len(hues)]
+                d = ((b - a + 180) % 360) - 180
+                hue = (a + d * (at - int(at))) % 360
+                r, g, b_ = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
+                leds.setdefault(zone, {})[start + i] = [round(r * 255), round(g * 255), round(b_ * 255)]
+
+
 def render(artwork: bytes, folder: Path) -> dict:
     """Everything the helper needs for one cover."""
     desk_file = Desk(folder)
@@ -2748,6 +2777,8 @@ def render(artwork: bytes, folder: Path) -> dict:
         if isinstance(conf, dict) and conf.get("host"):
             layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
             leds = pc_leds(field, palette, layout, bool(spots or gaps))
+            if rainbow:
+                pc_rainbow(leds, layout, list(rainbow))
             pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
         LOG.info("PC LEDs not mapped: %s", exc)
