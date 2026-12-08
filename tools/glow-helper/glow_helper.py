@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.4"
+ENGINE_VERSION = "1.12.5"
 
 LOG = logging.getLogger("glow")
 
@@ -2562,8 +2562,9 @@ PC_LAYOUT = {
 PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their white blades wash the
                     # colour out (too light); the AIO stays full
 PC_FANS = ("ARGB_V2_1", "ARGB_V2_3")
+STRIP_PINK_FROM = 330  # a strip crimson (330 up to red, the translator's pink) is red unless the cover has a pink
 PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cover has a pink
-PC_PALE_SAT = 60    # on a fan a colour paler than this is white (a pale red reads pink)
+PC_AIO_MIN_SAT = 60  # the AIO's colours at least this saturated (else the cover's own)
 PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
@@ -2624,11 +2625,10 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             if PC_PINK_FROM <= hue < 360 and not any(
                     p["sat"] > 0 and PC_PINK_FROM - 10 <= p["hue"] < 350 for p in palette):
                 hue = 0
-            if zone in PC_FANS and c["sat"] < PC_PALE_SAT:
-                # A pale colour on a fan reads pink or white: a pale place is white.
-                got[(zone, i)] = (x, y, [255, 255, 255])
-                continue
-            r, g, b = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
+            # The fans full colour (their white blades wash a paler one out); the AIO keeps some
+            # of the cover's paleness, as the desk's segments do (a pure mint reads dark on it).
+            sat = 1.0 if zone in PC_FANS else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
+            r, g, b = colorsys.hsv_to_rgb(hue / 360, sat, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2781,6 +2781,12 @@ def render(artwork: bytes, folder: Path) -> dict:
         if drawn:
             states, gaps = drawn, drawn
             pinned = (pinned or []) + [{"place": "tvstands (rainbow)", "hue": h} for h in rainbow]
+    # No pink on the strip a cover does not have: a crimson (a red stripe) the translator turns
+    # pink shows as the cover's red.
+    if states and not any(c["sat"] > 0 and STRIP_PINK_FROM - 10 <= c["hue"] < 350 for c in palette):
+        reds = [c for c in palette if c["sat"] > 0 and (c["hue"] >= 350 or c["hue"] < 30)]
+        red = strip_translate(reds[0]["hue"]) if reds else 0
+        states = [[red] + list(st[1:]) if st[2] and st[1] and STRIP_PINK_FROM <= st[0] < 350 else st for st in states]
     lights = {}
     if states:
         for name, rank, band, level, translator in desk_file.extras():
