@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.9"
+ENGINE_VERSION = "1.12.10"
 
 LOG = logging.getLogger("glow")
 
@@ -2566,6 +2566,7 @@ STRIP_PINK_FROM = 330  # a strip crimson (330 up to red, the translator's pink) 
 PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cover has a pink
 PC_BALANCE = {}  # per zone (red, green, blue) channel scales, none now: the PC's own hue
                  # correction already serves the logo (its blue turned down made it greener than the fans)
+PC_NEAR_COVER = 40  # a place's hue this far from all the cover's and the desk's colours is noise (black)
 PC_AIO_MIN_SAT = 60  # the AIO's colours at least this saturated (else the cover's own)
 PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
@@ -2611,7 +2612,7 @@ def pc_places(layout: dict) -> list:
     return out
 
 
-def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
+def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None) -> dict:
     """{zone: {LED index: [r, g, b]}}: each LED the cover's colour at its place (the cover's own
     hue, no LED correction). A black place takes the nearest lit LED's colour (on a dark cover,
     whose colour is only where it is, it stays off); a white place is white."""
@@ -2629,6 +2630,13 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             dark.append((zone, i, x, y))
             continue
         c = map_colour(pixels, palette, x0, x1, y0, y1)
+        own = [p["hue"] for p in palette if p["sat"] > 0] + list(shown or [])
+        if c.get("sat") and not c.get("empty") and own and min(
+                min(abs(c["hue"] - h), 360 - abs(c["hue"] - h)) for h in own) > PC_NEAR_COVER:
+            # Not near any of the cover's colours (dark specks in a black cover read a deep
+            # crimson): taken as black, so it takes the nearest real colour.
+            dark.append((zone, i, x, y))
+            continue
         if c.get("empty") or not c.get("sat"):
             rgb = [255, 255, 255]  # a white part of the cover
         else:
@@ -2848,7 +2856,10 @@ def render(artwork: bytes, folder: Path) -> dict:
         conf = json.loads(desk_file.extra_file.read_text()).get("openrgb")
         if isinstance(conf, dict) and conf.get("host"):
             layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
-            leds = pc_leds(field, palette, layout, bool(spots or gaps))
+            # The colours the desk shows (as the cover's hues): a PC place far from all of them
+            # is noise.
+            shown = sorted({strip_seen(st[0]) for st in states if st[1] and st[2]})
+            leds = pc_leds(field, palette, layout, bool(spots or gaps), shown)
             pc_unmix(leds, layout)
             if rainbow:
                 pc_rainbow(leds, layout, list(rainbow))
