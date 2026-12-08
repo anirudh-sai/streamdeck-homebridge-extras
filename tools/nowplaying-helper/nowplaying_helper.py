@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.67.0"
+HELPER_VERSION = "1.67.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1175,8 +1175,8 @@ class OpenRgbGlow:
     """The PC's RGB (OpenRGB's SDK server) taking the album glow's colour for the PC light.
 
     album-lights.json: {"openrgb": {"host": "<PC address>", "port": 6742, "name": "PC",
-    "devices": ["corsair", ..], "profile": "<OpenRGB profile>"}} (profile: loaded to put the PC
-    back; without it, each zone's colours from before the glow, kept in pc-look.json) (name: the light's name in "extra", default PC; devices: only
+    "devices": ["corsair", ..]}}; put back afterwards: each zone's colours from before the glow
+    (kept in pc-look.json; loading an OpenRGB profile over the network changes nothing) (name: the light's name in "extra", default PC; devices: only
     those whose name contains one of these, default all) and an "extra" entry with that name
     (with "translator": "screen" for the cover's own hue). Needs `pip install openrgb-python`
     in the helper's Python. Its look before the glow is put back afterwards.
@@ -1267,9 +1267,6 @@ class OpenRgbGlow:
 
         client = self._connect(conf)
         try:
-            if conf.get("profile"):
-                client.load_profile(str(conf["profile"]))
-                return
             for d in self._devices(client, conf):
                 before = next((s for s in self.saved or [] if s[0] == d.name), None)
                 if before is None:
@@ -1323,7 +1320,7 @@ class OpenRgbGlow:
             await asyncio.wait_for(asyncio.to_thread(self._put_back, conf), OPENRGB_TIMEOUT * 3)
             self.saved = None
             self._keep_look()
-            LOG.info("PC glow: put back%s", f" (profile {conf['profile']})" if conf.get("profile") else "")
+            LOG.info("PC glow: put back")
         except Exception as exc:
             self.saved = None  # no retry loop: the PC is a side light
             self._keep_look()
