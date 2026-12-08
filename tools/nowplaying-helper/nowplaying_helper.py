@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.67.2"
+HELPER_VERSION = "1.68.1"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1168,6 +1168,7 @@ ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow
 
 
 OPENRGB_TIMEOUT = 3  # seconds to reach the PC's OpenRGB server (it is not there while the PC sleeps)
+OPENRGB_WATCH_SECONDS = 10  # while the glow shows: how often to look for an effect started over it
 OPENRGB_RETRY_SECONDS = 30  # after it did not answer, wait this long before trying again
 
 
@@ -1175,11 +1176,13 @@ class OpenRgbGlow:
     """The PC's RGB (OpenRGB's SDK server) taking the album glow's colour for the PC light.
 
     album-lights.json: {"openrgb": {"host": "<PC address>", "port": 6742, "name": "PC",
-    "devices": ["corsair", ..]}}; put back afterwards: each zone's colours from before the glow
-    (kept in pc-look.json; loading an OpenRGB profile over the network changes nothing) (name: the light's name in "extra", default PC; devices: only
+    "devices": ["corsair", ..]}} (name: the light's name in "extra", default PC; devices: only
     those whose name contains one of these, default all) and an "extra" entry with that name
     (with "translator": "screen" for the cover's own hue). Needs `pip install openrgb-python`
-    in the helper's Python. Its look before the glow is put back afterwards.
+    in the helper's Python. Effects running in OpenRGB's Effects plugin are stopped while the
+    glow shows (they would paint over it; a scene can start them again, so it is checked) and
+    started again afterwards; each zone's colours from before the glow are put back too (kept in
+    pc-look.json; loading an OpenRGB profile over the network changes nothing).
     """
 
     def __init__(self, extra_file: Path) -> None:
@@ -1188,6 +1191,13 @@ class OpenRgbGlow:
         self.saved = self._load_look()  # [(device name, active mode index, {zone: colours})] before the glow
         self.retry_at = 0.0
         self.warned = None  # the last problem logged (so it is logged once)
+        self.effects_file = extra_file.parent / "pc-effects.json"  # effects the glow stopped
+        try:
+            self.stopped = list(json.loads(self.effects_file.read_text()))
+        except (OSError, ValueError, TypeError):
+            self.stopped = []
+        self.last = None  # (rgb, leds) last painted, to paint again over an effect
+        self.watched_at = 0.0
 
     def config(self):
         try:
@@ -1229,11 +1239,57 @@ class OpenRgbGlow:
 
         return OpenRGBClient(address=str(conf["host"]), port=int(conf.get("port", 6742)), name="Now Playing helper")
 
+    def _keep_stopped(self) -> None:
+        try:
+            if self.stopped:
+                self.effects_file.write_text(json.dumps(self.stopped))
+            else:
+                self.effects_file.unlink(missing_ok=True)
+        except OSError as exc:
+            LOG.debug("PC glow: stopped effects not kept: %s", exc)
+
+    @staticmethod
+    def _effects_plugin(client):
+        for plugin in getattr(client, "plugins", None) or []:
+            if hasattr(plugin, "effects") and hasattr(plugin, "stop_effect"):
+                plugin.update()
+                return plugin
+        return None
+
+    def _stop_effects(self, client) -> list:
+        """Stops the Effects plugin's running effects (they paint over the glow); their names."""
+        plugin = self._effects_plugin(client)
+        if plugin is None:
+            return []
+        running = []
+        for e in plugin.effects:
+            if e.enabled and e.name not in running:
+                running.append(e.name)
+        for name in running:
+            plugin.stop_effect(name)
+        # The plugin stops an effect by its name, only the first of that name: a second effect
+        # with the same name keeps running (each needs a name of its own).
+        plugin.update()
+        twins = sorted({e.name for e in plugin.effects if e.enabled})
+        if twins:
+            self._warn("effects still running (another effect has the same name; give each its own "
+                       "name in the Effects plugin): " + ", ".join(twins))
+        if running:
+            self.stopped = self.stopped + [n for n in running if n not in self.stopped]
+            self._keep_stopped()
+        return running
+
     def _paint(self, conf: dict, rgb: tuple, leds=None) -> None:
         from openrgb.utils import RGBColor
 
         client = self._connect(conf)
         try:
+            try:
+                running = self._stop_effects(client)
+                if running:
+                    LOG.info("PC glow: effects stopped for the glow: %s", ", ".join(running))
+            except Exception as exc:
+                LOG.info("PC glow: effects not checked: %s", exc)
             devices = self._devices(client, conf)
             if self.saved is None:
                 self.saved = [(d.name, d.active_mode, {z.name: [(c.red, c.green, c.blue) for c in z.colors] for z in d.zones})
@@ -1281,6 +1337,16 @@ class OpenRgbGlow:
                                 z.set_colors([RGBColor(*c) for c in colours], fast=True)
                 except Exception as exc:
                     LOG.info("PC glow: %s not put back: %s", d.name, exc)
+            if self.stopped:
+                try:
+                    plugin = self._effects_plugin(client)
+                    for name in self.stopped:
+                        plugin.start_effect(name)
+                    LOG.info("PC glow: effects started again: %s", ", ".join(self.stopped))
+                except Exception as exc:
+                    LOG.info("PC glow: effects not started again: %s", exc)
+                self.stopped = []
+                self._keep_stopped()
         finally:
             client.disconnect()
 
@@ -1299,6 +1365,8 @@ class OpenRgbGlow:
             rgb = (round(r * 255), round(g * 255), round(b * 255))
         try:
             await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb, leds), OPENRGB_TIMEOUT * 3)
+            self.last = (rgb, leds)
+            self.watched_at = time.monotonic()
             self.warned = None
             if leds:
                 LOG.info("PC glow: %s", "; ".join(f"{z} {len(set(tuple(c) for c in v.values()))} colours" for z, v in leds.items()))
@@ -1311,10 +1379,39 @@ class OpenRgbGlow:
             self.retry_at = time.monotonic() + OPENRGB_RETRY_SECONDS
             self._warn(f"OpenRGB at {conf['host']} not reached ({exc or type(exc).__name__}); the PC keeps its look")
 
+    def _effect_running(self, conf: dict) -> bool:
+        client = self._connect(conf)
+        try:
+            plugin = self._effects_plugin(client)
+            return bool(plugin and any(e.enabled for e in plugin.effects))
+        finally:
+            client.disconnect()
+
+    async def watch(self) -> None:
+        """While the glow shows: an effect started since (a scene starts one) is stopped and the
+        glow painted again (checked every OPENRGB_WATCH_SECONDS)."""
+        conf = self.config()
+        now = time.monotonic()
+        if not conf or self.last is None or now < self.retry_at or now - self.watched_at < OPENRGB_WATCH_SECONDS:
+            return
+        self.watched_at = now
+        try:
+            running = await asyncio.wait_for(asyncio.to_thread(self._effect_running, conf), OPENRGB_TIMEOUT * 2)
+        except Exception:
+            return  # the PC asleep: the next paint tries again
+        if running:
+            LOG.info("PC glow: an effect started over the glow: stopping it, the glow again")
+            rgb, leds = self.last
+            try:
+                await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb, leds), OPENRGB_TIMEOUT * 3)
+            except Exception as exc:
+                LOG.info("PC glow: not painted again: %s", exc)
+
     async def hand_back(self) -> None:
         """The PC's lighting as it was before the glow."""
         conf, saved = self.config(), self.saved
-        if not conf or saved is None:
+        self.last = None
+        if not conf or (saved is None and not self.stopped):
             return
         try:
             await asyncio.wait_for(asyncio.to_thread(self._put_back, conf), OPENRGB_TIMEOUT * 3)
@@ -1716,6 +1813,7 @@ class AlbumLight:
             self.cover_seen, self.cover_since = cover, now
         if cover == self.applied and self.active:
             await self._check_engine(now)
+            await self.pc.watch()
             return
         if now - self.cover_since < ALBUM_SETTLE_SECONDS:
             self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
