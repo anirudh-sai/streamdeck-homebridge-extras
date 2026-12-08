@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.10.3"
+ENGINE_VERSION = "1.10.4"
 
 LOG = logging.getLogger("glow")
 
@@ -2606,7 +2606,9 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
         if c.get("empty") or not c.get("sat"):
             rgb = [255, 255, 255]
         else:
-            r, g, b = colorsys.hsv_to_rgb((deep_blue(c) % 360) / 360, min(100, c["sat"]) / 100, 1.0)
+            # Full colour: the fans' white diffusers wash a pale colour out to white (only a
+            # white or grey place is white).
+            r, g, b = colorsys.hsv_to_rgb((deep_blue(c) % 360) / 360, 1.0, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2617,7 +2619,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             near = min((v for v in got.values() if v[2] != [0, 0, 0]), key=lambda v: (v[0] - x) ** 2 + (v[1] - y) ** 2)
             got[(zone, i)] = (x, y, near[2])
         elif main is not None:
-            r, g, b = colorsys.hsv_to_rgb(main["hue"] / 360, min(100, main["sat"]) / 100, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(main["hue"] / 360, 1.0, 1.0)
             got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
         else:
             got[(zone, i)] = (x, y, [255, 255, 255])
