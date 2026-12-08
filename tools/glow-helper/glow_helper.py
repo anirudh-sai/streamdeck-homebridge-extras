@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.6"
+ENGINE_VERSION = "1.12.7"
 
 LOG = logging.getLogger("glow")
 
@@ -2630,7 +2630,9 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             # The fans full colour (their white blades wash a paler one out); the AIO keeps some
             # of the cover's paleness, as the desk's segments do (a pure mint reads dark on it).
             sat = 1.0 if zone in PC_FANS or zone == "Motherboard" else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
-            r, g, b = colorsys.hsv_to_rgb(hue / 360, sat, 1.0)
+            # The LEDs' hue correction (the other lights' measured one): a teal reads blue on
+            # them unless drawn toward green, a sky blue cyan unless drawn deeper.
+            r, g, b = colorsys.hsv_to_rgb(led_hue(hue) / 360, sat, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
     main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
@@ -2641,7 +2643,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
             near = min((v for v in got.values() if v[2] != [0, 0, 0]), key=lambda v: (v[0] - x) ** 2 + (v[1] - y) ** 2)
             got[(zone, i)] = (x, y, near[2])
         elif main is not None:
-            r, g, b = colorsys.hsv_to_rgb(main["hue"] / 360, 1.0, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(led_hue(main["hue"]) / 360, 1.0, 1.0)
             got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
         else:
             got[(zone, i)] = (x, y, [255, 255, 255])
@@ -2700,7 +2702,7 @@ def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
                 a, b = hues[int(at) % len(hues)], hues[(int(at) + 1) % len(hues)]
                 d = ((b - a + 180) % 360) - 180
                 hue = (a + d * (at - int(at))) % 360
-                r, g, b_ = colorsys.hsv_to_rgb(hue / 360, 1.0, 1.0)
+                r, g, b_ = colorsys.hsv_to_rgb(led_hue(hue) / 360, 1.0, 1.0)
                 leds.setdefault(zone, {})[start + i] = [round(r * 255), round(g * 255), round(b_ * 255)]
 
 
