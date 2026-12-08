@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.5"
+ENGINE_VERSION = "1.12.6"
 
 LOG = logging.getLogger("glow")
 
@@ -2564,6 +2564,8 @@ PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their whit
 PC_FANS = ("ARGB_V2_1", "ARGB_V2_3")
 STRIP_PINK_FROM = 330  # a strip crimson (330 up to red, the translator's pink) is red unless the cover has a pink
 PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cover has a pink
+PC_BALANCE = {"Motherboard": (1.0, 1.0, 0.65)}  # per zone (red, green, blue): the AORUS logo's
+                                                # blue is strong (its white looked blue)
 PC_AIO_MIN_SAT = 60  # the AIO's colours at least this saturated (else the cover's own)
 PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
@@ -2627,7 +2629,7 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool) -> dict:
                 hue = 0
             # The fans full colour (their white blades wash a paler one out); the AIO keeps some
             # of the cover's paleness, as the desk's segments do (a pure mint reads dark on it).
-            sat = 1.0 if zone in PC_FANS else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
+            sat = 1.0 if zone in PC_FANS or zone == "Motherboard" else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
             r, g, b = colorsys.hsv_to_rgb(hue / 360, sat, 1.0)
             rgb = [round(r * 255), round(g * 255), round(b * 255)]
         got[(zone, i)] = (x, y, rgb)
@@ -2832,6 +2834,8 @@ def render(artwork: bytes, folder: Path) -> dict:
             if rainbow:
                 pc_rainbow(leds, layout, list(rainbow))
             leds = {z: ({i: [round(c * PC_FAN_LEVEL) for c in rgb] for i, rgb in v.items()} if z in PC_FANS else v)
+                    for z, v in leds.items()}
+            leds = {z: ({i: [round(c * k) for c, k in zip(rgb, PC_BALANCE[z])] for i, rgb in v.items()} if z in PC_BALANCE else v)
                     for z, v in leds.items()}
             pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
