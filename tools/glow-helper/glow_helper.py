@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.10.1"
+ENGINE_VERSION = "1.10.2"
 
 LOG = logging.getLogger("glow")
 
@@ -2538,20 +2538,22 @@ def fold_warm_pixels(field, palette):
 PC_LAYOUT = {
     # The intake fans (12 LEDs each): the cover's right edge. Chained from the bottom fan up
     # (seen in the calibration photo: 1st bottom, 2nd middle, 3rd top).
+    # Each ring: LED 0 at "turn" (0 the top, 0.25 the right ..), counting clockwise as seen
+    # (the direction test: intake LED 0 at about 7 o'clock, bottom fans at the back, the AIO at 3).
     "ARGB_V2_1": [
-        {"start": 0, "leds": 12, "at": [0.92, 5 / 6], "r": 0.08},
-        {"start": 12, "leds": 12, "at": [0.92, 0.5], "r": 0.08},
-        {"start": 24, "leds": 12, "at": [0.92, 1 / 6], "r": 0.08},
+        {"start": 0, "leds": 12, "at": [0.92, 5 / 6], "r": 0.08, "turn": 7 / 12},
+        {"start": 12, "leds": 12, "at": [0.92, 0.5], "r": 0.08, "turn": 7 / 12},
+        {"start": 24, "leds": 12, "at": [0.92, 1 / 6], "r": 0.08, "turn": 7 / 12},
     ],
     # The bottom fans (12 LEDs each): the cover's bottom edge, left to right as seen. Chained
     # middle first, then the left, then the right (the calibration photo).
     "ARGB_V2_3": [
-        {"start": 0, "leds": 12, "at": [0.5, 0.92], "r": 0.08},
-        {"start": 12, "leds": 12, "at": [1 / 6, 0.92], "r": 0.08},
-        {"start": 24, "leds": 12, "at": [5 / 6, 0.92], "r": 0.08},
+        {"start": 0, "leds": 12, "at": [0.5, 0.92], "r": 0.08, "turn": 0},
+        {"start": 12, "leds": 12, "at": [1 / 6, 0.92], "r": 0.08, "turn": 0},
+        {"start": 24, "leds": 12, "at": [5 / 6, 0.92], "r": 0.08, "turn": 0},
     ],
     # The AIO (its fans and pump cap in parallel, 8 LEDs each): a circle around the whole cover.
-    "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33}],
+    "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33, "turn": 0.25, "dir": 1}],
     "Motherboard": [{"start": 0, "leds": 7, "from": [0.5, 0.5], "to": [0.5, 0.5]}],  # one light: the middle
 }
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
