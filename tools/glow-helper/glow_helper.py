@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.12.8"
+ENGINE_VERSION = "1.12.9"
 
 LOG = logging.getLogger("glow")
 
@@ -2564,8 +2564,8 @@ PC_FAN_LEVEL = 0.6  # the intake and bottom fans' brightness: at full their whit
 PC_FANS = ("ARGB_V2_1", "ARGB_V2_3")
 STRIP_PINK_FROM = 330  # a strip crimson (330 up to red, the translator's pink) is red unless the cover has a pink
 PC_PINK_FROM = 300  # a hue from 300 up to red is red on the PC, unless the cover has a pink
-PC_BALANCE = {"Motherboard": (1.0, 1.0, 0.65)}  # per zone (red, green, blue): the AORUS logo's
-                                                # blue is strong (its white looked blue)
+PC_BALANCE = {}  # per zone (red, green, blue) channel scales, none now: the PC's own hue
+                 # correction already serves the logo (its blue turned down made it greener than the fans)
 PC_AIO_MIN_SAT = 60  # the AIO's colours at least this saturated (else the cover's own)
 PC_WHITE_HALF = 0.5  # a fan this much white is all white (white and a colour mix to pink in it)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
