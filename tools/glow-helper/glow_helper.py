@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.11.0"
+ENGINE_VERSION = "1.11.1"
 
 LOG = logging.getLogger("glow")
 
@@ -2558,6 +2558,8 @@ PC_LAYOUT = {
     # other onboard channels light nothing that shows (off).
     "Motherboard": [{"start": 0, "leds": 1, "from": [0.5, 0.5], "to": [0.5, 0.5]}],
 }
+PC_GAMMA = 2.2  # the PC's LEDs show a value as it is: mixed colours (orange, yellow, pink) are
+                # sent gamma-corrected so they look like the strip's (orange not yellowish white)
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
 
@@ -2779,6 +2781,7 @@ def render(artwork: bytes, folder: Path) -> dict:
             leds = pc_leds(field, palette, layout, bool(spots or gaps))
             if rainbow:
                 pc_rainbow(leds, layout, list(rainbow))
+            leds = {z: {i: [round(255 * (c / 255) ** PC_GAMMA) for c in rgb] for i, rgb in v.items()} for z, v in leds.items()}
             pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
         LOG.info("PC LEDs not mapped: %s", exc)
