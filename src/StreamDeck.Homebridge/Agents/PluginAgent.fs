@@ -3404,6 +3404,13 @@ let private sensorWatch
         let sceneDialShown =
             state.sceneActions
             |> Map.exists(fun c a -> c <> context && a.IsEncoder)
+            // (or a Sensors dial resting on its scene page: the Smart Panel's scene dial)
+            || state.energyActions
+               |> Map.exists(fun c a ->
+                   c <> context
+                   && a.IsEncoder
+                   && a.Setting.SensorList.IsSome
+                   && sensorChosenPanel c = "scene")
 
         sensorNews context "scene" "scene" (seen + failed + autoOn) (fun _ _ -> not sceneDialShown)
     | None -> ()

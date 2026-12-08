@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.10.0] - 2026-12-08
+
+- Sensor panel: no scene popup also when the Smart Panel's scene dial (a sensor dial resting on the scene) shows the scene
+
 ## [1.50.9.0] - 2026-12-08
 
 - Sensor panel: no longer jumps to the scene page on a scene change while a scene dial already shows the scene on the dial strip
