@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.50.9.0] - 2026-12-08
+
+- Sensor panel: no longer jumps to the scene page on a scene change while a scene dial already shows the scene on the dial strip
+- Helper: the album glow reaches all lights at once (about a second after the song settles); an OpenRGB PC can follow the glow LED by LED (fans, AIO, board), only while the PC is on (read from its plug's power)
+- Glow helper: colours closer to the cover on LEDs (teals, pinks and reds), dark specks no longer read as red, fan LEDs follow dots and lines in the art
+
 ## [1.50.8.0] - 2026-12-07
 
 - Scene picker: Reset scene logic also while Scene is set is off (last in the list); while Executing is on the list still changes to Album glow, Reset scene and Reset scene logic

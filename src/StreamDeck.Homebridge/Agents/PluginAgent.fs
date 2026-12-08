@@ -3399,7 +3399,13 @@ let private sensorWatch
         // switch) as the screen shows it.
         let failed = if sceneFailed state context then "|fail" else ""
         let autoOn = "|auto:" + SceneStatus.autoOnOf state.characteristics cfg
-        sensorNews context "scene" "scene" (seen + failed + autoOn) (fun _ _ -> true)
+        // No scene popup while a scene dial already shows it on the dial strip (a Scene Status
+        // or Scene Controller dial, a Smart Panel's included).
+        let sceneDialShown =
+            state.sceneActions
+            |> Map.exists(fun c a -> c <> context && a.IsEncoder)
+
+        sensorNews context "scene" "scene" (seen + failed + autoOn) (fun _ _ -> not sceneDialShown)
     | None -> ()
 
 let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
