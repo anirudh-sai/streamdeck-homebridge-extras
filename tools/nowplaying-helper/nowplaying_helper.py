@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.68.2"
+HELPER_VERSION = "1.69.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1167,6 +1167,7 @@ EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of ful
 ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow: full (segments dim only for effects)
 
 
+PC_ON_WATTS = 30  # the PC's plug drawing this much: the PC is on (less: shut down or asleep)
 OPENRGB_TIMEOUT = 3  # seconds to reach the PC's OpenRGB server (it is not there while the PC sleeps)
 OPENRGB_WATCH_SECONDS = 10  # while the glow shows: how often to look for an effect started over it
 OPENRGB_RETRY_SECONDS = 30  # after it did not answer, wait this long before trying again
@@ -1198,6 +1199,10 @@ class OpenRgbGlow:
             self.stopped = []
         self.last = None  # (rgb, leds) last painted, to paint again over an effect
         self.watched_at = 0.0
+        self.last_decision = None
+        self.pending = None  # (decision, leds) not sent while the PC was off: sent once it is on
+        self.power = None  # async () -> True / False / None: the PC on, from its plug's watts
+        self.was_on = None
 
     def config(self):
         try:
@@ -1351,11 +1356,32 @@ class OpenRgbGlow:
         finally:
             client.disconnect()
 
+    async def _on(self):
+        """Whether the PC is on (its plug, "power" in the openrgb settings; None: unknown)."""
+        if self.power is None:
+            return None
+        try:
+            on = await self.power()
+        except Exception:
+            return None
+        if on is not None and on != self.was_on:
+            LOG.info("PC glow: the PC is %s", "on" if on else "off (nothing sent to it)")
+            self.was_on = on
+        return on
+
     async def show(self, decision, leds=None) -> None:
         """The PC light's decision ({"hue", "sat", "brightness"} or {"off": why}) on the PC, with
-        the engine's LED by LED colours ({zone: {index: [r, g, b]}}) where it maps them."""
+        the engine's LED by LED colours ({zone: {index: [r, g, b]}}) where it maps them. Nothing
+        is sent while the PC is off: it is sent once the PC is on (watch)."""
         conf = self.config()
-        if not conf or not decision or time.monotonic() < self.retry_at:
+        if not conf or not decision:
+            return
+        if await self._on() is False:
+            self.pending, self.last = (decision, leds), None
+            self.watched_at = time.monotonic()
+            return
+        self.pending = None
+        if time.monotonic() < self.retry_at:
             return
         if "off" in decision:
             rgb = (0, 0, 0)
@@ -1367,6 +1393,7 @@ class OpenRgbGlow:
         try:
             await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb, leds), OPENRGB_TIMEOUT * 3)
             self.last = (rgb, leds)
+            self.last_decision = (decision, leds)
             self.watched_at = time.monotonic()
             self.warned = None
             if leds:
@@ -1397,9 +1424,22 @@ class OpenRgbGlow:
         glow painted again (checked every OPENRGB_WATCH_SECONDS)."""
         conf = self.config()
         now = time.monotonic()
-        if not conf or self.last is None or now < self.retry_at or now - self.watched_at < OPENRGB_WATCH_SECONDS:
+        if not conf or now - self.watched_at < OPENRGB_WATCH_SECONDS:
+            return
+        if self.pending is not None:
+            # The glow not sent while the PC was off: sent now it is on.
+            self.watched_at = now
+            if await self._on() is not False:
+                decision, leds = self.pending
+                self.retry_at = 0.0
+                await self.show(decision, leds)
+            return
+        if self.last is None or now < self.retry_at:
             return
         self.watched_at = now
+        if await self._on() is False:
+            self.pending, self.last = self.last_decision, None  # off now: sent again once it is on
+            return
         try:
             running = await asyncio.wait_for(asyncio.to_thread(self._effect_running, conf), OPENRGB_TIMEOUT * 2)
         except Exception:
@@ -1415,9 +1455,11 @@ class OpenRgbGlow:
     async def hand_back(self) -> None:
         """The PC's lighting as it was before the glow."""
         conf, saved = self.config(), self.saved
-        self.last = None
+        self.last = self.pending = None
         if not conf or (saved is None and not self.stopped):
             return
+        if await self._on() is False:
+            return  # the PC off: its look kept, put back after a later glow
         try:
             await asyncio.wait_for(asyncio.to_thread(self._put_back, conf), OPENRGB_TIMEOUT * 3)
             self.saved = None
@@ -1471,6 +1513,8 @@ class AlbumLight:
         # restart does not take them for lights someone turned off).
         self.dark_file = folder / "album-darkened.json"
         self.pc = OpenRgbGlow(self.extra_file)  # the PC's RGB, when album-lights.json has "openrgb"
+        self.pc.power = self._pc_powered
+        self.plug_session = None  # for reading the PC's plug
         try:
             kept = json.loads(self.dark_file.read_text())
             self.kept_dark = {str(k): v for k, v in (kept.get("looks") or {}).items()}
@@ -1600,6 +1644,20 @@ class AlbumLight:
         self.saved = {}
         self.darkened = set()
         self.paused_since = None
+
+    async def _pc_powered(self):
+        """The PC on: its plug ("power" in the openrgb settings, default "PC main") on and
+        drawing at least PC_ON_WATTS ("onWatts"); None: no such plug, or not read."""
+        conf = self.pc.config() or {}
+        name = str(conf.get("power", "PC main")).lower()
+        found = next((k for k, d in self.plugs.devices.items() if d["name"].lower() == name), None)
+        if found is None or self.plug_session is None:
+            return None
+        r = await self.plugs.read(self.plug_session, found)
+        if r.get("on") is False:
+            return False
+        watts = r.get("watts")
+        return None if watts is None else watts >= float(conf.get("onWatts", PC_ON_WATTS))
 
     async def _hand_back(self, plug_session, table, why) -> None:
         if not self.active:
@@ -1760,6 +1818,7 @@ class AlbumLight:
         self.engine_stamp = stamp or self.engine_stamp
 
     async def step(self, plug_session, table) -> None:
+        self.plug_session = plug_session
         light = table.setup.get("light")
         if not light:
             return
