@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.10.2"
+ENGINE_VERSION = "1.10.3"
 
 LOG = logging.getLogger("glow")
 
@@ -2554,7 +2554,10 @@ PC_LAYOUT = {
     ],
     # The AIO (its fans and pump cap in parallel, 8 LEDs each): a circle around the whole cover.
     "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33, "turn": 0.25, "dir": 1}],
-    "Motherboard": [{"start": 0, "leds": 7, "from": [0.5, 0.5], "to": [0.5, 0.5]}],  # one light: the middle
+    # The board: only its 0x20 channel shows (the light at its left side), from the cover's left
+    # of the middle; the other onboard channels light nothing that shows. (The AORUS logo is not
+    # reached through OpenRGB: none of its channels moved it.)
+    "Motherboard": [{"start": 0, "leds": 1, "from": [0.35, 0.5], "to": [0.35, 0.5]}],
 }
 PC_WINDOW = 0.08  # each LED reads this far around its place on the cover (of the cover's side)
 
