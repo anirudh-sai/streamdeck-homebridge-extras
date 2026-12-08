@@ -280,6 +280,23 @@ cover top to bottom. Lights that are off are left alone. Every light the album c
 as it was when they end (paused, not Apple Music, the switch off), unless another scene has been
 set meanwhile (its own looks then stay).
 
+**The PC's RGB (OpenRGB).** The PC can follow the cover too, through OpenRGB's SDK server
+(helper 1.66.0, glow helper 1.9.0). On the PC: OpenRGB, SDK Server tab, Start Server (port 6742),
+and let the port through the firewall for the home network; in OpenRGB's settings turn on
+Start Server at launch if it should survive a reboot. On the Mac, in the helper's Python:
+`pip install openrgb-python`. Then add to `album-lights.json`:
+
+```json
+{"extra": [{"name": "PC", "colour": 1, "level": 0.8, "translator": "screen"}],
+ "openrgb": {"host": "<the PC's address>", "port": 6742, "name": "PC", "devices": ["corsair", "asus"]}}
+```
+
+`name` is the light's name in `extra` (default PC); `devices` limits it to devices whose name
+contains one of these (leave it out for all). Every device is set to its Direct mode in the cover's
+colour (or dark where the cover leaves lights off) and, when the glow ends, put back to the mode it
+had. A PC that is asleep or without the server is skipped (one log line, tried again after 30 s);
+the other lights are not held up. Give the PC a fixed address (router reservation).
+
 The strip is painted like a glow of the cover: the cover is read in 16 columns for each half,
 each column taking its strongest colour; every segment blends between the two columns at its
 place, the "upper" segments of the map (`"upper": [..]`) from the cover's top half, the rest

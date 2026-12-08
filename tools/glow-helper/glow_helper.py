@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.8.0"
+ENGINE_VERSION = "1.9.0"
 
 LOG = logging.getLogger("glow")
 
@@ -1693,6 +1693,16 @@ def led_hue(hue: float) -> int:
     return round(h) % 360
 
 
+def light_hue(hue: float, translator: str = "") -> int:
+    """The hue to send a light for this cover hue: "strip" the strip's own translator, "screen"
+    the cover's hue as it is (a PC's RGB through OpenRGB: no LED correction), else led_hue."""
+    if translator == "strip":
+        return strip_translate(hue)
+    if translator == "screen":
+        return round(hue) % 360
+    return led_hue(hue)
+
+
 COVER_LEVEL_FLOOR = 0.5  # the glow for an all-black cover, as a share of full
 WINDOW_DARK_DIM = 0.4    # how much a black part of the cover dims the segments it lights
 
@@ -2093,7 +2103,8 @@ class Desk:
             band = (float(band[0]), float(band[1])) if isinstance(band, list) and len(band) == 2 else None
             level = entry.get("level")
             level = min(1.0, max(0.05, float(level))) if isinstance(level, (int, float)) else EXTRA_LEVEL
-            # "translator": "strip" uses the strip's measured translator for this light's hue.
+            # "translator": "strip" uses the strip's measured translator for this light's hue; "screen"
+            # sends the cover's hue as it is (the PC, through OpenRGB).
             out.append((name, max(1, int(entry.get("colour", 1))), band, level, str(entry.get("translator", ""))))
         return out
 
@@ -2203,7 +2214,7 @@ def light_decision(palette: list, field: dict, states: list, desk: dict, rank: i
             if not whole.get("empty") and whole["sat"] > 0:
                 c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
     # Each light at its "level" of full brightness (table front full, Footwell lower).
-    hue = strip_translate(c["hue"]) if translator == "strip" else led_hue(c["hue"])
+    hue = light_hue(c["hue"], translator)
     return {"hue": hue, "sat": c["sat"],
             "brightness": round(100 * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))}
 
@@ -2608,13 +2619,13 @@ def render(artwork: bytes, folder: Path) -> dict:
                 # one under the desk the outer colour, one without a place the inner.
                 coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
                 if rank == 1 and pastel_bg is not None:
-                    hue = strip_translate(pastel_bg) if translator == "strip" else led_hue(pastel_bg)
+                    hue = light_hue(pastel_bg, translator)
                     lights[name.lower()] = {"hue": hue, "sat": PASTEL_BACKGROUND_SAT, "brightness": round(100 * level)}
                 elif rank == 1:
                     lights[name.lower()] = {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
                 else:
                     c = coloured[-1] if band else coloured[0]
-                    hue = strip_translate(c["hue"]) if translator == "strip" else led_hue(c["hue"])
+                    hue = light_hue(c["hue"], translator)
                     lights[name.lower()] = {"hue": hue, "sat": 100, "brightness": round(100 * level)}
                 continue
             decided = light_decision(palette, field, states, desk, rank, band, level, translator)
@@ -2622,7 +2633,7 @@ def render(artwork: bytes, folder: Path) -> dict:
             # takes the cover's main colour instead.
             main = sorted((c for c in palette if not c.get("accent") and c["sat"] > 0 and c["weight"] >= 0.2),
                           key=lambda c: -c["weight"])
-            to_light = (lambda h: strip_translate(h)) if translator == "strip" else led_hue
+            to_light = lambda h: light_hue(h, translator)
             accents = [to_light(c["hue"]) for c in palette if c.get("accent")]
             if main and decided.get("sat") and any(min(abs(decided["hue"] - h), 360 - abs(decided["hue"] - h)) <= 12 for h in accents):
                 decided = {**decided, "hue": to_light(main[0]["hue"]), "sat": main[0]["sat"]}

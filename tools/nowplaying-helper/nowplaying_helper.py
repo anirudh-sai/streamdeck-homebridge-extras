@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.65.1"
+HELPER_VERSION = "1.66.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1167,6 +1167,121 @@ EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of ful
 ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow: full (segments dim only for effects)
 
 
+OPENRGB_TIMEOUT = 3  # seconds to reach the PC's OpenRGB server (it is not there while the PC sleeps)
+OPENRGB_RETRY_SECONDS = 30  # after it did not answer, wait this long before trying again
+
+
+class OpenRgbGlow:
+    """The PC's RGB (OpenRGB's SDK server) taking the album glow's colour for the PC light.
+
+    album-lights.json: {"openrgb": {"host": "<PC address>", "port": 6742, "name": "PC",
+    "devices": ["corsair", ..]}} (name: the light's name in "extra", default PC; devices: only
+    those whose name contains one of these, default all) and an "extra" entry with that name
+    (with "translator": "screen" for the cover's own hue). Needs `pip install openrgb-python`
+    in the helper's Python. Its look before the glow is put back afterwards.
+    """
+
+    def __init__(self, extra_file: Path) -> None:
+        self.extra_file = extra_file
+        self.saved = None  # [(device name, active mode index, colours)] before the glow
+        self.retry_at = 0.0
+        self.warned = None  # the last problem logged (so it is logged once)
+
+    def config(self):
+        try:
+            conf = json.loads(self.extra_file.read_text()).get("openrgb")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return conf if isinstance(conf, dict) and conf.get("host") else None
+
+    def name(self) -> str:
+        return str((self.config() or {}).get("name") or "PC").lower()
+
+    def _warn(self, text: str) -> None:
+        if text != self.warned:
+            self.warned = text
+            LOG.warning("PC glow: %s", text)
+
+    def _devices(self, client, conf: dict) -> list:
+        wanted = [str(w).lower() for w in conf.get("devices") or []]
+        return [d for d in client.devices if not wanted or any(w in d.name.lower() for w in wanted)]
+
+    def _connect(self, conf: dict):
+        from openrgb import OpenRGBClient  # pip install openrgb-python
+
+        return OpenRGBClient(address=str(conf["host"]), port=int(conf.get("port", 6742)), name="Now Playing helper")
+
+    def _paint(self, conf: dict, rgb: tuple) -> None:
+        from openrgb.utils import RGBColor
+
+        client = self._connect(conf)
+        try:
+            devices = self._devices(client, conf)
+            if self.saved is None:
+                self.saved = [(d.name, d.active_mode, list(d.colors)) for d in devices]
+            for d in devices:
+                try:
+                    d.set_mode("direct")
+                except Exception:
+                    pass  # a device without Direct keeps its mode; the colour is still sent
+                d.set_color(RGBColor(*rgb))
+        finally:
+            client.disconnect()
+
+    def _put_back(self, conf: dict) -> None:
+        client = self._connect(conf)
+        try:
+            for d in self._devices(client, conf):
+                before = next((s for s in self.saved if s[0] == d.name), None)
+                if before is None:
+                    continue
+                _name, mode, colours = before
+                try:
+                    d.set_mode(mode)
+                    if str(d.modes[mode].name).lower() in ("direct", "custom") and colours:
+                        d.set_colors(colours)
+                except Exception as exc:
+                    LOG.info("PC glow: %s not put back: %s", d.name, exc)
+        finally:
+            client.disconnect()
+
+    async def show(self, decision) -> None:
+        """The PC light's decision ({"hue", "sat", "brightness"} or {"off": why}) on the PC."""
+        conf = self.config()
+        if not conf or not decision or time.monotonic() < self.retry_at:
+            return
+        if "off" in decision:
+            rgb = (0, 0, 0)
+        else:
+            import colorsys
+
+            r, g, b = colorsys.hsv_to_rgb((int(decision["hue"]) % 360) / 360, int(decision["sat"]) / 100, int(decision["brightness"]) / 100)
+            rgb = (round(r * 255), round(g * 255), round(b * 255))
+        try:
+            await asyncio.wait_for(asyncio.to_thread(self._paint, conf, rgb), OPENRGB_TIMEOUT * 3)
+            self.warned = None
+            LOG.info("PC glow: rgb %s", rgb)
+        except ImportError:
+            self.retry_at = time.monotonic() + 3600
+            self._warn("openrgb-python is not installed (pip install openrgb-python)")
+        except Exception as exc:
+            self.retry_at = time.monotonic() + OPENRGB_RETRY_SECONDS
+            self._warn(f"OpenRGB at {conf['host']} not reached ({exc or type(exc).__name__}); the PC keeps its look")
+
+    async def hand_back(self) -> None:
+        """The PC's lighting as it was before the glow."""
+        conf, saved = self.config(), self.saved
+        if not conf or saved is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.to_thread(self._put_back, conf), OPENRGB_TIMEOUT * 3)
+            self.saved = None
+            LOG.info("PC glow: put back")
+        except Exception as exc:
+            self.saved = None  # no retry loop: the PC is a side light
+            LOG.warning("PC glow: not put back (%s)", exc or type(exc).__name__)
+
+
 class AlbumLight:
     """The table light in the colours of the Apple Music cover, under the scene look's conditions.
 
@@ -1208,6 +1323,7 @@ class AlbumLight:
         # Lights the glow turned off itself, with their looks before, kept across restarts (so a
         # restart does not take them for lights someone turned off).
         self.dark_file = folder / "album-darkened.json"
+        self.pc = OpenRgbGlow(self.extra_file)  # the PC's RGB, when album-lights.json has "openrgb"
         try:
             kept = json.loads(self.dark_file.read_text())
             self.kept_dark = {str(k): v for k, v in (kept.get("looks") or {}).items()}
@@ -1345,6 +1461,7 @@ class AlbumLight:
         self.applied = None
         light, scene = table.setup.get("light"), table.album_scene
         LOG.info("Table light: album colours off (%s)", why)
+        await self.pc.hand_back()  # nothing else sets the PC, so it goes back whatever scene follows
         saved, self.saved = self.saved, {}
         darkened, self.darkened = self.darkened, set()
         self._keep_dark()
@@ -1635,6 +1752,9 @@ class AlbumLight:
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", name, exc)
 
+        async def pc():
+            await self.pc.show(decisions.get(self.pc.name()))
+
         async def strip():
             try:
                 if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
@@ -1649,7 +1769,7 @@ class AlbumLight:
                 LOG.warning("Table light: album colours failed: %s", exc)
 
         started = time.monotonic()
-        await asyncio.gather(strip(), *(extra(e[0]) for e in extras))
+        await asyncio.gather(strip(), pc(), *(extra(e[0]) for e in extras))
         LOG.info("Table light: glow sent to %d lights in %.1f s", 1 + len(extras), time.monotonic() - started)
 
 

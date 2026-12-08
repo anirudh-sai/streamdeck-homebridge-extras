@@ -34,6 +34,17 @@ the new file compiles). The cover on the lights is then drawn again.
 `"translator": "strip"` gives that light the strip's measured colour translator (for a light
 that shows colours like the strip); without it, the general LED correction.
 
+## The PC (OpenRGB)
+
+The PC's RGB can follow the cover too. The glow helper only decides the colour: list the PC
+as one more light, with `"translator": "screen"` (the cover's hue as it is, no LED correction):
+
+```json
+{"extra": [{"name": "PC", "colour": 1, "level": 0.8, "translator": "screen"}]}
+```
+
+The Now Playing helper (1.66.0 or later) sends it to OpenRGB on the PC. See its README.
+
 ## Install
 
 ```sh
