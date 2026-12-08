@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.64.0"
+HELPER_VERSION = "1.65.0"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -144,6 +144,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         self.artwork_requested = None
         self.app_icons = {}  # bundle id -> (icon or None, retry-after monotonic time or None)
         self.lost = asyncio.Event()
+        self.cover_changed = asyncio.Event()  # a new cover arrived: the glow looks at once
         # The Apple TV's own volume (0-100). With the sound on an eARC device it follows that
         # device over HDMI-CEC, and is 0 while it is muted (a mute from the Apple TV remote goes
         # to the eARC device, not the TV, so the TV does not know).
@@ -278,7 +279,10 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
 
         if art and art.bytes:
             self.artwork = (art.bytes, art.mimetype or "image/png")
-            self.artwork_id = hashlib.sha1(art.bytes).hexdigest()[:12]
+            new_id = hashlib.sha1(art.bytes).hexdigest()[:12]
+            if new_id != self.artwork_id:
+                self.cover_changed.set()
+            self.artwork_id = new_id
         else:
             self.artwork = None
             self.artwork_id = None
@@ -883,7 +887,25 @@ class TableAuto:
             except Exception as exc:
                 LOG.warning("Table light: %s", exc)
             await self.read_light(plug_session)
-            await asyncio.sleep(TABLE_POLL_SECONDS)
+            await self._rest()
+
+    async def _rest(self) -> None:
+        """Until the next look: TABLE_POLL_SECONDS, sooner when a new cover arrives or the glow
+        asks to look again (a cover settling), so a new cover shows within a moment."""
+        album = self.album
+        wait = TABLE_POLL_SECONDS
+        if album is not None and album.wake_at:
+            wait = max(0.05, min(wait, album.wake_at - time.monotonic()))
+            album.wake_at = 0.0
+        changed = getattr(getattr(album, "np", None), "cover_changed", None)
+        if changed is None:
+            await asyncio.sleep(wait)
+            return
+        try:
+            await asyncio.wait_for(changed.wait(), wait)
+        except asyncio.TimeoutError:
+            pass
+        changed.clear()
 
     def _on_from(self) -> str:
         """The light whose on / off stands for this one's (album-lights.json "tableOnFrom")."""
@@ -1121,8 +1143,8 @@ class SupplySpot:
 
 STRIP_SEGMENTS = 50  # the light strip's segments (numbered 0-49)
 ALBUM_HOLD_SECONDS = 30  # paused: the album colours stay this long, then the scene's look
-ALBUM_SETTLE_SECONDS = 1.0  # a new cover is used once it has stayed this long (skipping)
-ALBUM_MIN_GAP_SECONDS = 1.5  # at most one change to the light this often
+ALBUM_SETTLE_SECONDS = 0.3  # a new cover is used once it has stayed this long (skipping)
+ALBUM_MIN_GAP_SECONDS = 1.0  # at most one change to the light this often
 ALBUM_SIZE = 48  # the cover is read at this size (pixels a side)
 ALBUM_DRIFT_SECONDS = 4  # the gradient's slow sway: one small step this often
 ALBUM_DRIFT_SWING = 0.12  # how far it sways (of the desk's width), either way
@@ -1169,6 +1191,7 @@ class AlbumLight:
         self.cover_since = 0.0
         self.paused_since = None
         self.last_change = 0.0
+        self.wake_at = 0.0  # when the glow wants to look again (0: the usual poll)
         self.renders = {}  # artwork id -> the glow engine's answer for it
         self.glow_socket = folder / GLOW_SOCKET
         self.engine_retry_at = 0.0
@@ -1533,8 +1556,10 @@ class AlbumLight:
             await self._check_engine(now)
             return
         if now - self.cover_since < ALBUM_SETTLE_SECONDS:
+            self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
             return
         if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+            self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
             return
         out = await self._render(cover, st.artwork[0], now)
         if out is None:
@@ -1557,11 +1582,13 @@ class AlbumLight:
             # What every light looks like now, to put back afterwards.
             self.active_scene = table.album_scene
             self.saved = {}
-            for light_id in [light] + [e[0] for e in extras]:
-                try:
-                    self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
-                except Exception as exc:
-                    LOG.info("Table light: %s look not read: %s", light_id, exc)
+            ids = [light] + [e[0] for e in extras]
+            looks = await asyncio.gather(*(self.plugs.snapshot(plug_session, i) for i in ids), return_exceptions=True)
+            for light_id, look in zip(ids, looks):
+                if isinstance(look, Exception):
+                    LOG.info("Table light: %s look not read: %s", light_id, look)
+                else:
+                    self.saved[light_id] = look
                 if self.saved.get(light_id) is None and light_id in self.kept_dark:
                     # Off only because the glow turned it off (before a restart): its look then.
                     self.saved[light_id] = self.kept_dark[light_id]
@@ -1578,14 +1605,16 @@ class AlbumLight:
                     except Exception as exc:
                         LOG.info("Table light: %s look not read: %s", light_id, exc)
         decisions = out.get("lights") or {}
-        for light_id, rank, band, extra_level in extras:
+
+        # Every light at once (the strip and the other lights together), not one after another.
+        async def extra(light_id):
             name = self.plugs.lights.get(light_id, {}).get("name", light_id)
             if self.saved.get(light_id) is None:
                 LOG.info("Table light: %s left alone (it was off)", name)
-                continue  # it was off: left alone
+                return  # it was off: left alone
             d = decisions.get(str(name).lower())
             if not d:
-                continue
+                return
             if "off" in d:
                 if light_id not in self.darkened:
                     try:
@@ -1595,7 +1624,7 @@ class AlbumLight:
                         LOG.info("Table light: %s off (%s)", name, d["off"])
                     except Exception as exc:
                         LOG.info("Table light: %s not turned off: %s", name, exc)
-                continue
+                return
             try:
                 if light_id in self.darkened:
                     await self.plugs.set_light_on(plug_session, light_id, True)
@@ -1605,17 +1634,23 @@ class AlbumLight:
                 LOG.info("Table light: %s %s", name, f"h{d['hue']} s{d['sat']}" if done else "off, not set")
             except Exception as exc:
                 LOG.info("Table light: %s colour not set: %s", name, exc)
-        try:
-            if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
-                self.active = True
-                self.applied = cover
-                LOG.info(
-                    "Table light: album glow, %d colours across the strip; cover colours %s",
-                    len({(st_[0], st_[1]) for st_ in states}),
-                    ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
-                )
-        except Exception as exc:
-            LOG.warning("Table light: album colours failed: %s", exc)
+
+        async def strip():
+            try:
+                if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
+                    self.active = True
+                    self.applied = cover
+                    LOG.info(
+                        "Table light: album glow, %d colours across the strip; cover colours %s",
+                        len({(st_[0], st_[1]) for st_ in states}),
+                        ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
+                    )
+            except Exception as exc:
+                LOG.warning("Table light: album colours failed: %s", exc)
+
+        started = time.monotonic()
+        await asyncio.gather(strip(), *(extra(e[0]) for e in extras))
+        LOG.info("Table light: glow sent to %d lights in %.1f s", 1 + len(extras), time.monotonic() - started)
 
 
 # Direct plug readings --------------------------------------------------------
