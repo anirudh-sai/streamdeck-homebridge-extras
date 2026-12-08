@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.11.2"
+ENGINE_VERSION = "1.11.3"
 
 LOG = logging.getLogger("glow")
 
@@ -2539,7 +2539,8 @@ PC_LAYOUT = {
     # The intake fans (12 LEDs each): the cover's right edge. Chained from the bottom fan up
     # (seen in the calibration photo: 1st bottom, 2nd middle, 3rd top).
     # Each ring: LED 0 at "turn" (0 the top, 0.25 the right ..), counting clockwise as seen
-    # (the direction test: intake LED 0 at about 7 o'clock, bottom fans at the back, the AIO at 3).
+    # (the direction test: intake LED 0 at about 7 o'clock, bottom fans at the back; the AIO's
+    # pattern turned a quarter clockwise as seen, at the user's look).
     "ARGB_V2_1": [
         {"start": 0, "leds": 12, "at": [0.92, 5 / 6], "r": 0.08, "turn": 7 / 12},
         {"start": 12, "leds": 12, "at": [0.92, 0.5], "r": 0.08, "turn": 7 / 12},
@@ -2553,7 +2554,7 @@ PC_LAYOUT = {
         {"start": 24, "leds": 12, "at": [5 / 6, 0.92], "r": 0.08, "turn": 0},
     ],
     # The AIO (its fans and pump cap in parallel, 8 LEDs each): a circle around the whole cover.
-    "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33, "turn": 0.25, "dir": 1}],
+    "ARGB_V2_2": [{"start": 0, "leds": 8, "at": [0.5, 0.5], "r": 0.33, "turn": 0.0, "dir": 1}],
     # The board: its 0x20 channel is the AORUS logo (one colour), from the cover's middle; the
     # other onboard channels light nothing that shows (off).
     "Motherboard": [{"start": 0, "leds": 1, "from": [0.5, 0.5], "to": [0.5, 0.5]}],
