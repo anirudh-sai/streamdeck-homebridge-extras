@@ -86,28 +86,21 @@ function fanBars(ctx, x, y, height, level, top, color, maxWidth) {
     }
 }
 
-/** Small rounded label, lit (filled) when on. Returns the next chip's right edge. */
-function chip(ctx, text, right, y, on, color) {
-    ctx.font = `bold 10px ${FONT}`;
-    const w = ctx.measureText(text).width + 10;
+/** Rounded label, lit (filled) when on; size is its font size (height in proportion).
+ * Returns the next chip's right edge. */
+function chip(ctx, text, right, y, on, color, size = 10) {
+    ctx.font = `bold ${size}px ${FONT}`;
+    const pad = Math.round(size / 2);
+    const h = Math.round(size * 1.6);
+    const w = ctx.measureText(text).width + pad * 2;
     const x = right - w;
-    roundedPath(ctx, x, y, w, 16, 5);
+    roundedPath(ctx, x, y, w, h, Math.round(h / 3));
     ctx.fillStyle = on ? color : "rgba(255,255,255,0.12)";
     ctx.fill();
     ctx.fillStyle = on ? "#000000" : "#bdbdbd";
     ctx.textAlign = "left";
-    ctx.fillText(text, x + 5, y + 12);
-    return x - 4;
-}
-
-function pageDots(ctx, page, count) {
-    const x0 = 100 - (count - 1) * 4;
-    for (let i = 0; i < count; i++) {
-        ctx.beginPath();
-        ctx.arc(x0 + i * 8, 97, 1.6, 0, Math.PI * 2);
-        ctx.fillStyle = i === page ? "#ffffff" : "rgba(255,255,255,0.3)";
-        ctx.fill();
-    }
+    ctx.fillText(text, x + pad, y + h / 2 + size * 0.36);
+    return x - 5;
 }
 
 function filterColor(life, change) {
@@ -170,11 +163,12 @@ function drawMain(ctx, model) {
     // Bottom: fan bars (manual), then Night and Monitoring chips.
     ctx.save();
     if (!model.on) ctx.globalAlpha = 0.45;
-    if (!model.auto) fanBars(ctx, 8, 79, 13, model.level, model.top, ACCENT, 84);
+    if (!model.auto) fanBars(ctx, 8, 80, 14, model.level, model.top, ACCENT, 60);
     ctx.restore();
     let right = 194;
-    if (model.monitoring != null) right = chip(ctx, "Monitor", right, 77, model.monitoring, "#a5d6a7");
-    if (model.night != null) right = chip(ctx, "Night", right, 77, model.night, NIGHT);
+    // Big enough to read at a glance (the bottom of the dial is theirs: no page dots).
+    if (model.monitoring != null) right = chip(ctx, "Monitor", right, 76, model.monitoring, "#a5d6a7", 13);
+    if (model.night != null) right = chip(ctx, "Night", right, 76, model.night, NIGHT, 13);
 }
 
 /**
@@ -262,7 +256,6 @@ export function renderDial(model) {
     if (model.page === 1) return airPage(model);
     if (model.page === 2) drawFilter(ctx, model);
     else drawMain(ctx, model);
-    pageDots(ctx, model.page || 0, model.pages || 3);
     return canvas.toDataURL("image/png");
 }
 

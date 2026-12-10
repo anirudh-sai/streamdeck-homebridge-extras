@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.12.0] - 2026-12-10
+
+- Purifier dial: no page dots; the Night and Monitor chips larger, easier to read at a glance
+
 ## [1.50.11.0] - 2026-12-10
 
 - Glow helper 1.13.4: a dark cover with a slight magenta tint from JPEG compression no longer glows pink
