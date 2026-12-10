@@ -955,68 +955,85 @@ class TableAuto:
         else:
             self.plugs.no_read.pop(light, None)
         if stand_in:
-            # Another light that goes on and off with it ("tableOnFrom" in album-lights.json),
-            # read through Homebridge: no request to this light at all.
-            if time.monotonic() - self.light_read_at < TABLE_POLL_SECONDS:
-                return
-            self.light_read_at = time.monotonic()
-            try:
-                on = await self.plugs.homebridge_on(plug_session, stand_in)
-            except Exception as exc:
-                LOG.debug("Table light: %s not read: %s", stand_in, exc)
-                on = None
-            stand_id = self.plugs.light_named(stand_in)
-            if on is False and self.album is not None and stand_id and (
-                    stand_id in self.album.darkened
-                    or stand_id in (getattr(self.album, "kept_dark", None) or {})
-                    or time.monotonic() - getattr(self.plugs, "own_onoff", {}).get(stand_id, float("-inf")) < TABLE_LIGHT_SECONDS + 5):
-                # The album colours turned the stand-in off themselves (a cover dark below): the
-                # Table is still on.
-                on = True
+            due, on = await self._on_from_stand_in(plug_session, stand_in)
         elif self.light_hb is not None:
             # Homebridge already reads it: no request to the light itself.
-            on = self.light_hb
+            due, on = True, self.light_hb
         else:
-            # Through Homebridge's Tapo bridge (no request to the light): every poll; else from
-            # the light itself, seldom.
-            every = TABLE_POLL_SECONDS if self.plugs.through_homebridge(light) else TABLE_LIGHT_SECONDS
-            if time.monotonic() - self.light_read_at < every:
-                return
-            self.light_read_at = time.monotonic()
-            try:
-                on = await self.plugs.light_is_on(plug_session, light)
-                if on is False and self.plugs.through_homebridge(light) and \
-                        time.monotonic() - getattr(self, "direct_check_at", float("-inf")) > TABLE_DIRECT_CHECK_SECONDS:
-                    # Homebridge says off: checked with the light itself now and then (after a
-                    # restart of the light, Homebridge's state can stay stale).
-                    self.direct_check_at = time.monotonic()
-                    direct = await self.plugs.light_is_on_direct(plug_session, light)
-                    if direct != on:
-                        if not getattr(self, "stale_logged", False):
-                            LOG.info("Table light: Homebridge shows it off, the light says on: going by the light")
-                            self.stale_logged = True
-                        on = direct
-                    self.stale_on = direct
-                elif on is False and getattr(self, "stale_on", None):
-                    on = True  # Homebridge still stale: the last direct reading stands
-                elif on:
-                    self.stale_on = None
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOG.debug("Table light: state not read: %s", exc)
-                on = None
+            due, on = await self._on_from_light(plug_session, light)
+        if not due:
+            return
         if on != self.light_on and on is not None:
-            LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
-            if self.light_on is not None:
-                self.light_changed_at = time.monotonic()
-                own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
-                # Only switching it off counts (on from outside: the glow simply takes it).
-                if not on and time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
-                    # Switched from outside (the Home app, a switch, an automation): the album
-                    # colours leave it to that until the next song.
-                    self.album.pause("the light was switched from outside", until_next_song=True)
+            self._light_changed(light, on)
         self.light_on = on
+
+    async def _on_from_stand_in(self, plug_session, stand_in):
+        """Another light that goes on and off with it ("tableOnFrom" in album-lights.json), read
+        through Homebridge: no request to this light at all. (due, on)"""
+        if time.monotonic() - self.light_read_at < TABLE_POLL_SECONDS:
+            return False, None
+        self.light_read_at = time.monotonic()
+        try:
+            on = await self.plugs.homebridge_on(plug_session, stand_in)
+        except Exception as exc:
+            LOG.debug("Table light: %s not read: %s", stand_in, exc)
+            on = None
+        stand_id = self.plugs.light_named(stand_in)
+        if on is False and self.album is not None and stand_id and (
+                stand_id in self.album.darkened
+                or stand_id in (getattr(self.album, "kept_dark", None) or {})
+                or time.monotonic() - getattr(self.plugs, "own_onoff", {}).get(stand_id, float("-inf")) < TABLE_LIGHT_SECONDS + 5):
+            # The album colours turned the stand-in off themselves (a cover dark below): the
+            # Table is still on.
+            on = True
+        return True, on
+
+    async def _on_from_light(self, plug_session, light):
+        """Through Homebridge's Tapo bridge (no request to the light): every poll; else from the
+        light itself, seldom. (due, on)"""
+        every = TABLE_POLL_SECONDS if self.plugs.through_homebridge(light) else TABLE_LIGHT_SECONDS
+        if time.monotonic() - self.light_read_at < every:
+            return False, None
+        self.light_read_at = time.monotonic()
+        try:
+            on = await self.plugs.light_is_on(plug_session, light)
+            if on is False and self.plugs.through_homebridge(light) and \
+                    time.monotonic() - getattr(self, "direct_check_at", float("-inf")) > TABLE_DIRECT_CHECK_SECONDS:
+                on = await self._check_with_light(plug_session, light, on)
+            elif on is False and getattr(self, "stale_on", None):
+                on = True  # Homebridge still stale: the last direct reading stands
+            elif on:
+                self.stale_on = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.debug("Table light: state not read: %s", exc)
+            on = None
+        return True, on
+
+    async def _check_with_light(self, plug_session, light, on):
+        """Homebridge says off: checked with the light itself now and then (after a restart of
+        the light, Homebridge's state can stay stale)."""
+        self.direct_check_at = time.monotonic()
+        direct = await self.plugs.light_is_on_direct(plug_session, light)
+        if direct != on:
+            if not getattr(self, "stale_logged", False):
+                LOG.info("Table light: Homebridge shows it off, the light says on: going by the light")
+                self.stale_logged = True
+            on = direct
+        self.stale_on = direct
+        return on
+
+    def _light_changed(self, light, on: bool) -> None:
+        LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
+        if self.light_on is not None:
+            self.light_changed_at = time.monotonic()
+            own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
+            # Only switching it off counts (on from outside: the glow simply takes it).
+            if not on and time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
+                # Switched from outside (the Home app, a switch, an automation): the album
+                # colours leave it to that until the next song.
+                self.album.pause("the light was switched from outside", until_next_song=True)
 
 
 # The power supply at the Stream Deck's segment ------------------------------
@@ -1723,15 +1740,7 @@ class AlbumLight:
         try:
             text = self.test_file.read_text()
         except OSError:
-            if self.test_shown is not None:
-                self.test_shown = None
-                LOG.info("Table light: test pattern off")
-                scene = table.album_scene
-                if scene:
-                    try:
-                        await self.plugs.apply_look(plug_session, light, scene)
-                    except Exception as exc:
-                        LOG.warning("Table light: scene look not set back: %s", exc)
+            await self._test_off(plug_session, table, light)
             return False
         if text == self.test_shown:
             return True
@@ -1740,50 +1749,11 @@ class AlbumLight:
         except ValueError:
             return True
         pattern = test.get("pattern")
-        blocks = [(0, 100), (30, 100), (60, 100), (120, 100), (180, 100), (220, 100), (270, 100), (300, 100), (330, 60), (0, 0)]
-        states = []
-        if pattern == "blocks":
-            # 10 blocks of 5: red, orange, yellow, green, cyan, blue, purple, magenta, pink, white;
-            # the first segment white and the last off mark the start and the end.
-            for seg in range(STRIP_SEGMENTS):
-                hue, sat = blocks[min(seg // 5, 9)]
-                states.append([hue, sat, 100, 0])
-            states[0] = [0, 0, 100, 0]
-            states[-1] = [0, 0, 1, 0]
-        elif pattern == "markers":
-            # The listed segments white, the rest dim blue.
-            marked = {int(s) for s in test.get("segments", [])}
-            states = [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "rainbow":
-            # Red to violet across the visible segments, left to right from the seat (the map).
-            positions = self._positions()
-            if positions:
-                palette = {seg: round(300 * min(1, max(0, x))) for seg, x in positions.items()}
-            else:
-                palette = {}
-                for order in self._rows():
-                    palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
-            states = [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "spots":
-            # Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off.
-            spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
-            states = [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "legs":
-            # The legs only, red at the top to violet at the floor (the map's heights); the rest off.
-            heights = self._heights()
-            states = [[round(300 * heights[seg]), 100, 100, 0] if seg in heights else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "split":
-            # Each run's left half red, its right half white (as seen from the seat).
-            colour = {}
-            for seg, x in self._positions().items():
-                colour[seg] = [0, 100, 100, 0] if x < 0.5 else [0, 0, 100, 0]
-            for order in [] if colour else self._rows():
-                half = len(order) // 2
-                colour.update({seg: [0, 100, 100, 0] if i < half else [0, 0, 100, 0] for i, seg in enumerate(order)})
-            states = [colour.get(seg, [0, 0, 1, 0]) for seg in range(STRIP_SEGMENTS)]
-        else:
+        make = {"blocks": self._test_blocks, "markers": self._test_markers, "rainbow": self._test_rainbow,
+                "spots": self._test_spots, "legs": self._test_legs, "split": self._test_split}.get(pattern)
+        if make is None:
             return True
-        rule = {**self._rule(light, table.album_scene, states, "Calibration"), "brightness": 100}
+        rule = {**self._rule(light, table.album_scene, make(test), "Calibration"), "brightness": 100}
         try:
             if await self.plugs.apply_segments(plug_session, light, rule):
                 self.test_shown = text
@@ -1794,6 +1764,67 @@ class AlbumLight:
         except Exception as exc:
             LOG.warning("Table light: test pattern failed: %s", exc)
         return True
+
+    async def _test_off(self, plug_session, table, light) -> None:
+        """strip-test.json gone: the scene's look back (once)."""
+        if self.test_shown is None:
+            return
+        self.test_shown = None
+        LOG.info("Table light: test pattern off")
+        scene = table.album_scene
+        if scene:
+            try:
+                await self.plugs.apply_look(plug_session, light, scene)
+            except Exception as exc:
+                LOG.warning("Table light: scene look not set back: %s", exc)
+
+    def _test_blocks(self, test) -> list:
+        """10 blocks of 5: red, orange, yellow, green, cyan, blue, purple, magenta, pink, white;
+        the first segment white and the last off mark the start and the end."""
+        blocks = [(0, 100), (30, 100), (60, 100), (120, 100), (180, 100), (220, 100), (270, 100), (300, 100), (330, 60), (0, 0)]
+        states = []
+        for seg in range(STRIP_SEGMENTS):
+            hue, sat = blocks[min(seg // 5, 9)]
+            states.append([hue, sat, 100, 0])
+        states[0] = [0, 0, 100, 0]
+        states[-1] = [0, 0, 1, 0]
+        return states
+
+    def _test_markers(self, test) -> list:
+        """The listed segments white, the rest dim blue."""
+        marked = {int(s) for s in test.get("segments", [])}
+        return [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_rainbow(self, test) -> list:
+        """Red to violet across the visible segments, left to right from the seat (the map)."""
+        positions = self._positions()
+        if positions:
+            palette = {seg: round(300 * min(1, max(0, x))) for seg, x in positions.items()}
+        else:
+            palette = {}
+            for order in self._rows():
+                palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
+        return [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_spots(self, test) -> list:
+        """Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off."""
+        spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
+        return [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_legs(self, test) -> list:
+        """The legs only, red at the top to violet at the floor (the map's heights); the rest off."""
+        heights = self._heights()
+        return [[round(300 * heights[seg]), 100, 100, 0] if seg in heights else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_split(self, test) -> list:
+        """Each run's left half red, its right half white (as seen from the seat)."""
+        colour = {}
+        for seg, x in self._positions().items():
+            colour[seg] = [0, 100, 100, 0] if x < 0.5 else [0, 0, 100, 0]
+        for order in [] if colour else self._rows():
+            half = len(order) // 2
+            colour.update({seg: [0, 100, 100, 0] if i < half else [0, 0, 100, 0] for i, seg in enumerate(order)})
+        return [colour.get(seg, [0, 0, 1, 0]) for seg in range(STRIP_SEGMENTS)]
 
     async def _engine(self, method: str, path: str, data: bytes = None):
         """A call to the glow engine (raises when it does not answer)."""
@@ -3220,50 +3251,9 @@ class PowerDevices:
                 return answer
             sensors, failed = [], 0
             for hub_id, hub in self.hubs.items():
-                try:
-                    children = await hub["plug"].children(session)
-                    self.hub_children[hub_id] = children
-                    stale = False
-                except Exception as exc:
-                    LOG.warning("Tapo hub %s: %s", hub["name"], exc)
-                    children, stale = self.hub_children.get(hub_id, []), True
-                    failed += 1
-                for child in children:
-                    category = str(child.get("category", ""))
-                    if "temp-hmdt" in category:
-                        kind = "climate"
-                    elif "contact" in category:
-                        kind = "contact"
-                    elif "motion" in category:
-                        kind = "motion"
-                    else:
-                        continue  # buttons, IR remotes...
-                    try:
-                        name = base64.b64decode(child.get("nickname", "")).decode()
-                    except ValueError:
-                        name = child.get("nickname") or ""
-                    sensor_id = f"tapo:{child.get('device_id')}"
-                    if kind == "motion" and child.get("detected") and not stale:
-                        self.motion_seen[sensor_id] = time.time()
-                    if kind == "motion" and not stale:
-                        await self._motion_log(session, hub["plug"], sensor_id, child)
-                    sensors.append(
-                        {
-                            "id": sensor_id,
-                            "name": name or child.get("model") or "Sensor",
-                            "kind": kind,
-                            "model": child.get("model"),
-                            "hub": hub["name"],
-                            "online": child.get("status") == "online" and not stale,
-                            "lowBattery": bool(child.get("at_low_battery")),
-                            "temp": child.get("current_temp") if kind == "climate" else None,
-                            "unit": child.get("temp_unit") or "celsius",
-                            "humidity": child.get("current_humidity") if kind == "climate" else None,
-                            "open": bool(child.get("open")) if kind == "contact" else None,
-                            "motion": bool(child.get("detected")) if kind == "motion" else None,
-                            "lastMotion": self.motion_seen.get(sensor_id) if kind == "motion" else None,
-                        }
-                    )
+                hub_sensors, stale = await self._hub_sensors(session, hub_id, hub)
+                sensors += hub_sensors
+                failed += stale
             sensors += await self._tuya_sensors(session, fresh)
             if self.hubs and failed == len(self.hubs) and not sensors:
                 raise PlugError("Tapo hub unreachable")
@@ -3274,6 +3264,58 @@ class PowerDevices:
             }
             self.sensor_cache = (time.monotonic(), answer)
             return answer
+
+    async def _hub_sensors(self, session, hub_id, hub):
+        """One hub's sensors, and whether they are stale (the hub not answering: its last list)."""
+        try:
+            children = await hub["plug"].children(session)
+            self.hub_children[hub_id] = children
+            stale = False
+        except Exception as exc:
+            LOG.warning("Tapo hub %s: %s", hub["name"], exc)
+            children, stale = self.hub_children.get(hub_id, []), True
+        sensors = []
+        for child in children:
+            sensor = await self._hub_sensor(session, hub, child, stale)
+            if sensor:
+                sensors.append(sensor)
+        return sensors, stale
+
+    async def _hub_sensor(self, session, hub, child, stale: bool):
+        """A /sensors entry for one of a hub's devices, or None (buttons, IR remotes...)."""
+        category = str(child.get("category", ""))
+        if "temp-hmdt" in category:
+            kind = "climate"
+        elif "contact" in category:
+            kind = "contact"
+        elif "motion" in category:
+            kind = "motion"
+        else:
+            return None
+        try:
+            name = base64.b64decode(child.get("nickname", "")).decode()
+        except ValueError:
+            name = child.get("nickname") or ""
+        sensor_id = f"tapo:{child.get('device_id')}"
+        if kind == "motion" and child.get("detected") and not stale:
+            self.motion_seen[sensor_id] = time.time()
+        if kind == "motion" and not stale:
+            await self._motion_log(session, hub["plug"], sensor_id, child)
+        return {
+            "id": sensor_id,
+            "name": name or child.get("model") or "Sensor",
+            "kind": kind,
+            "model": child.get("model"),
+            "hub": hub["name"],
+            "online": child.get("status") == "online" and not stale,
+            "lowBattery": bool(child.get("at_low_battery")),
+            "temp": child.get("current_temp") if kind == "climate" else None,
+            "unit": child.get("temp_unit") or "celsius",
+            "humidity": child.get("current_humidity") if kind == "climate" else None,
+            "open": bool(child.get("open")) if kind == "contact" else None,
+            "motion": bool(child.get("detected")) if kind == "motion" else None,
+            "lastMotion": self.motion_seen.get(sensor_id) if kind == "motion" else None,
+        }
 
 
 # LG webOS TV status ----------------------------------------------------------
