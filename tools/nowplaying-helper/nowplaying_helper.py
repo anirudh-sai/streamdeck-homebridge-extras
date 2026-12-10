@@ -2588,145 +2588,164 @@ class PowerDevices:
         return None
 
     async def scan(self, session) -> None:
+        """Finds the plugs, hubs and lights: Tapo on the network, Tuya, WiZ and Homebridge from
+        config.json."""
         async with self.scan_lock:
             config = self._config()
             found = {}
             subnet = self.args.power_subnet or local_subnet()
             hosts = [str(ip) for ip in ipaddress.ip_network(subnet, strict=False).hosts()]
-
-            # Tapo: any host that answers the KLAP handshake with the account login.
             login = self._tapo_login(config)
             if login:
-                auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
-                known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
-                known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
-                known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
-                hubs = {}
-                lights = {}
-                # Command-only lights (the Table): never probed; known from before (this run or
-                # the last one, known-lights.json).
-                remembered = self._remembered_lights()
-                quiet_hosts = set()
-                for key in self.no_read:
-                    entry = self.lights.get(key) or remembered.get(key)
-                    if entry:
-                        host = entry["plug"].host if "plug" in entry else entry["host"]
-                        plug = known.get(host) or TapoPlug(host, auth)
-                        lights[key] = {"name": entry["name"], "model": entry.get("model"), "plug": plug}
-                        quiet_hosts.add(host)
-
-                async def try_tapo(host):
-                    plug = known.get(host) or TapoPlug(host, auth)
-                    try:
-                        info = await plug.call(session, "get_device_info")
-                    except Exception:
-                        return None
-                    try:
-                        name = base64.b64decode(info.get("nickname", "")).decode()
-                    except ValueError:
-                        name = info.get("nickname") or ""
-                    mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", host)).lower())
-                    if "HUB" in str(info.get("type", "")).upper():
-                        hubs[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "plug": plug}
-                        return None
-                    if "BULB" in str(info.get("type", "")).upper():
-                        lights[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "model": info.get("model"), "plug": plug}
-                        return None
-                    try:
-                        await plug.call(session, "get_energy_usage")  # only plugs that measure power
-                    except Exception:
-                        return None
-                    return f"tapo:{mac}", {"name": name or f"Tapo {info.get('model')}", "kind": "Tapo", "model": info.get("model"), "plug": plug}
-
-                hosts = [h for h in hosts if h not in quiet_hosts]
-                for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
-                    if result:
-                        found[result[0]] = result[1]
-                # A plug that missed this scan (busy, Wi-Fi blip) stays listed; reads report it.
-                for key, device in self.devices.items():
-                    if device["kind"] == "Tapo" and key not in found:
-                        found[key] = device
-                # Same for a hub (its sensors are read through it).
-                for key, hub in self.hubs.items():
-                    hubs.setdefault(key, hub)
-                self.hubs = hubs
-                if hubs:
-                    LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
-                for key, light in self.lights.items():
-                    lights.setdefault(key, light)
-                self.lights = lights
-                self._remember_lights()
-                if lights:
-                    LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
+                hosts = await self._scan_tapo(session, login, hosts, found)
             else:
                 LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
-
-            # Tuya: TuyaLan devices with power DPs; an address that is not configured is found by
-            # asking each host with the Tuya port open, since only the right key gets an answer.
-            tuya = []
-            for platform in self._platforms(config, "TuyaLan"):
-                for conf in platform.get("devices", []):
-                    if conf.get("id") and conf.get("key") and (conf.get("wattsId") or conf.get("voltsId") or conf.get("ampsId")):
-                        old = self.devices.get(f"tuya:{conf['id']}")
-                        plug = TuyaPlug(conf)
-                        plug.ip = plug.ip or (old["plug"].ip if old else None)
-                        tuya.append(plug)
-            if tuya:
-                missing = [p for p in tuya if not p.ip]
-                if missing:
-                    for host in await open_hosts(hosts, 6668):
-                        for plug in [p for p in missing if not p.ip]:
-                            try:
-                                await plug.dps(host)
-                                plug.ip = host
-                            except Exception:
-                                pass
-                for plug in tuya:
-                    found[f"tuya:{plug.dev_id}"] = {"name": plug.name, "kind": "Tuya", "model": plug.version, "plug": plug}
-
-            # WiZ: the configured hosts that are sockets.
-            for platform in self._platforms(config, "WizSmarthome"):
-                for conf in platform.get("devices", []):
-                    host = conf.get("host")
-                    if not host:
-                        continue
-                    wiz = WizSocket(host)
-                    try:
-                        system = await wiz.call("getSystemConfig")
-                    except PlugError:
-                        continue
-                    if "SOCKET" in str(system.get("moduleName", "")).upper():
-                        mac = str(system.get("mac", host)).lower()
-                        found[f"wiz:{mac}"] = {"name": conf.get("name") or f"WiZ socket {mac[-4:]}", "kind": "WiZ", "model": system.get("moduleName"), "plug": wiz}
-
-            # Homebridge accessories with Eve power characteristics, on the bridges in config.json.
-            ports = {config.get("bridge", {}).get("port")}
-            for section in ("platforms", "accessories"):
-                for entry in config.get(section, []):
-                    ports.add((entry.get("_bridge") or {}).get("port"))
-            for port in sorted(p for p in ports if isinstance(p, int)):
-                try:
-                    data = await self.hap.accessories(session, "127.0.0.1", port)
-                except Exception:
-                    continue
-                for accessory in data.get("accessories", []):
-                    readings = power_of(data, accessory.get("aid"))
-                    if all(value is None for value in readings.values()):
-                        continue
-                    name = next(
-                        (
-                            c.get("value")
-                            for s in accessory.get("services", [])
-                            for c in s.get("characteristics", [])
-                            if str(c.get("type", "")).upper() in ("23", "00000023-0000-1000-8000-0026BB765291")
-                        ),
-                        f"Accessory {accessory.get('aid')}",
-                    )
-                    found[f"hap:{port}:{accessory.get('aid')}"] = {"name": name, "kind": "Homebridge", "model": None, "plug": HapPlug(self.hap, port, accessory.get("aid"))}
-
+            await self._scan_tuya(config, hosts, found)
+            await self._scan_wiz(config, found)
+            await self._scan_homebridge(session, config, found)
             self.devices = found
             self.scanned_at = time.time()
             LOG.info("Plugs found: %s", ", ".join(f"{d['name']} ({d['kind']})" for d in found.values()) or "none")
+
+    async def _scan_tapo(self, session, login, hosts, found) -> list:
+        """Tapo: any host that answers the KLAP handshake with the account login. Plugs go into
+        found, hubs and lights into self.hubs and self.lights. Returns the hosts left for the
+        other scans (a command-only light's host is never probed)."""
+        auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
+        known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
+        known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
+        known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
+        hubs = {}
+        lights, quiet_hosts = self._command_only_lights(known, auth)
+        hosts = [h for h in hosts if h not in quiet_hosts]
+        probes = (self._probe_tapo(session, known.get(h) or TapoPlug(h, auth), hubs, lights)
+                  for h in await open_hosts(hosts, 80))
+        for result in await asyncio.gather(*probes):
+            if result:
+                found[result[0]] = result[1]
+        # A plug that missed this scan (busy, Wi-Fi blip) stays listed; reads report it.
+        for key, device in self.devices.items():
+            if device["kind"] == "Tapo" and key not in found:
+                found[key] = device
+        # Same for a hub (its sensors are read through it).
+        for key, hub in self.hubs.items():
+            hubs.setdefault(key, hub)
+        self.hubs = hubs
+        if hubs:
+            LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
+        for key, light in self.lights.items():
+            lights.setdefault(key, light)
+        self.lights = lights
+        self._remember_lights()
+        if lights:
+            LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
+        return hosts
+
+    def _command_only_lights(self, known, auth):
+        """Command-only lights (the Table): never probed; known from before (this run or the
+        last one, known-lights.json). ({id: light}, their hosts)"""
+        remembered = self._remembered_lights()
+        lights, quiet_hosts = {}, set()
+        for key in self.no_read:
+            entry = self.lights.get(key) or remembered.get(key)
+            if entry:
+                host = entry["plug"].host if "plug" in entry else entry["host"]
+                plug = known.get(host) or TapoPlug(host, auth)
+                lights[key] = {"name": entry["name"], "model": entry.get("model"), "plug": plug}
+                quiet_hosts.add(host)
+        return lights, quiet_hosts
+
+    async def _probe_tapo(self, session, plug, hubs, lights):
+        """One host: a hub or a light (into hubs / lights), or a plug that measures power
+        ((id, device)), or None."""
+        try:
+            info = await plug.call(session, "get_device_info")
+        except Exception:
+            return None
+        try:
+            name = base64.b64decode(info.get("nickname", "")).decode()
+        except ValueError:
+            name = info.get("nickname") or ""
+        name = name or f"Tapo {info.get('model')}"
+        mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", plug.host)).lower())
+        if "HUB" in str(info.get("type", "")).upper():
+            hubs[f"tapo:{mac}"] = {"name": name, "plug": plug}
+            return None
+        if "BULB" in str(info.get("type", "")).upper():
+            lights[f"tapo:{mac}"] = {"name": name, "model": info.get("model"), "plug": plug}
+            return None
+        try:
+            await plug.call(session, "get_energy_usage")  # only plugs that measure power
+        except Exception:
+            return None
+        return f"tapo:{mac}", {"name": name, "kind": "Tapo", "model": info.get("model"), "plug": plug}
+
+    async def _scan_tuya(self, config, hosts, found) -> None:
+        """Tuya: TuyaLan devices with power DPs; an address that is not configured is found by
+        asking each host with the Tuya port open, since only the right key gets an answer."""
+        tuya = []
+        for platform in self._platforms(config, "TuyaLan"):
+            for conf in platform.get("devices", []):
+                if conf.get("id") and conf.get("key") and (conf.get("wattsId") or conf.get("voltsId") or conf.get("ampsId")):
+                    old = self.devices.get(f"tuya:{conf['id']}")
+                    plug = TuyaPlug(conf)
+                    plug.ip = plug.ip or (old["plug"].ip if old else None)
+                    tuya.append(plug)
+        if not tuya:
+            return
+        missing = [p for p in tuya if not p.ip]
+        if missing:
+            for host in await open_hosts(hosts, 6668):
+                for plug in [p for p in missing if not p.ip]:
+                    try:
+                        await plug.dps(host)
+                        plug.ip = host
+                    except Exception:
+                        pass
+        for plug in tuya:
+            found[f"tuya:{plug.dev_id}"] = {"name": plug.name, "kind": "Tuya", "model": plug.version, "plug": plug}
+
+    async def _scan_wiz(self, config, found) -> None:
+        """WiZ: the configured hosts that are sockets."""
+        for platform in self._platforms(config, "WizSmarthome"):
+            for conf in platform.get("devices", []):
+                host = conf.get("host")
+                if not host:
+                    continue
+                wiz = WizSocket(host)
+                try:
+                    system = await wiz.call("getSystemConfig")
+                except PlugError:
+                    continue
+                if "SOCKET" in str(system.get("moduleName", "")).upper():
+                    mac = str(system.get("mac", host)).lower()
+                    found[f"wiz:{mac}"] = {"name": conf.get("name") or f"WiZ socket {mac[-4:]}", "kind": "WiZ", "model": system.get("moduleName"), "plug": wiz}
+
+    async def _scan_homebridge(self, session, config, found) -> None:
+        """Homebridge accessories with Eve power characteristics, on the bridges in config.json."""
+        ports = {config.get("bridge", {}).get("port")}
+        for section in ("platforms", "accessories"):
+            for entry in config.get(section, []):
+                ports.add((entry.get("_bridge") or {}).get("port"))
+        for port in sorted(p for p in ports if isinstance(p, int)):
+            try:
+                data = await self.hap.accessories(session, "127.0.0.1", port)
+            except Exception:
+                continue
+            for accessory in data.get("accessories", []):
+                readings = power_of(data, accessory.get("aid"))
+                if all(value is None for value in readings.values()):
+                    continue
+                name = next(
+                    (
+                        c.get("value")
+                        for s in accessory.get("services", [])
+                        for c in s.get("characteristics", [])
+                        if str(c.get("type", "")).upper() in ("23", "00000023-0000-1000-8000-0026BB765291")
+                    ),
+                    f"Accessory {accessory.get('aid')}",
+                )
+                found[f"hap:{port}:{accessory.get('aid')}"] = {"name": name, "kind": "Homebridge", "model": None, "plug": HapPlug(self.hap, port, accessory.get("aid"))}
 
     async def scan_loop(self, session) -> None:
         while True:
