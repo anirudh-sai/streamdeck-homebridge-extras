@@ -3564,24 +3564,38 @@ def lg_tvs(args) -> list:
     return tvs
 
 
-def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
-    session_holder = {}
-    countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
+class HelperApi:
+    """The helper's HTTP API for the Stream Deck plugin: one method per route, grouped by what
+    it serves (the Apple TV, the LG TVs, power and sensors, the lights, the Smart Panels' shared
+    state), with the objects they all use."""
 
-    # Basic auth: the exact Authorization header a client must send, or None for no login.
-    expected_auth = None
-    if args.username:
-        token = base64.b64encode(f"{args.username}:{args.password or ''}".encode()).decode()
-        expected_auth = f"Basic {token}"
+    def __init__(self, state: NowPlaying, args, credentials: dict) -> None:
+        self.state, self.args, self.credentials = state, args, credentials
+        self.sessions = {}  # the HTTP sessions and background tasks, from startup to cleanup
+        self.countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
+        # Basic auth: the exact Authorization header a client must send, or None for no login.
+        self.expected_auth = None
+        if args.username:
+            token = base64.b64encode(f"{args.username}:{args.password or ''}".encode()).decode()
+            self.expected_auth = f"Basic {token}"
+        self.hap = HapReader(args)
+        self.plugs = PowerDevices(args, self.hap)
+        self.table = TableAuto(args, self.hap, self.plugs)
+        self.table.album = AlbumLight(args, self.plugs, state)
+        self.table.spot = SupplySpot(self.plugs, Path(args.lgtv_key_dir).expanduser())
+        self.tvs = [] if args.no_lgtv else lg_tvs(args)
+        self._load_smart()
+
+    # Login and CORS ------------------------------------------------------------------------
 
     @web.middleware
-    async def cors(request, handler):
+    async def cors(self, request, handler):
         # The Stream Deck plugin runs in a browser page, so it needs CORS headers.
         # Preflight (OPTIONS) carries no login, so it is answered without one.
         if request.method == "OPTIONS":
             response = web.Response()
-        elif expected_auth and not hmac.compare_digest(
-            request.headers.get("Authorization", "").encode(), expected_auth.encode()
+        elif self.expected_auth and not hmac.compare_digest(
+            request.headers.get("Authorization", "").encode(), self.expected_auth.encode()
         ):
             # No WWW-Authenticate header: the plugin's hidden page must not pop up a login box.
             response = web.Response(status=401, text="Helper login wrong")
@@ -3593,55 +3607,62 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def tv_muted(tv) -> bool:
-        """The TV's own mute, or (sound on an eARC device) the Apple TV's volume at 0: a mute
-        from the Apple TV remote goes to the eARC device, which the TV never hears about."""
-        on_speakers = str(tv.sound.get("soundOutput") or "").startswith("tv_speaker")
-        return bool(tv.muted) or (not on_speakers and tv.power not in TV_OFF_STATES and state.atv_muted())
+    # The Apple TV --------------------------------------------------------------------------
 
-    async def nowplaying(_request):
-        info = state.to_json()
+    async def nowplaying(self, _request):
+        info = self.state.to_json()
         # The Apple TV's volume buttons drive the TV over HDMI-CEC, so the volume heard is
         # the TV's: taken from the first LG TV that is on (none: no volume shown).
-        tv = next((t for t in tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
+        tv = next((t for t in self.tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
         if tv is not None:
             info["volume"] = tv.volume
-            info["muted"] = tv_muted(tv)
+            info["muted"] = self.tv_muted(tv)
         info["helperVersion"] = HELPER_VERSION
         return web.json_response(info)
 
-    async def artwork(_request):
-        if not state.artwork:
+    async def artwork(self, _request):
+        if not self.state.artwork:
             return web.Response(status=404)
-        data, mimetype = state.artwork
+        data, mimetype = self.state.artwork
         return web.Response(body=data, content_type=mimetype)
 
-    async def appicon(request):
+    async def appicon(self, request):
         # The plugin asks for a specific app, so an app switch mid-request
         # cannot hand it another app's icon.
-        bundle_id = request.query.get("v") or state.app_id
+        bundle_id = request.query.get("v") or self.state.app_id
         if not bundle_id or not BUNDLE_ID.match(bundle_id):
             return web.Response(status=404)
         # Shielded: the lookup finishes and is cached even if the plugin gives up waiting.
-        icon = await asyncio.shield(state.app_icon(session_holder["session"], bundle_id, countries))
+        icon = await asyncio.shield(self.state.app_icon(self.sessions["session"], bundle_id, self.countries))
         if not icon:
             return web.Response(status=404)
         data, mimetype = icon
         return web.Response(body=data, content_type=mimetype)
 
-    async def command(request):
+    async def command(self, request):
         name = request.match_info["name"]
-        if state.atv is None:
+        if self.state.atv is None:
             return web.Response(status=503, text="Apple TV not connected")
+        actions = self._commands(request)
+        if name not in actions:
+            return web.Response(status=404, text=f"Unknown command {name}")
+        try:
+            await actions[name]()
+        except Exception as exc:
+            LOG.warning("Command %s failed: %s", name, exc)
+            return web.Response(status=502, text=str(exc))
+        return web.Response(status=204)
 
+    def _commands(self, request) -> dict:
+        """The remote's commands, each a call to the Apple TV."""
+        state = self.state
         # Skips take ?seconds=N (default 10, kept between 1 and 600).
         try:
             seconds = float(request.query.get("seconds", "10"))
         except ValueError:
             seconds = 10.0
         seconds = max(1.0, min(600.0, seconds))
-
-        actions = {
+        return {
             "play_pause": lambda: state.atv.remote_control.play_pause(),
             "next": lambda: state.atv.remote_control.next(),
             "previous": lambda: state.atv.remote_control.previous(),
@@ -3654,36 +3675,32 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             "repeat": lambda: state.atv.remote_control.set_repeat(
                 {"off": RepeatState.All, "all": RepeatState.Track}.get(state.shuffle_repeat()["repeat"], RepeatState.Off)),
         }
-        if name not in actions:
-            return web.Response(status=404, text=f"Unknown command {name}")
 
-        try:
-            await actions[name]()
-        except Exception as exc:
-            LOG.warning("Command %s failed: %s", name, exc)
-            return web.Response(status=502, text=str(exc))
-        return web.Response(status=204)
+    # The LG TVs ----------------------------------------------------------------------------
 
-    hap = HapReader(args)
-    plugs = PowerDevices(args, hap)
-    table = TableAuto(args, hap, plugs)
-    table.album = AlbumLight(args, plugs, state)
-    table.spot = SupplySpot(plugs, Path(args.lgtv_key_dir).expanduser())
-    tvs = [] if args.no_lgtv else lg_tvs(args)
+    def tv_muted(self, tv) -> bool:
+        """The TV's own mute, or (sound on an eARC device) the Apple TV's volume at 0: a mute
+        from the Apple TV remote goes to the eARC device, which the TV never hears about."""
+        on_speakers = str(tv.sound.get("soundOutput") or "").startswith("tv_speaker")
+        return bool(tv.muted) or (not on_speakers and tv.power not in TV_OFF_STATES and self.state.atv_muted())
 
-    async def tv_status(request):
+    def _tv(self, request):
+        """The TV a request names (?tv=), else the first one, else None."""
+        return next((t for t in self.tvs if t.id == request.query.get("tv")), None) or (self.tvs[0] if self.tvs else None)
+
+    async def tv_status(self, request):
         wanted = request.query.get("tv")
-        apple_tv = state.brief()
+        apple_tv = self.state.brief()
         listed = [
-            {**tv.status(), "muted": tv_muted(tv), "appleTv": apple_tv}
-            for tv in tvs
+            {**tv.status(), "muted": self.tv_muted(tv), "appleTv": apple_tv}
+            for tv in self.tvs
             if not wanted or tv.id == wanted
         ]
         return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
-    async def tv_appicon(request):
+    async def tv_appicon(self, request):
         """A TV app's icon (webOS launch point), fetched from the TV once and kept."""
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+        tv = self._tv(request)
         app_id = request.query.get("app", "")
         if tv is None or not app_id:
             return web.Response(status=404)
@@ -3694,7 +3711,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 return web.Response(status=404)
             try:
                 # The TV serves its icons itself, with its own self-signed certificate.
-                async with session_holder["session"].get(url, timeout=ClientTimeout(total=8), ssl=False) as response:
+                async with self.sessions["session"].get(url, timeout=ClientTimeout(total=8), ssl=False) as response:
                     if response.status != 200:
                         LOG.info("TV %s: app icon %s: HTTP %s", tv.name, app_id, response.status)
                         return web.Response(status=404)
@@ -3706,8 +3723,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         data, content_type = cached
         return web.Response(body=data, content_type=content_type.split(";")[0])
 
-    async def tv_input(request):
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+    async def tv_input(self, request):
+        tv = self._tv(request)
         if tv is None:
             return web.Response(status=404, text="No LG TV")
         try:
@@ -3719,8 +3736,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="TV did not take the command")
         return web.Response(status=204)
 
-    async def tv_volume(request):
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+    async def tv_volume(self, request):
+        tv = self._tv(request)
         if tv is None:
             return web.Response(status=404, text="No LG TV")
         try:
@@ -3734,24 +3751,29 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="TV did not take the command")
         return web.Response(status=204)
 
-    async def power_devices(request):
+    # Power and sensors ---------------------------------------------------------------------
+
+    async def _first_scan(self) -> None:
+        """Waits for the first network scan if it is still running."""
+        if self.plugs.scanned_at is None:
+            async with self.plugs.scan_lock:
+                pass
+
+    async def power_devices(self, request):
         if request.query.get("rescan"):
             try:
-                await asyncio.shield(plugs.scan(session_holder["plugs"]))
+                await asyncio.shield(self.plugs.scan(self.sessions["plugs"]))
             except Exception as exc:
                 LOG.warning("Plug scan failed: %s", exc)
-        elif plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
-        return web.json_response(plugs.listing())
+        else:
+            await self._first_scan()
+        return web.json_response(self.plugs.listing())
 
-    async def sensors(request):
-        if plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
+    async def sensors(self, request):
+        await self._first_scan()
         try:
             return web.json_response(
-                await plugs.sensors(session_holder["plugs"], request.query.get("fresh") == "1")
+                await self.plugs.sensors(self.sessions["plugs"], request.query.get("fresh") == "1")
             )
         except PlugError as exc:
             return web.Response(status=502, text=str(exc))
@@ -3759,18 +3781,23 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             LOG.warning("Sensor read failed: %s", exc)
             return web.Response(status=502, text="Hub unreachable")
 
-    async def power(request):
+    async def power(self, request):
         device_id = request.query.get("device")
         if device_id:
-            try:
-                fresh = request.query.get("fresh") == "1"
-                return web.json_response(await plugs.read(session_holder["plugs"], device_id, fresh))
-            except PlugError as exc:
-                return web.Response(status=502, text=str(exc))
-            except Exception as exc:
-                LOG.warning("Plug %s read failed: %s", device_id, exc)
-                return web.Response(status=502, text="Plug unreachable")
+            return await self._plug_power(device_id, request.query.get("fresh") == "1")
+        return await self._bridge_power(request)
 
+    async def _plug_power(self, device_id: str, fresh: bool):
+        try:
+            return web.json_response(await self.plugs.read(self.sessions["plugs"], device_id, fresh))
+        except PlugError as exc:
+            return web.Response(status=502, text=str(exc))
+        except Exception as exc:
+            LOG.warning("Plug %s read failed: %s", device_id, exc)
+            return web.Response(status=502, text="Plug unreachable")
+
+    async def _bridge_power(self, request):
+        """An accessory's Eve power readings, from a Homebridge bridge (?bridge=host:port&aid=)."""
         host, _, port = request.query.get("bridge", "").rpartition(":")
         try:
             aid = int(request.query.get("aid", ""))
@@ -3780,7 +3807,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         except ValueError:
             return web.Response(status=400, text="Bad bridge or aid")
         try:
-            data = await hap.accessories(session_holder["session"], host, port)
+            data = await self.hap.accessories(self.sessions["session"], host, port)
         except web.HTTPException as exc:
             # Returned, not raised, so the CORS middleware adds its headers.
             return web.Response(status=exc.status, text=exc.text)
@@ -3789,18 +3816,18 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Bridge unreachable")
         return web.json_response(power_of(data, aid))
 
-    async def lights(request):
-        if plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
-        return web.json_response(plugs.light_listing())
+    # The lights ----------------------------------------------------------------------------
 
-    async def light_learn(request):
+    async def lights(self, request):
+        await self._first_scan()
+        return web.json_response(self.plugs.light_listing())
+
+    async def light_learn(self, request):
         light_id, look = request.query.get("light", ""), request.query.get("look", "")
         if not light_id or not look:
             return web.Response(status=400, text="light and look needed")
         try:
-            await plugs.learn_look(session_holder["plugs"], light_id, look)
+            await self.plugs.learn_look(self.sessions["plugs"], light_id, look)
         except KeyError:
             return web.Response(status=404, text="No such light")
         except PlugError as exc:
@@ -3810,10 +3837,10 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Light unreachable")
         return web.Response(status=204)
 
-    async def light_apply(request):
+    async def light_apply(self, request):
         light_id, look = request.query.get("light", ""), request.query.get("look", "")
         try:
-            done = await plugs.apply_look(session_holder["plugs"], light_id, look)
+            done = await self.plugs.apply_look(self.sessions["plugs"], light_id, look)
         except KeyError:
             return web.Response(status=404, text="No such light or look")
         except PlugError as exc:
@@ -3824,7 +3851,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Light unreachable")
         return web.Response(status=204 if done else 409, text=None if done else "The light is off")
 
-    async def light_auto(request):
+    async def light_auto(self, request):
+        table = self.table
         if request.method == "GET":
             return web.json_response(table.setup)
         # Only the Stream Deck on this Mac sets it up: one on another Mac (its own settings) is
@@ -3847,21 +3875,25 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         table.configure(setup)
         return web.Response(status=204)
 
-    # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at", epoch
-    # ms) keeps the newest; the event marks keep the latest of each.
-    smart = {"layout": None, "flash": None, "order": None, "marks": {}}
-    # Times every Stream Deck shows the same (the power supply's since / last outage, when each
-    # scene setup's scene was set): {key: {value, since, extra}}, the newest since winning.
-    # Kept in a file, so a helper restart keeps them.
-    times_file = Path(args.lgtv_key_dir).expanduser() / "shared-times.json"
-    try:
-        smart["times"] = json.loads(times_file.read_text())
-        if not isinstance(smart["times"], dict):
-            smart["times"] = {}
-    except (OSError, ValueError):
-        smart["times"] = {}
+    # The Smart Panels' shared state --------------------------------------------------------
 
-    async def smart_sync(request):
+    def _load_smart(self) -> None:
+        # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at",
+        # epoch ms) keeps the newest; the event marks keep the latest of each.
+        self.smart = {"layout": None, "flash": None, "order": None, "marks": {}}
+        # Times every Stream Deck shows the same (the power supply's since / last outage, when
+        # each scene setup's scene was set): {key: {value, since, extra}}, the newest since
+        # winning. Kept in a file, so a helper restart keeps them.
+        self.times_file = Path(self.args.lgtv_key_dir).expanduser() / "shared-times.json"
+        try:
+            self.smart["times"] = json.loads(self.times_file.read_text())
+            if not isinstance(self.smart["times"], dict):
+                self.smart["times"] = {}
+        except (OSError, ValueError):
+            self.smart["times"] = {}
+
+    async def smart_sync(self, request):
+        smart = self.smart
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -3875,88 +3907,105 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 if kept is None or mine["at"] > kept.get("at", 0):
                     smart[part] = mine
         times = body.get("times")
-        if isinstance(times, dict):
-            changed = False
-            for key, mine in list(times.items())[:50]:
-                if not (isinstance(key, str) and isinstance(mine, dict)):
-                    continue
-                since, value = mine.get("since"), mine.get("value")
-                if not (isinstance(since, (int, float)) and since > 0 and isinstance(value, str)):
-                    continue
-                kept = smart["times"].get(key)
-                if kept is None or since > kept.get("since", 0):
-                    extra = mine.get("extra")
-                    # The power back after a cut some Stream Deck saw start: the cut's length is
-                    # worked out here, from when it started (a Stream Deck that started during
-                    # the cut only knows part of it).
-                    if key == "supply" and kept and kept.get("value") == "off" and value == "on":
-                        extra = round((since - kept.get("since", since)) / 1000, 2)
-                    smart["times"][key] = {
-                        "value": value[:500],
-                        "since": since,
-                        "extra": extra if isinstance(extra, (int, float)) else 0,
-                    }
-                    changed = True
-            if changed:
-                try:
-                    times_file.parent.mkdir(parents=True, exist_ok=True)
-                    times_file.write_text(json.dumps(smart["times"]))
-                except OSError as exc:
-                    LOG.warning("Shared times not saved: %s", exc)
+        if isinstance(times, dict) and self._merge_times(times):
+            try:
+                self.times_file.parent.mkdir(parents=True, exist_ok=True)
+                self.times_file.write_text(json.dumps(smart["times"]))
+            except OSError as exc:
+                LOG.warning("Shared times not saved: %s", exc)
         marks = body.get("marks")
         if isinstance(marks, dict):
             for key, value in marks.items():
                 if isinstance(value, (int, float)) and value > smart["marks"].get(key, 0):
                     smart["marks"][key] = value
-        return web.json_response({**smart, "table": {"on": table.light_on}})
+        return web.json_response({**smart, "table": {"on": self.table.light_on}})
 
-    async def on_startup(_app):
-        session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
-        session_holder["connector"] = asyncio.create_task(
-            connect_loop(state, args.id, credentials)
-        )
+    def _merge_times(self, times: dict) -> bool:
+        """A Stream Deck's shared times into the kept ones (the newest since wins); whether any
+        changed."""
+        kept_times = self.smart["times"]
+        changed = False
+        for key, mine in list(times.items())[:50]:
+            if not (isinstance(key, str) and isinstance(mine, dict)):
+                continue
+            since, value = mine.get("since"), mine.get("value")
+            if not (isinstance(since, (int, float)) and since > 0 and isinstance(value, str)):
+                continue
+            kept = kept_times.get(key)
+            if kept is None or since > kept.get("since", 0):
+                extra = mine.get("extra")
+                # The power back after a cut some Stream Deck saw start: the cut's length is
+                # worked out here, from when it started (a Stream Deck that started during
+                # the cut only knows part of it).
+                if key == "supply" and kept and kept.get("value") == "off" and value == "on":
+                    extra = round((since - kept.get("since", since)) / 1000, 2)
+                kept_times[key] = {
+                    "value": value[:500],
+                    "since": since,
+                    "extra": extra if isinstance(extra, (int, float)) else 0,
+                }
+                changed = True
+        return changed
+
+    # Startup and cleanup -------------------------------------------------------------------
+
+    async def on_startup(self, _app):
+        held = self.sessions
+        held["session"] = ClientSession(timeout=ClientTimeout(total=10))
+        held["connector"] = asyncio.create_task(connect_loop(self.state, self.args.id, self.credentials))
         # Plugs get their own session: Tapo's session cookie is sent by hand, not from a jar.
-        session_holder["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
-        session_holder["scanner"] = asyncio.create_task(plugs.scan_loop(session_holder["plugs"]))
-        session_holder["table"] = asyncio.create_task(table.run(session_holder["session"], session_holder["plugs"]))
+        held["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
+        held["scanner"] = asyncio.create_task(self.plugs.scan_loop(held["plugs"]))
+        held["table"] = asyncio.create_task(self.table.run(held["session"], held["plugs"]))
         # TVs: long-lived connections, so only connecting is timed (10 s), not the whole session.
-        session_holder["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
-        session_holder["tvs"] = [asyncio.create_task(tv.run(session_holder["tv"])) for tv in tvs]
-        if tvs:
-            LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in tvs))
+        held["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
+        held["tvs"] = [asyncio.create_task(tv.run(held["tv"])) for tv in self.tvs]
+        if self.tvs:
+            LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in self.tvs))
 
-    async def on_cleanup(_app):
-        session_holder["connector"].cancel()
-        session_holder["scanner"].cancel()
-        session_holder["table"].cancel()
-        for task in session_holder.get("tvs", []):
+    async def on_cleanup(self, _app):
+        held = self.sessions
+        held["connector"].cancel()
+        held["scanner"].cancel()
+        held["table"].cancel()
+        for task in held.get("tvs", []):
             task.cancel()
-        await session_holder["session"].close()
-        await session_holder["plugs"].close()
-        await session_holder["tv"].close()
-        state.detach()
+        await held["session"].close()
+        await held["plugs"].close()
+        await held["tv"].close()
+        self.state.detach()
 
-    app = web.Application(middlewares=[cors])
-    app.router.add_get("/nowplaying", nowplaying)
-    app.router.add_get("/artwork", artwork)
-    app.router.add_get("/appicon", appicon)
-    app.router.add_post("/command/{name}", command)
-    app.router.add_get("/power", power)
-    app.router.add_get("/power/devices", power_devices)
-    app.router.add_get("/sensors", sensors)
-    app.router.add_get("/tv", tv_status)
-    app.router.add_get("/tv/appicon", tv_appicon)
-    app.router.add_post("/tv/input", tv_input)
-    app.router.add_post("/tv/volume", tv_volume)
-    app.router.add_post("/smart/sync", smart_sync)
-    app.router.add_get("/lights", lights)
-    app.router.add_post("/lights/learn", light_learn)
-    app.router.add_post("/lights/apply", light_apply)
-    app.router.add_get("/lights/auto", light_auto)
-    app.router.add_post("/lights/auto", light_auto)
-    app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
-    app.on_startup.append(on_startup)
-    app.on_cleanup.append(on_cleanup)
+
+def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
+    api = HelperApi(state, args, credentials)
+    app = web.Application(middlewares=[api.cors])
+    routes = (
+        ("GET", "/nowplaying", api.nowplaying),
+        ("GET", "/artwork", api.artwork),
+        ("GET", "/appicon", api.appicon),
+        ("POST", "/command/{name}", api.command),
+        ("GET", "/power", api.power),
+        ("GET", "/power/devices", api.power_devices),
+        ("GET", "/sensors", api.sensors),
+        ("GET", "/tv", api.tv_status),
+        ("GET", "/tv/appicon", api.tv_appicon),
+        ("POST", "/tv/input", api.tv_input),
+        ("POST", "/tv/volume", api.tv_volume),
+        ("POST", "/smart/sync", api.smart_sync),
+        ("GET", "/lights", api.lights),
+        ("POST", "/lights/learn", api.light_learn),
+        ("POST", "/lights/apply", api.light_apply),
+        ("GET", "/lights/auto", api.light_auto),
+        ("POST", "/lights/auto", api.light_auto),
+        ("OPTIONS", "/{tail:.*}", api.nowplaying),  # answered by the middleware
+    )
+    for method, path, handler in routes:
+        if method == "GET":
+            app.router.add_get(path, handler)  # (with HEAD)
+        else:
+            app.router.add_route(method, path, handler)
+    app.on_startup.append(api.on_startup)
+    app.on_cleanup.append(api.on_cleanup)
     return app
 
 
