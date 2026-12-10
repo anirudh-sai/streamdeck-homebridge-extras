@@ -2570,7 +2570,8 @@ def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
 
 
 def render(artwork: bytes, folder: Path) -> dict:
-    """Everything the helper needs for one cover."""
+    """Everything the helper needs for one cover: the strip's segments, the other lights, the
+    PC's LEDs, and (for the log) the palette and the colours at the saved places."""
     desk_file = Desk(folder)
     desk = desk_file.read()
     palette = cover_palette(artwork)
@@ -2580,161 +2581,201 @@ def render(artwork: bytes, folder: Path) -> dict:
         LOG.info("cover field not read: %s", exc)
         field = None
     field = fold_warm_pixels(field, palette)
-    pastel = None
-    pastel_bg = None
-    try:
-        raw = _raw_cover_pixels(artwork)
-        if pastel_cover(raw):
-            pastel_bg = pastel_background(raw)
-            pastel = pastel_states(palette, desk, background=pastel_bg, pixels=(field or {}).get("pixels"))
-    except Exception as exc:
-        LOG.info("pastel check failed: %s", exc)
-    spots = None if pastel else dark_spots(palette, field, desk)
-    gaps = None
-    if pastel:
-        states, pinned = pastel, []
-    elif spots:
-        states, pinned = spots
-    else:
-        states, pinned = strip_states(palette, field, desk)
-        gaps = dark_gaps(states, field, desk, palette)
-        if gaps:
-            states = gaps
-    if spots and states:
-        # A dark cover's accents: one segment each at their place on the cover (its lower half
-        # under the desk, its upper half behind the monitor), if not already lit.
-        positions, upper, heights = desk["positions"], set(desk["upper"]), desk["heights"]
-        for c in palette:
-            if not c.get("accent") or c["sat"] <= 0:
-                continue
-            run = [g for g in positions if g not in heights and ((g in upper) == (c.get("y", 0.5) < 0.5))]
-            if not run:
-                continue
-            run.sort(key=lambda g: positions[g])
-            i = min(range(len(run)), key=lambda i: abs(positions[run[i]] - c["x"]))
-            if run[i] < len(states) and states[run[i]][2]:
-                continue  # already shown there (the cover's main spot)
-            sent = strip_translate(c["hue"])
-            if any(st[2] and st[1] and min(abs(st[0] - sent), 360 - abs(st[0] - sent)) <= 20 for st in states):
-                continue  # already shown on the strip
-            if c.get("y", 0.5) >= 0.5:
-                # Under the desk the strip sits a little right of where the cover puts it (as
-                # seen from the seat): this many segments further left.
-                i = max(0, i - UNDER_ACCENT_SHIFT)
-            g = run[i]
-            if g < len(states) and not states[g][2]:
-                states[g] = [strip_translate(c["hue"]), 100, STRIP_LEVEL, 0]
-                pinned.append({"place": "accent", "hue": round(c["hue"])})
-    if (spots or gaps) and states:
-        # A dark cover lit only where its colour is: each lit segment one of the cover's own
-        # colours (the nearest), never a stray hue from a few pixels.
-        own = [c["hue"] for c in palette if c["sat"] > 0]
-        if own and not any(c["sat"] == 0 for c in palette):
-            shown = {strip_seen(st[0]) for st in states if st[2] and st[1]}
-            unshown = [h for h in own if all(min(abs(h - x), 360 - abs(h - x)) > 30 for x in shown)]
-            spare = unshown[0] if unshown else own[0]
-            for g, st in enumerate(states):
-                if st[2] and not st[1]:
-                    states[g] = [strip_translate(spare), 100, st[2], st[3]]
-        if own:
-            for g, st in enumerate(states):
-                if st[2] and st[1]:
-                    seen = strip_seen(st[0])
-                    near = min(own, key=lambda h: min(abs(h - seen), 360 - abs(h - seen)))
-                    states[g] = [strip_translate(near), st[1], st[2], st[3]]
+    pastel, pastel_bg = _pastel_glow(artwork, palette, desk, field)
+    states, pinned, dark = _strip_glow(palette, field, desk, pastel)
     rainbow = spectrum(field)
     if rainbow and states:
         drawn = spectrum_states(states, rainbow, desk)
         if drawn:
-            states, gaps = drawn, drawn
+            states, dark = drawn, True
             pinned = (pinned or []) + [{"place": "tvstands (rainbow)", "hue": h} for h in rainbow]
-    # No pink on the strip a cover does not have: a crimson (a red stripe) the translator turns
-    # pink shows as the cover's red.
+    states = _true_reds_and_pinks(states, palette)
+    lights = {}
+    if states:
+        for name, rank, band, level, translator in desk_file.extras():
+            lights[name.lower()] = _other_light(palette, field, states, desk, rank, band, level, translator,
+                                                dark, pastel, pastel_bg)
+    return {
+        "engine": ENGINE_VERSION,
+        "pc": _pc_glow(artwork, desk_file, field, palette, states, dark, rainbow),
+        "states": states,
+        "pinned": pinned,
+        "under": _under_colour(states, desk),
+        "palette": [{k: c[k] for k in ("hue", "sat", "weight", "x")} for c in palette],
+        "lights": lights,
+    }
+
+
+def _pastel_glow(artwork: bytes, palette: list, desk: dict, field):
+    """A pastel cover's strip (None for any other cover), and its sleeve's hue (or None)."""
+    try:
+        raw = _raw_cover_pixels(artwork)
+        if pastel_cover(raw):
+            background = pastel_background(raw)
+            return pastel_states(palette, desk, background=background, pixels=(field or {}).get("pixels")), background
+    except Exception as exc:
+        LOG.info("pastel check failed: %s", exc)
+    return None, None
+
+
+def _strip_glow(palette: list, field, desk: dict, pastel):
+    """The strip's states, the colours at the saved places, and whether it is a dark cover's
+    glow (lit only where its colour is): pastel, else a dark cover's spots, else the cover mapped
+    across the desk (its black parts left dark when it has them)."""
+    if pastel:
+        return pastel, [], False
+    spots = dark_spots(palette, field, desk)
+    if spots:
+        states, pinned = spots
+        if states:
+            _place_dark_accents(states, pinned, palette, desk)
+    else:
+        states, pinned = strip_states(palette, field, desk)
+        gaps = dark_gaps(states, field, desk, palette)
+        if not gaps:
+            return states, pinned, False
+        states = gaps
+    if states:
+        _only_own_colours(states, palette)
+    return states, pinned, True
+
+
+def _place_dark_accents(states: list, pinned: list, palette: list, desk: dict) -> None:
+    """A dark cover's accents: one segment each at their place on the cover (its lower half
+    under the desk, its upper half behind the monitor), if not already lit or shown."""
+    positions, upper, heights = desk["positions"], set(desk["upper"]), desk["heights"]
+    for c in palette:
+        if not c.get("accent") or c["sat"] <= 0:
+            continue
+        run = [g for g in positions if g not in heights and ((g in upper) == (c.get("y", 0.5) < 0.5))]
+        if not run:
+            continue
+        run.sort(key=lambda g: positions[g])
+        i = min(range(len(run)), key=lambda i: abs(positions[run[i]] - c["x"]))
+        if run[i] < len(states) and states[run[i]][2]:
+            continue  # already shown there (the cover's main spot)
+        sent = strip_translate(c["hue"])
+        if any(st[2] and st[1] and min(abs(st[0] - sent), 360 - abs(st[0] - sent)) <= 20 for st in states):
+            continue  # already shown on the strip
+        if c.get("y", 0.5) >= 0.5:
+            # Under the desk the strip sits a little right of where the cover puts it (as seen
+            # from the seat): this many segments further left.
+            i = max(0, i - UNDER_ACCENT_SHIFT)
+        g = run[i]
+        if g < len(states) and not states[g][2]:
+            states[g] = [strip_translate(c["hue"]), 100, STRIP_LEVEL, 0]
+            pinned.append({"place": "accent", "hue": round(c["hue"])})
+
+
+def _only_own_colours(states: list, palette: list) -> None:
+    """A dark cover lit only where its colour is: each lit segment one of the cover's own colours
+    (the nearest), never a stray hue from a few pixels; a white segment takes a colour the strip
+    does not show yet."""
+    own = [c["hue"] for c in palette if c["sat"] > 0]
+    if own and not any(c["sat"] == 0 for c in palette):
+        shown = {strip_seen(st[0]) for st in states if st[2] and st[1]}
+        unshown = [h for h in own if all(min(abs(h - x), 360 - abs(h - x)) > 30 for x in shown)]
+        spare = unshown[0] if unshown else own[0]
+        for g, st in enumerate(states):
+            if st[2] and not st[1]:
+                states[g] = [strip_translate(spare), 100, st[2], st[3]]
+    if own:
+        for g, st in enumerate(states):
+            if st[2] and st[1]:
+                seen = strip_seen(st[0])
+                near = min(own, key=lambda h: min(abs(h - seen), 360 - abs(h - seen)))
+                states[g] = [strip_translate(near), st[1], st[2], st[3]]
+
+
+def _true_reds_and_pinks(states: list, palette: list) -> list:
+    """No pink on the strip a cover does not have (a crimson the translator turns pink shows as
+    the cover's red), and the other way: a cover with a pink but no red (a raspberry title on
+    black and white) shows pink, not the red its pink's warm end rounds to."""
     if states and not any(c["sat"] > 0 and STRIP_PINK_FROM - 10 <= c["hue"] < 350 for c in palette):
         reds = [c for c in palette if c["sat"] > 0 and (c["hue"] >= 350 or c["hue"] < 30)]
         red = strip_translate(reds[0]["hue"]) if reds else 0
         states = [[red] + list(st[1:]) if st[2] and st[1] and STRIP_PINK_FROM <= st[0] < 350 else st for st in states]
-    # And the other way: a cover with a pink but no red (a raspberry title on black and white)
-    # shows pink, not the red its pink's warm end rounds to.
     pinks = [c for c in palette if c["sat"] > 0 and STRIP_RED_PINK[0] <= c["hue"] < STRIP_RED_PINK[1]]
     if states and pinks and not any(c["sat"] > 0 and (c["hue"] >= 350 or c["hue"] < 30) for c in palette):
         pink = strip_translate(max(pinks, key=lambda c: c["weight"])["hue"])
         states = [[pink] + list(st[1:]) if st[2] and st[1] and (strip_seen(st[0]) >= 345 or strip_seen(st[0]) < 25)
                   else st for st in states]
-    lights = {}
-    if states:
-        for name, rank, band, level, translator in desk_file.extras():
-            if spots or gaps:
-                lights[name.lower()] = {"off": "a dark cover: its colour only where it is"}
-                continue
-            if pastel:
-                # The front light the sleeve's cream (a soft warm white), the others its colours:
-                # one under the desk the outer colour, one without a place the inner.
-                coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
-                if rank == 1 and pastel_bg is not None:
-                    hue = light_hue(pastel_bg, translator)
-                    lights[name.lower()] = {"hue": hue, "sat": PASTEL_BACKGROUND_SAT, "brightness": round(100 * level)}
-                elif rank == 1:
-                    lights[name.lower()] = {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
-                else:
-                    c = coloured[-1] if band else coloured[0]
-                    hue = light_hue(c["hue"], translator)
-                    lights[name.lower()] = {"hue": hue, "sat": 100, "brightness": round(100 * level)}
-                continue
-            decided = light_decision(palette, field, states, desk, rank, band, level, translator)
-            # Accents are the strip's (a few segments at its left): a light that would take one
-            # takes the cover's main colour instead.
-            main = sorted((c for c in palette if not c.get("accent") and c["sat"] > 0 and c["weight"] >= 0.2),
-                          key=lambda c: -c["weight"])
-            to_light = lambda h: light_hue(h, translator)
-            accents = [to_light(c["hue"]) for c in palette if c.get("accent")]
-            if main and decided.get("sat") and any(min(abs(decided["hue"] - h), 360 - abs(decided["hue"] - h)) <= 12 for h in accents):
-                decided = {**decided, "hue": to_light(main[0]["hue"]), "sat": main[0]["sat"]}
-            lights[name.lower()] = decided
-    under = None
-    if states and desk["positions"]:
-        positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
-        mid = min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))
-        under = states[mid][:2]
-    pc = None
+    return states
+
+
+def _other_light(palette: list, field, states: list, desk: dict, rank: int, band, level: float,
+                 translator: str, dark: bool, pastel, pastel_bg) -> dict:
+    """One light that follows the cover besides the strip (album-lights.json "extra")."""
+    if dark:
+        return {"off": "a dark cover: its colour only where it is"}
+    if pastel:
+        # The front light the sleeve's cream (a soft warm white), the others its colours: one
+        # under the desk the outer colour, one without a place the inner.
+        coloured = sorted((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"])
+        if rank == 1 and pastel_bg is not None:
+            return {"hue": light_hue(pastel_bg, translator), "sat": PASTEL_BACKGROUND_SAT, "brightness": round(100 * level)}
+        if rank == 1:
+            return {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
+        c = coloured[-1] if band else coloured[0]
+        return {"hue": light_hue(c["hue"], translator), "sat": 100, "brightness": round(100 * level)}
+    decided = light_decision(palette, field, states, desk, rank, band, level, translator)
+    # Accents are the strip's (a few segments at its left): a light that would take one takes
+    # the cover's main colour instead.
+    main = sorted((c for c in palette if not c.get("accent") and c["sat"] > 0 and c["weight"] >= 0.2),
+                  key=lambda c: -c["weight"])
+    accents = [light_hue(c["hue"], translator) for c in palette if c.get("accent")]
+    if main and decided.get("sat") and any(min(abs(decided["hue"] - h), 360 - abs(decided["hue"] - h)) <= 12 for h in accents):
+        decided = {**decided, "hue": light_hue(main[0]["hue"], translator), "sat": main[0]["sat"]}
+    return decided
+
+
+def _under_colour(states: list, desk: dict):
+    """The colour under the desk's middle ([hue, sat]), or None."""
+    if not (states and desk["positions"]):
+        return None
+    positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
+    mid = min(positions, key=lambda seg: abs(positions[seg] - 0.5) + (seg in upper or seg in heights))
+    return states[mid][:2]
+
+
+def _pc_glow(artwork: bytes, desk_file: "Desk", field, palette: list, states: list, dark: bool, rainbow):
+    """The PC's LEDs ({zone: {led: [r, g, b]}}) when album-lights.json names an OpenRGB PC, else None."""
     try:
         conf = json.loads(desk_file.extra_file.read_text()).get("openrgb")
-        if isinstance(conf, dict) and conf.get("host"):
-            layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
-            # The colours the desk shows (as the cover's hues): a PC place far from all of them
-            # is noise.
-            shown = sorted({strip_seen(st[0]) for st in states if st[1] and st[2]})
-            dark_places = set()
-            try:
-                fine = [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _raw_cover_pixels(artwork, PC_DOT_SIZE)]
-            except Exception:
-                fine = None
-            leds = pc_leds(field, palette, layout, bool(spots or gaps), shown, dark_places, fine)
-            pc_unmix(leds, layout)
-            dotted = bool(fine) and sum(1 for p in fine if p[4] < MAP_DARK) >= PC_DOTTED_DARK * len(fine) and \
-                sum(1 for p in fine if p[4] >= LEG_MIN_V) >= PC_DOTTED_LIT * len(fine)
-            pc_dots(leds, layout, dark_places, dotted)
-            if rainbow:
-                pc_rainbow(leds, layout, list(rainbow))
-            leds = {z: ({i: [round(c * PC_FAN_LEVEL) for c in rgb] for i, rgb in v.items()} if z in PC_FANS else v)
-                    for z, v in leds.items()}
-            leds = {z: ({i: [round(c * k) for c, k in zip(rgb, PC_BALANCE[z])] for i, rgb in v.items()} if z in PC_BALANCE else v)
-                    for z, v in leds.items()}
-            for zone, parts in layout.items():
-                if not parts:  # listed with nothing placed: off during the glow (the logo)
-                    leds[zone] = {0: [0, 0, 0]}
-            pc = {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
+        if not (isinstance(conf, dict) and conf.get("host")):
+            return None
+        layout = conf.get("layout") if isinstance(conf.get("layout"), dict) else PC_LAYOUT
+        # The colours the desk shows (as the cover's hues): a PC place far from all of them is noise.
+        shown = sorted({strip_seen(st[0]) for st in states if st[1] and st[2]})
+        dark_places = set()
+        try:
+            fine = [(x, y, *_hsv(r, g, b)) for x, y, r, g, b in _raw_cover_pixels(artwork, PC_DOT_SIZE)]
+        except Exception:
+            fine = None
+        leds = pc_leds(field, palette, layout, dark, shown, dark_places, fine)
+        pc_unmix(leds, layout)
+        dotted = bool(fine) and sum(1 for p in fine if p[4] < MAP_DARK) >= PC_DOTTED_DARK * len(fine) and \
+            sum(1 for p in fine if p[4] >= LEG_MIN_V) >= PC_DOTTED_LIT * len(fine)
+        pc_dots(leds, layout, dark_places, dotted)
+        if rainbow:
+            pc_rainbow(leds, layout, list(rainbow))
+        return _pc_levels(leds, layout)
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
         LOG.info("PC LEDs not mapped: %s", exc)
-    return {
-        "engine": ENGINE_VERSION,
-        "pc": pc,
-        "states": states,
-        "pinned": pinned,
-        "under": under,
-        "palette": [{k: c[k] for k in ("hue", "sat", "weight", "x")} for c in palette],
-        "lights": lights,
-    }
+        return None
+
+
+def _pc_levels(leds: dict, layout: dict):
+    """The fans dimmed (their white blades wash colours out at full), each zone's colour balance,
+    zones listed with nothing placed off; as the helper sends them (LED numbers as strings)."""
+    leds = {z: ({i: [round(c * PC_FAN_LEVEL) for c in rgb] for i, rgb in v.items()} if z in PC_FANS else v)
+            for z, v in leds.items()}
+    leds = {z: ({i: [round(c * k) for c, k in zip(rgb, PC_BALANCE[z])] for i, rgb in v.items()} if z in PC_BALANCE else v)
+            for z, v in leds.items()}
+    for zone, parts in layout.items():
+        if not parts:  # listed with nothing placed: off during the glow (the logo)
+            leds[zone] = {0: [0, 0, 0]}
+    return {z: {str(i): rgb for i, rgb in v.items()} for z, v in leds.items()} or None
 
 
 # The server ---------------------------------------------------------------------
