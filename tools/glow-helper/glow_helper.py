@@ -1631,18 +1631,60 @@ def accent_spots(accents: list, positions: dict, heights: dict, upper: set, land
 
 def desk_states(palette: list, positions: dict, heights: dict, upper: set, landmarks: dict,
                 angle: float = 0.0, total: int = STRIP_SEGMENTS):
-    """The desk's look for a cover: the run behind the monitor carries all the cover's colours,
-    pinned to the saved places along it (Stream Deck, IR blaster, phone stand), with extra places
-    between them so every colour has one; the run under the desk is a downglow of the dominant
-    colour; each leg goes from the colour at its end of the back run down to the downglow.
-    Returns (states, pinned) or ([], []) when the map has no back run."""
-    import math
-
+    """The desk's look for a cover (when its map could not be read): the run behind the monitor
+    carries all the cover's colours, pinned to the saved places along it (Stream Deck, IR blaster,
+    phone stand), with extra places between them so every colour has one; the run under the desk
+    is a downglow of the dominant colour; each leg goes from the colour at its end of the back run
+    down to the downglow. Returns (states, pinned) or ([], []) when the map has no back run."""
     back = sorted(seg for seg in positions if seg in upper and seg not in heights)
     if not palette or not back:
         return [], []
-    # Accents (small strong colours: a sunset, a logo) are lit as spots at the desk's saved
-    # places; the rest fill the runs.
+    highlights, main, dominant = _desk_colours(palette)
+    colours = _back_colours(main)
+    places = _back_places(colours, positions, back, landmarks)
+    if len(colours) == len(places):
+        # One colour a place: the cover's colours in their left-to-right order.
+        pinned = [dict(c, x=p[1], y=p[2], anchor=i, place=p[0])
+                  for i, (c, p) in enumerate(zip(sorted(colours, key=lambda c: c["x"]), places))]
+    else:
+        # Every colour gets a place; extra places take the nearest.
+        pinned = anchor_palette(colours, places)
+    by_segment = {seg: blob_colour(pinned, positions[seg], 0.2, angle) for seg in back}
+    # Under the desk: the dominant colour fills the run, with each other colour as a pool under
+    # its place behind the monitor (dimming where contrasting colours meet). Accents from the
+    # cover's lower half pool under the desk too, where they sit across it.
+    pools = [c for c in pinned if (c["hue"], c["sat"]) != (dominant["hue"], dominant["sat"])]
+    pools += [dict(c, anchor=len(pools) + i) for i, c in enumerate(highlights) if c.get("y", 0.5) >= 0.5]
+    down = {"hue": dominant["hue"], "sat": dominant["sat"], "v": 100}
+    ends = {0: blob_colour(pinned, positions[back[0]], 0.2, angle), 1: blob_colour(pinned, positions[back[-1]], 0.2, angle)}
+    for seg, x in positions.items():
+        if seg in by_segment:
+            continue
+        if seg in heights:
+            # Each leg from the back run's end on its side down to the glow under the desk there.
+            top = dict(ends[0 if x < 0.5 else 1], v=100)
+            floor = dict(_under_pools(down, pools, 0.0 if x < 0.5 else 1.0, angle), v=100)
+            h = heights[seg]
+            w_top, w_down = math.exp(-(h / 0.45) ** 2), math.exp(-((1 - h) / 0.45) ** 2)
+            by_segment[seg] = _two_colours([top, floor], [w_top, w_down], w_top + w_down)
+        else:
+            by_segment[seg] = _under_pools(down, pools, x, angle)
+    spots = accent_spots(highlights, positions, heights, upper, landmarks)
+    by_segment.update(spots)
+    if spots:
+        pinned = pinned + [dict(c, place=f"spot {c['place']}") for c in accent_places(highlights, positions, heights, upper, landmarks)]
+    # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
+    level = cover_level(palette)
+    states = [
+        [led_hue(c["hue"]), c["sat"], max(5, round(c.get("v", 100) * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))), 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
+    ]
+    return states, pinned
+
+
+def _desk_colours(palette: list):
+    """(highlights, main colours, dominant colour). Accents (small strong colours: a sunset, a
+    logo) are lit as spots at the desk's saved places; the rest fill the runs."""
     highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
     main = [c for c in palette if c not in highlights]
     if not [c for c in main if c["sat"] > 0]:
@@ -1659,14 +1701,24 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
     if whites and max(c["weight"] for c in whites) >= 0.5:
         # A mostly white or silver cover: a soft neutral under the desk, its colours as pools.
         dominant = max(whites, key=lambda c: c["weight"])
+    return highlights, main, dominant
+
+
+def _back_colours(main: list) -> list:
+    """The colours along the back run, biggest first. One colour: its neighbouring shades (as
+    Apple's background turns a single green into deep and light greens), so the desk is never one
+    flat wash."""
     colours = sorted(main, key=lambda c: -c["weight"])[:5]
     if len([c for c in colours if c["sat"] > 0]) <= 1 and colours[0]["sat"] > 0:
-        # One colour: its neighbouring shades along the back run (as Apple's background turns a
-        # single green into deep and light greens), so the desk is never one flat wash.
         base = max(colours, key=lambda c: c["sat"])
         colours = [dict(base, hue=(base["hue"] + turn) % 360, weight=base["weight"] / 3, x=x)
                    for turn, x in ((-14, 0.1), (0, 0.5), (-6, 0.9))] + [c for c in colours if c["sat"] == 0]
-    # The back run's places: its landmarks, then midpoints until every colour has one.
+    return colours
+
+
+def _back_places(colours: list, positions: dict, back: list, landmarks: dict) -> list:
+    """The back run's places, [(name, x, y)]: its landmarks, then midpoints until every colour
+    has one."""
     xs = sorted({positions[seg] for seg in (landmarks or {}).values() if seg in back})
     if not xs:
         xs = [positions[back[0]], positions[back[-1]]]
@@ -1679,63 +1731,23 @@ def desk_states(palette: list, positions: dict, heights: dict, upper: set, landm
         mid = (places[i][1] + places[i + 1][1]) / 2
         places.insert(i + 1, (f"x{mid:.2f}", mid, 0.2))
     names = {positions[seg]: name for name, seg in (landmarks or {}).items() if seg in back}
-    places = [(names.get(x, f"between {x:.2f}"), x, y) for _, x, y in places]
-    # Every colour gets a place, in the cover's left-to-right order; extra places take the nearest.
-    if len(colours) == len(places):
-        # One colour a place: the cover's colours in their left-to-right order.
-        pinned = [dict(c, x=p[1], y=p[2], anchor=i, place=p[0])
-                  for i, (c, p) in enumerate(zip(sorted(colours, key=lambda c: c["x"]), places))]
-    else:
-        pinned = anchor_palette(colours, places)
-    by_segment = {}
-    for seg in back:
-        by_segment[seg] = blob_colour(pinned, positions[seg], 0.2, angle)
-    down = {"hue": dominant["hue"], "sat": dominant["sat"], "v": 100}
-    # Under the desk: the dominant colour fills the run, with each other colour as a pool under
-    # its place behind the monitor (dimming where contrasting colours meet), and a slow wave of
-    # brightness travelling along it.
-    accents = [c for c in pinned if (c["hue"], c["sat"]) != (dominant["hue"], dominant["sat"])]
-    # Accents from the cover's lower half pool under the desk too, where they sit across it.
-    accents += [dict(c, anchor=len(accents) + i) for i, c in enumerate(highlights) if c.get("y", 0.5) >= 0.5]
+    return [(names.get(x, f"between {x:.2f}"), x, y) for _, x, y in places]
+
+
+def _under_pools(down: dict, pools: list, x: float, angle: float) -> dict:
+    """The glow under the desk at x: the downglow with each pool's colour near its place, and a
+    slow wave of brightness travelling along it."""
+    sway = angle / BLOB_SWIRL * ANCHOR_SWAY if BLOB_SWIRL else 0.0
     wave_at = angle / BLOB_SWIRL * UNDER_WAVE_TRAVEL if BLOB_SWIRL else 0.0
-
-    def under_colour(seg, x):
-        sway = angle / BLOB_SWIRL * ANCHOR_SWAY if BLOB_SWIRL else 0.0
-        entries, weights = [down], [UNDER_BASE]
-        for c in accents:
-            cx = c["x"] - sway * (1 if c["anchor"] % 2 else -1)
-            entries.append(c)
-            weights.append(math.exp(-((x - cx) ** 2) / (2 * UNDER_POOL * UNDER_POOL)))
-        c = dict(_two_colours(entries, weights, sum(weights)))
-        wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - wave_at) / UNDER_WAVE_LENGTH)
-        c["v"] = max(10, round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave)))
-        return c
-
-    ends = {0: blob_colour(pinned, positions[back[0]], 0.2, angle), 1: blob_colour(pinned, positions[back[-1]], 0.2, angle)}
-    for seg, x in positions.items():
-        if seg in by_segment:
-            continue
-        if seg in heights:
-            top = dict(ends[0 if x < 0.5 else 1], v=100)
-            # The floor end: the glow under the desk at that side (its pools included).
-            floor = dict(under_colour(None, 0.0 if x < 0.5 else 1.0), v=100)
-            h = heights[seg]
-            w_top, w_down = math.exp(-(h / 0.45) ** 2), math.exp(-((1 - h) / 0.45) ** 2)
-            by_segment[seg] = _two_colours([top, floor], [w_top, w_down], w_top + w_down)
-        else:
-            by_segment[seg] = under_colour(seg, x)
-    spots = accent_spots(highlights, positions, heights, upper, landmarks)
-    for seg, c in spots.items():
-        by_segment[seg] = c
-    if spots:
-        pinned = pinned + [dict(c, place=f"spot {c['place']}") for c in accent_places(highlights, positions, heights, upper, landmarks)]
-    # A mostly dark cover glows dimmer, as Apple's backgrounds do (never below a third).
-    level = cover_level(palette)
-    states = [
-        [led_hue(c["hue"]), c["sat"], max(5, round(c.get("v", 100) * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))), 0]
-        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
-    ]
-    return states, pinned
+    entries, weights = [down], [UNDER_BASE]
+    for c in pools:
+        cx = c["x"] - sway * (1 if c["anchor"] % 2 else -1)
+        entries.append(c)
+        weights.append(math.exp(-((x - cx) ** 2) / (2 * UNDER_POOL * UNDER_POOL)))
+    c = dict(_two_colours(entries, weights, sum(weights)))
+    wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - wave_at) / UNDER_WAVE_LENGTH)
+    c["v"] = max(10, round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave)))
+    return c
 
 
 def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle: float = 0.0,
