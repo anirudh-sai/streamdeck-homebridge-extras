@@ -79,3 +79,26 @@ curl --unix-socket ~/.nowplaying-helper/glow.sock --data-binary @cover.jpg http:
 `/render` returns `states` (one `[hue, saturation, brightness, 0]` per strip segment),
 `lights` (per light name: `hue`, `sat`, `brightness`, or `off` with the reason) and the
 cover's `palette`. The last cover read is kept in `~/.nowplaying-helper/last-cover.img`.
+
+## Tests
+
+From this folder, with the helper's Python (it has `aiohttp`):
+
+```sh
+~/.homebridge/appletv-enhanced/.venv/bin/python3 -m unittest discover -s tests
+```
+
+- **Golden answers** (`tests/test_render.py`): the whole `/render` answer for every cover in
+  `tests/covers`, compared with the one recorded in `tests/golden`. Any change to a segment, a
+  light or a PC LED fails, so a tidy-up can be checked to change nothing. The covers are drawn
+  by `tests/make_covers.py` (no album artwork in the repository). Real covers can go in
+  `tests/covers-local` (ignored by git, their answers in `tests/covers-local/golden`).
+- **Units** (`tests/test_units.py`): the hue translators, the desk files and the socket server.
+
+When a change to the glow is wanted, record the new answers and look at what changed before
+committing them:
+
+```sh
+GLOW_RECORD=1 ~/.homebridge/appletv-enhanced/.venv/bin/python3 -m unittest discover -s tests
+git diff --stat tests/golden
+```
