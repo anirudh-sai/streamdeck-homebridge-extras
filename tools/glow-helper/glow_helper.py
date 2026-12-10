@@ -25,7 +25,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.13.2"
+ENGINE_VERSION = "1.13.3"
 
 LOG = logging.getLogger("glow")
 
@@ -1187,6 +1187,8 @@ def colour_middle(pixels: list, colour: dict):
 
 DEEP_NEAR = 80          # a near-black tint counts only this close in hue to a visible colour ..
 DEEP_NEAR_SHARE = 0.01  # .. one on at least this much of the cover
+DEEP_CAST_HUES = (270, 355)  # a near-black tint in these hues (magenta, pink) is a black JPEG's cast ..
+DEEP_NEAR_MAGENTA = 30       # .. and counts only this close to a visible colour
 
 
 QUAD_SIZE = 0.4     # each corner of the cover read this far in (of its width and height)
@@ -1286,10 +1288,23 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     seen = {}
     for x, y, h, s_, v in pixels:
         if v >= MAP_DARK and s_ >= 0.25:
-            seen[int(h // 30) % 12] = seen.get(int(h // 30) % 12, 0) + 1
-    shown = [b * 30 + 15 for b, n in seen.items() if n >= DEEP_NEAR_SHARE * len(pixels)]
+            seen.setdefault(int(h // 30) % 12, []).append(h)
+    # The visible colours' own hues (not their bin's middle: an orange at 23 is not "15").
+    shown = [
+        math.degrees(math.atan2(sum(math.sin(math.radians(h)) for h in hs),
+                                sum(math.cos(math.radians(h)) for h in hs))) % 360
+        for hs in seen.values() if len(hs) >= DEEP_NEAR_SHARE * len(pixels)
+    ]
+
+    def deep_kept(h):
+        # A magenta / pink tint in the black is the usual JPEG cast of a black background: it
+        # counts only beside a visible colour right next to it (a dark plum by a pink), never
+        # beside an orange or red (Rock or Bust's black read as magenta across the desk).
+        reach = DEEP_NEAR_MAGENTA if DEEP_CAST_HUES[0] <= h <= DEEP_CAST_HUES[1] else DEEP_NEAR
+        return any(hue_apart(h, k) <= reach for k in shown)
+
     pixels = [
-        (x, y, h, 0.0, v) if v < MAP_DARK and s_ >= DEEP_SAT and not any(hue_apart(h, k) <= DEEP_NEAR for k in shown)
+        (x, y, h, 0.0, v) if v < MAP_DARK and s_ >= DEEP_SAT and not deep_kept(h)
         else (x, y, h, s_, v)
         for x, y, h, s_, v in pixels
     ]
