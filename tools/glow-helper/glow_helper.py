@@ -35,11 +35,6 @@ ALBUM_MOTION = False  # (no sway: the glow changes only with the cover)
 ALBUM_DRIFT_SWING = 0.12
 
 
-def _cover_pixels(data: bytes):
-    """The cover as [(x 0-1, r, g, b)]."""
-    return [(x, r, g, b) for x, _, r, g, b in _cover_pixels_xy(data)]
-
-
 def _cover_pixels_xy(data: bytes):
     """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], a pastel cover's colours lifted."""
     return pastel_lift(_raw_cover_pixels(data))
@@ -372,75 +367,8 @@ def cover_palette(data: bytes, most: int = 8) -> list:
     ]
 
 
-FIELD_BANDS = 16  # the cover is read in this many columns, for each half
-EDGE_ROWS = 8  # and its left and right edges in this many rows, for the legs
-
-
-def _light_colour(r, g, b):
-    """An RGB colour as the strip shows it best: full saturation for real colours."""
-    h, s_, v = _hsv(r, g, b)
-    if s_ >= 0.4:
-        sat = 100
-    elif s_ >= 0.2:
-        sat = round(70 + (s_ - 0.2) / 0.2 * 30)
-    else:
-        sat = 0  # grey and white: white light
-    return {"hue": round(h) % 360, "sat": sat}
-
-
-def _band_colour(pixels):
-    """A column's colour: its strongest hue (pixels weighted by how vivid they are, sorted into
-    30° slices so different hues are never averaged into mud); white when it has none."""
-    slices = {}
-    for r, g, b in pixels:
-        h, s_, v = _hsv(r, g, b)
-        score = s_ * v
-        if s_ >= 0.2 and v >= 0.12:
-            key = int(h // 30) % 12
-            entry = slices.setdefault(key, [0.0, 0.0, 0.0, 0.0])
-            entry[0] += score
-            entry[1] += r * score
-            entry[2] += g * score
-            entry[3] += b * score
-    if slices:
-        best = max(slices.values(), key=lambda e: e[0])
-        # A column with only a trace of colour in a mostly light area: white.
-        if best[0] >= 0.04 * len(pixels):
-            return _light_colour(best[1] / best[0], best[2] / best[0], best[3] / best[0])
-    bright = [p for p in pixels if max(p) >= 140]
-    return {"hue": 0, "sat": 0} if len(bright) >= 0.3 * len(pixels) else None
-
-
-EASE_DRIFT = (10, 10, 8)  # most a segment moves in one drift step: hue degrees, saturation, brightness
-EASE_NEW_COVER = (60, 45, 40)  # and in the first step to a new cover
-
-
-def ease_states(previous: list, target: list, limits: tuple) -> list:
-    """Each segment moved from its previous colour toward its target by at most the limits, so
-    the light changes smoothly instead of flashing."""
-    if not previous or len(previous) != len(target):
-        return target
-    hue_step, sat_step, v_step = limits
-
-    def toward(a, b, step):
-        return b if abs(b - a) <= step else a + (step if b > a else -step)
-
-    out = []
-    for (h0, s0, v0, *rest), (h1, s1, v1, *_) in zip(previous, target):
-        if s0 == 0 or s1 == 0:
-            h = h1  # white has no hue to turn from
-        else:
-            d = (h1 - h0 + 540) % 360 - 180
-            h = round(h0 + max(-hue_step, min(hue_step, d))) % 360
-        out.append([h, toward(s0, s1, sat_step), toward(v0, v1, v_step), *(rest or [0])])
-    return out
-
-
 SHADOW_V = 0.3   # a colour this dark ..
 SHADOW_S = 0.4   # .. and this muted is the cover's black (a maroon-black background), not a colour
-
-
-MAP_DARK_PALETTE = 0.18  # (as MAP_DARK, for the palette)
 
 
 SHADOW_COVER = 0.75  # a cover this much black and shadow has its shadows read as black
@@ -627,35 +555,6 @@ def fill_empty(by_segment: dict, palette: list, pixels: list) -> None:
         fill = companion
     for seg in empty:
         by_segment[seg] = {"hue": fill["hue"], "sat": fill["sat"], "v": by_segment[seg].get("v", 100)}
-
-
-SPOT_SIDE = 0  # a spot lights its place's segment and this many either side
-SPOT_PLACES = ("streamdeck", "irblaster", "phonestand")  # the places in view, left to right
-
-
-def view_spots(highlights: list, positions: dict, landmarks: dict) -> dict:
-    """segment -> colour for the accents, at the places in view (Stream Deck, IR blaster, phone
-    stand): each at the place nearest where it sits across the cover, left to right. Each spot lights just its place's segment."""
-    places = [(name, landmarks[name]) for name in SPOT_PLACES if name in (landmarks or {}) and landmarks[name] in positions]
-    if not highlights or not places:
-        return {}
-    chosen = []
-    if True:
-        # Each accent at the place nearest where it sits across the cover, left to right as on
-        # the cover (never copied to the other side).
-        free = list(places)
-        for c in sorted(highlights, key=lambda c: -c["weight"]):
-            if not free:
-                break
-            p = min(free, key=lambda p: abs(positions[p[1]] - c["x"]))
-            free.remove(p)
-            chosen.append((c, p[1]))
-    spots = {}
-    for c, seg in chosen:
-        for s_, v in [(seg, 100)] + [(seg + d, 75) for d in range(-SPOT_SIDE, SPOT_SIDE + 1) if d]:
-            if s_ in positions and (s_ not in spots or v == 100):
-                spots[s_] = {"hue": c["hue"], "sat": c["sat"], "v": v}
-    return spots
 
 
 ACCENT_RIGHT = 0.6   # an accent this far right on the cover goes to the strip's right end ..
@@ -846,8 +745,6 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
 SHADE_BLUE_LIGHTEST = 185  # a blue's light end stops at cyan (lower hues show green on the strip)
 SHADE_WARM_LOWEST = 14     # an orange's deep end stops here (lower shows red on the strip)
 SHADE_ORANGE_TO = 30       # an orange (below this) lightens toward amber, not toward red
-
-LEG_SECOND_SHARE = 0.4  # a plain leg's top this much (of its height) takes the cover's second colour
 
 
 LEG_FLARE = 0.22   # at the floor, a leg reads this much further into the cover than at the top
@@ -1066,27 +963,6 @@ def widen_leg_spots(by_segment: dict, heights: dict) -> None:
             if after is not None and not far(nxt, after):
                 j = i - 1
             by_segment[run[j]] = dict(src[g])
-
-
-def vary_legs(by_segment: dict, palette: list, positions: dict, heights: dict) -> None:
-    """A leg that came out all the cover's main colour (its edge plain, as a black sky) is no
-    layer of its own: its top takes the cover's second main colour, the floor end keeps the main
-    one, so the legs frame the desk in the cover's two colours."""
-    main = [c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0 and not c.get("accent")]
-    if len(main) < 2 or main[1]["weight"] < 0.12:
-        return
-
-    def near(a, b):
-        return min(abs(a - b), 360 - abs(a - b)) < 30
-
-    for left in (True, False):
-        leg = [g for g in heights if (positions[g] < 0.5) == left]
-        coloured = [g for g in leg if by_segment[g]["sat"] > 0]
-        if not leg or len(coloured) < len(leg) or not all(near(by_segment[g]["hue"], main[0]["hue"]) for g in leg):
-            continue
-        for g in leg:
-            if heights[g] <= LEG_SECOND_SHARE:
-                by_segment[g] = {"hue": main[1]["hue"], "sat": main[1]["sat"], "v": 100}
 
 
 def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> None:
@@ -1472,47 +1348,8 @@ BACK_DEPTH = 0.6  # the run behind the monitor reads the cover from its top down
 UNDER_WINDOW = 0.25  # under the desk each segment reads this far either side (a soft gradient)  # how far the cover drifts side to side under the desk's places (of its width)
 
 
-def cover_field(data: bytes) -> dict:
-    """The cover as two rows of colours ("top" and "bottom" halves), FIELD_BANDS columns each,
-    left to right; columns without colour take their neighbour's."""
-    pixels = _cover_pixels_xy(data)
-    field = {}
-    for half, (y0, y1) in (("top", (0.0, 0.5)), ("bottom", (0.5, 1.0))):
-        bands = []
-        for i in range(FIELD_BANDS):
-            x0, x1 = i / FIELD_BANDS, (i + 1) / FIELD_BANDS
-            bands.append(_band_colour([(r, g, b) for x, y, r, g, b in pixels if x0 <= x < x1 and y0 <= y < y1]))
-        field[half] = bands
-    # Gaps: the nearest coloured column (the other half's when a half has none).
-    for half, other in (("top", "bottom"), ("bottom", "top")):
-        bands = field[half]
-        known = [i for i, c in enumerate(bands) if c]
-        if not known:
-            field[half] = list(field[other])
-            continue
-        field[half] = [c or bands[min(known, key=lambda k: abs(k - i))] for i, c in enumerate(bands)]
-    # The left and right edges, top to bottom (for the legs).
-    for side, (x0, x1) in (("left", (0.0, 0.2)), ("right", (0.8, 1.0))):
-        rows = []
-        for i in range(EDGE_ROWS):
-            y0, y1 = i / EDGE_ROWS, (i + 1) / EDGE_ROWS
-            rows.append(_band_colour([(r, g, b) for x, y, r, g, b in pixels if x0 <= x < x1 and y0 <= y < y1]))
-        known = [i for i, c in enumerate(rows) if c]
-        field[side] = [c or rows[min(known, key=lambda k: abs(k - i))] for i, c in enumerate(rows)] if known else None
-    if not any(field["top"]) and not any(field["bottom"]):
-        field = {"top": [{"hue": 0, "sat": 0}] * FIELD_BANDS, "bottom": [{"hue": 0, "sat": 0}] * FIELD_BANDS}
-    return field
-
-
 BLOB_SIZE = 0.3  # how far a colour's glow reaches from its place (of the desk / cover)
 BLOB_SWIRL = 0.5  # radians the colours turn around the centre at most (the slow movement)
-
-
-def _rgb_of(c):
-    import colorsys
-
-    r, g, b = colorsys.hsv_to_rgb((c["hue"] % 360) / 360, c["sat"] / 100, 1.0)
-    return r, g, b
 
 
 def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
@@ -1638,7 +1475,6 @@ EXTRA_LEVEL = 1.0  # the other lights (table front, Footwell): this share of ful
 
 
 FLOOR_DARK = 35  # the floor light goes off when the cover's bottom is darker than this (0-100)
-ALBUM_STRIP_BRIGHTNESS = 100  # the Table strip's own brightness during the glow: full (segments dim only for effects)
 
 
 NEUTRAL_ACCENT_SHARE = 0.1  # accents under this share of a colourless cover stay highlights
@@ -1647,9 +1483,6 @@ NEUTRAL_LEVEL = 1.0  # white and grey glow at this share (a grey cover is a soft
 
 
 LED_HUES = [(100, 100), (132, 120), (175, 160), (190, 196), (205, 213), (230, 236), (250, 250)]
-
-
-STRIP_YELLOWS = [(25, 27), (43, 53), (55, 60), (70, 72)]  # the table strip (L930) shows yellows orange
 
 
 # The translator: how the Table strip (L930) really shows each hue it is sent, measured from
@@ -1679,19 +1512,6 @@ def strip_translate(hue: float) -> int:
         if v0 <= h <= v1:
             return round(s0 + (s1 - s0) * (h - v0) / max(1, v1 - v0)) % 360
     return round(h) % 360
-
-
-def strip_hue(h: int) -> int:
-    """The table strip's own correction (on top of led_hue): its yellows and golds come out
-    orange (a gold sent as 43 shows orange; the bulbs show it right), so they are sent further
-    towards yellow."""
-    pts = STRIP_YELLOWS
-    if h <= pts[0][0] or h >= pts[-1][0]:
-        return h
-    for (a, a2), (b, b2) in zip(pts, pts[1:]):
-        if a <= h <= b:
-            return round(a2 + (b2 - a2) * (h - a) / (b - a))
-    return h
 
 
 def led_hue(hue: float) -> int:
@@ -1895,97 +1715,10 @@ def blob_states(palette: list, positions: dict, heights: dict, upper: set, angle
     ]
 
 
-def cover_slices(data: bytes, ranges: list) -> list:
-    """For each (top, bottom) range of the cover's height (0 top, 1 bottom), the whole width's
-    strongest colour (None when it has none): for the single-colour lights."""
-    pixels = _cover_pixels_xy(data)
-    return [_band_colour([(r, g, b) for x, y, r, g, b in pixels if y0 <= y < y1]) for y0, y1 in ranges]
-
-
-def _along(bands: list, at: float) -> dict:
-    """The colour at a point 0-1 along a list of colours, blended between the two nearest."""
-    at = min(max(at, 0.0), 1.0) * (len(bands) - 1)
-    i = min(int(at), len(bands) - 2) if len(bands) > 1 else 0
-    t = at - i
-    a, b = bands[i], bands[min(i + 1, len(bands) - 1)]
-    if a["sat"] == 0 or b["sat"] == 0:
-        return {"hue": (a if a["sat"] else b)["hue"], "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
-    return _mix(a, b, t)
-
-
-def field_states(field: dict, positions: dict, upper: set, phase: float = 0.0, total: int = STRIP_SEGMENTS, heights: dict = None) -> list:
-    """One colour per segment from the cover field: each segment's place across the desk (shifted
-    by phase, for the slow drift) picks between the two nearest columns, blended; the upper run
-    takes the cover's top half, the rest its bottom half."""
-    by_segment = {}
-    heights = heights or {}
-    for seg, x in positions.items():
-        edge = field.get("left" if x < 0.5 else "right")
-        if seg in heights and edge:
-            # A leg: the cover's edge on that side, top to bottom.
-            by_segment[seg] = _along(edge, heights[seg])
-            continue
-        bands = field["top" if seg in upper else "bottom"]
-        if not bands or not bands[0]:
-            continue
-        at = min(max(x + phase, 0.0), 1.0) * (len(bands) - 1)
-        i = min(int(at), len(bands) - 2) if len(bands) > 1 else 0
-        t = at - i
-        a, b = bands[i], bands[min(i + 1, len(bands) - 1)]
-        if a["sat"] == 0 or b["sat"] == 0:
-            c = dict(a if t < 0.5 else b)
-            c["sat"] = round(a["sat"] + (b["sat"] - a["sat"]) * t)
-            c["hue"] = (a if a["sat"] else b)["hue"]
-        else:
-            c = _mix(a, b, t)
-        by_segment[seg] = c
-    if not by_segment:
-        return []
-    return [
-        [c["hue"], c["sat"], 100, 0]
-        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
-    ]
-
-
 def _mix(a, b, t):
     """Between two light colours (the hue the short way round)."""
     dh = ((b["hue"] - a["hue"] + 180) % 360) - 180
     return {"hue": round(a["hue"] + dh * t) % 360, "sat": round(a["sat"] + (b["sat"] - a["sat"]) * t)}
-
-
-def placed_states(palette: list, positions: dict, total: int = STRIP_SEGMENTS) -> list:
-    """Colours by where each segment sits across the desk (positions: segment -> 0 left to 1
-    right, as seen from the seat; 0.5 the centre): the palette laid left to right as on the
-    cover, each taking a width by how much of the cover it fills, blended where two meet."""
-    colours = sorted(palette, key=lambda c: c["x"])
-    if not colours or not positions:
-        return []
-    total_weight = sum(c["weight"] for c in colours) or 1
-    # Each colour at least 8 % of the width.
-    widths = [max(0.08, c["weight"] / total_weight) for c in colours]
-    scale = 1 / sum(widths)
-    edges, at = [], 0.0
-    for w in widths[:-1]:
-        at += w * scale
-        edges.append(at)
-    blend = 0.05
-
-    def colour_at(x):
-        i = sum(1 for e in edges if x >= e)
-        c = colours[i]
-        # Near an edge: part way to the neighbour.
-        if i < len(edges) and edges[i] - x < blend:
-            return _mix(c, colours[i + 1], 0.5 * (1 - (edges[i] - x) / blend))
-        if i > 0 and x - edges[i - 1] < blend:
-            return _mix(c, colours[i - 1], 0.5 * (1 - (x - edges[i - 1]) / blend))
-        return c
-
-    by_segment = {seg: colour_at(min(1.0, max(0.0, x))) for seg, x in positions.items()}
-    states = []
-    for seg in range(total):
-        c = by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))]
-        states.append([c["hue"], c["sat"], 100, 0])
-    return states
 
 
 def strip_states_rows(palette: list, rows: list, total: int = STRIP_SEGMENTS) -> list:
