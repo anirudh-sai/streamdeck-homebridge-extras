@@ -5734,6 +5734,8 @@ let private smartAssign(state: PluginInnerState) =
         | "doors" -> [ "doors"; "sensors" ]
         // Motion shows on the sensor status too (as a motion alert): never both.
         | "motion" -> [ "motion"; "sensors" ]
+        // A sensors dial shows the humidity large (see available: no humidity key beside it).
+        | "sensors" when isEncoder -> [ "sensors"; "sensorsdial" ]
         | k -> [ k ]
 
     // A power cut: a circuit total may take a dial (otherwise dials go to controls).
@@ -5758,6 +5760,9 @@ let private smartAssign(state: PluginInnerState) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
         && not(deadInCut kind)
         && not(sceneButton kind && noSceneButtons())
+        // The humidity key: not beside a sensors dial, which shows it already (dials are
+        // given first, so the dial wins); a plug drawing power takes the key instead.
+        && not(kind = "humidity" && shows.Contains "sensorsdial")
         && not(
             p.IsEncoder
             && (kind = "inverter" || kind = "power")
