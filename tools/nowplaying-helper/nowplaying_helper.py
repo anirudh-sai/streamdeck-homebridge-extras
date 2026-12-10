@@ -81,6 +81,11 @@ Run it with the Python in Apple TV Enhanced's venv, which already has pyatv:
   ~/.homebridge/appletv-enhanced/.venv/bin/python3 nowplaying_helper.py \
       --id AA:BB:CC:DD:EE:FF \
       --credentials-file ~/.homebridge/appletv-enhanced/<device folder>/credentials.txt
+
+The file is in sections, each headed by a "# Name ----" comment: the Apple TV, Homebridge
+over HAP, the table light (its scenes), the power spot at the Stream Deck, the album glow
+(with the PC's RGB), the plugs and lights read directly (Tapo, Tuya, WiZ, Homebridge), the LG
+TVs, the HTTP API, AutoPlay, and startup. Tests: tests/ (see the README).
 """
 
 import argparse
@@ -110,7 +115,9 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.69.0"
+HELPER_VERSION = "1.69.3"
+
+# The Apple TV -----------------------------------------------------------------
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -492,6 +499,8 @@ async def connect_loop(state: NowPlaying, device_id: str, credentials: dict) -> 
         await asyncio.sleep(RECONNECT_DELAY)
 
 
+# Homebridge over HAP ----------------------------------------------------------
+
 # Eve power characteristics, by the first block of their UUID.
 EVE_POWER = {
     "E863F10D": "watts",  # Consumption
@@ -732,6 +741,8 @@ class TableAuto:
             await self.spot.step(plug_session, self)
 
     async def _poll_scene(self, session, plug_session) -> None:
+        """One read of the scene switches: the album glow's gate, and the scene's look on the
+        light once the scene is completely set."""
         light = self.setup.get("light")
         if not light:
             return
@@ -740,15 +751,34 @@ class TableAuto:
             return
         self.light_hb = self._light_from_bridges(bridges)
         on = lambda ref: self._active(bridges, ref)
-        scenes = self.setup.get("scenes", [])
-        scenes_on = [s for s in scenes if on(s["ref"]) is True]
+        scenes_on = [s for s in self.setup.get("scenes", []) if on(s["ref"]) is True]
         scene = scenes_on[0]["look"] if len(scenes_on) == 1 else ""
-
         now = time.monotonic()
-        lock = self.setup.get("executing")
-        locked = on(lock) is True
+        locked = on(self.setup.get("executing")) is True
         is_set = on(self.setup.get("set")) is not False
         self.supply_on = on(self.setup.get("supply"))
+        self._follow_scene_logic(locked, is_set, now)
+        # Album colours: under the same conditions as the scene's look, once it is set (a
+        # scene on and settled, power on, every "must be on / off" switch as it should be).
+        self.album_scene = scene
+        self._follow_album_switch(on)
+        self._update_gate(bridges, on, scene, scenes_on, locked, is_set)
+        self._follow_scene(scene, scenes_on, locked, is_set, now)
+        if self.handled:
+            return
+        self.album_gate = False  # the scene's own look first
+        if now - self.since > TABLE_WINDOW_SECONDS:
+            self.handled = True
+            LOG.info("Table light: %s not set: %s", scenes_on[0].get("name") or scene if scenes_on else scene,
+                     self.why or "the scene did not finish setting")
+            return
+        if not self._scene_settled(locked, is_set, now) or self._conditions_unmet(on):
+            return
+        self.handled = True
+        await self._set_look(plug_session, light, scene, scenes_on[0].get("name") or scene)
+
+    def _follow_scene_logic(self, locked: bool, is_set: bool, now) -> None:
+        """The scene logic running (its lock on, or "scene is set" off) and done, logged once each."""
         if locked or not is_set:
             self.quiet_from = None
         elif self.quiet_from is None:
@@ -765,9 +795,8 @@ class TableAuto:
                 self.album.paused_song = None
                 self.album.applied = None
         self.scene_busy = locked or not is_set
-        # Album colours: under the same conditions as the scene's look, once it is set (a
-        # scene on and settled, power on, every "must be on / off" switch as it should be).
-        self.album_scene = scene
+
+    def _follow_album_switch(self, on) -> None:
         # The album colours' switch turned on: a pause after an outside change ends with it.
         album_on = on(self.setup.get("album"))
         if album_on is True and getattr(self, "album_switch_was", None) is False and self.album is not None:
@@ -777,6 +806,9 @@ class TableAuto:
             self.album.applied = None
             LOG.info("Table light: album colours switched on: applying now")
         self.album_switch_was = album_on
+
+    def _update_gate(self, bridges, on, scene, scenes_on, locked: bool, is_set: bool) -> None:
+        """Whether the album glow may show (album_gate), and what holds it back (gate_why)."""
         self.album_gate = bool(
             scene
             and not locked
@@ -806,63 +838,59 @@ class TableAuto:
             ("a must-be-on switch off", not all(on(ref) is True for ref in self.setup.get("needOn", []))),
             ("a must-be-off switch on", not all(on(ref) is False for ref in self.setup.get("needOff", []))),
         ) if bad)
+
+    def _follow_scene(self, scene, scenes_on, locked: bool, is_set: bool, now) -> None:
+        """A new scene (or the same one set again) starts its window for the look."""
         if scene != self.seen:
             # The scene already on when the helper starts is left alone.
             self.handled = scene == "" or self.seen is None
             self.seen = scene
-            self.since = now
-            self.ran = False
-            self.quiet_since = None
-            self.why = ""
+            self._start_window(now)
         elif self.handled and scene and (locked or not is_set):
             # The same scene set again (a reset): its lights are set again, so the look too.
             LOG.info("Table light: %s set again", scenes_on[0].get("name") or scene)
             self.handled = False
-            self.since = now
-            self.ran = False
-            self.quiet_since = None
-            self.why = ""
-        if self.handled:
-            return
-        self.album_gate = False  # the scene's own look first
-        if now - self.since > TABLE_WINDOW_SECONDS:
-            self.handled = True
-            LOG.info("Table light: %s not set: %s", scenes_on[0].get("name") or scene if scenes_on else scene,
-                     self.why or "the scene did not finish setting")
-            return
+            self._start_window(now)
 
-        # The look goes on only once the scene is completely set: the scene logic has run (its
-        # lock on, or "scene is set" off) and finished (lock off, "scene is set" on), plus a
-        # moment, so the scene's own lights do not overwrite it.
+    def _start_window(self, now) -> None:
+        self.since = now
+        self.ran = False
+        self.quiet_since = None
+        self.why = ""
+
+    def _scene_settled(self, locked: bool, is_set: bool, now) -> bool:
+        """The look goes on only once the scene is completely set: the scene logic has run (its
+        lock on, or "scene is set" off) and finished (lock off, "scene is set" on), plus a
+        moment, so the scene's own lights do not overwrite it."""
         if locked or not is_set:
             self.ran = True
             self.quiet_since = None
-            return
+            return False
         if self.quiet_since is None:
             self.quiet_since = now
         if self.ran:
             if now - self.quiet_since < TABLE_SETTLE_SECONDS:
-                return
-        elif now - self.since < (TABLE_NO_LOCK_SECONDS if lock else TABLE_SETTLE_SECONDS):
-            return
-        if self.quiet():
-            return  # the light just went on / off: the scene may still be setting it
-        set_scene = scene
+                return False
+        elif now - self.since < (TABLE_NO_LOCK_SECONDS if self.setup.get("executing") else TABLE_SETTLE_SECONDS):
+            return False
+        return not self.quiet()  # the light just went on / off: the scene may still be setting it
 
+    def _conditions_unmet(self, on) -> bool:
+        """Power off, or a "must be on / off" switch not as it should be (the reason kept for the
+        log at the window's end)."""
         if on(self.setup.get("supply")) is False:
             self.why = "power cut"
-            return
-        need_on = self.setup.get("needOn", [])
-        need_off = self.setup.get("needOff", [])
-        not_on = sum(1 for ref in need_on if on(ref) is not True)
-        not_off = sum(1 for ref in need_off if on(ref) is not False)
+            return True
+        not_on = sum(1 for ref in self.setup.get("needOn", []) if on(ref) is not True)
+        not_off = sum(1 for ref in self.setup.get("needOff", []) if on(ref) is not False)
         if not_on or not_off:
             self.why = f"{not_on} of the switches that must be on are not, {not_off} that must be off are not"
-            return
-        self.handled = True
-        name = scenes_on[0].get("name") or set_scene
+            return True
+        return False
+
+    async def _set_look(self, plug_session, light, look, name) -> None:
         try:
-            done = await self.plugs.apply_look(plug_session, light, set_scene)
+            done = await self.plugs.apply_look(plug_session, light, look)
             self.look_set_at = time.monotonic()
             LOG.info("Table light: %s", f"set to {name}" if done else f"off, {name} not set")
         except KeyError:
@@ -936,68 +964,85 @@ class TableAuto:
         else:
             self.plugs.no_read.pop(light, None)
         if stand_in:
-            # Another light that goes on and off with it ("tableOnFrom" in album-lights.json),
-            # read through Homebridge: no request to this light at all.
-            if time.monotonic() - self.light_read_at < TABLE_POLL_SECONDS:
-                return
-            self.light_read_at = time.monotonic()
-            try:
-                on = await self.plugs.homebridge_on(plug_session, stand_in)
-            except Exception as exc:
-                LOG.debug("Table light: %s not read: %s", stand_in, exc)
-                on = None
-            stand_id = self.plugs.light_named(stand_in)
-            if on is False and self.album is not None and stand_id and (
-                    stand_id in self.album.darkened
-                    or stand_id in (getattr(self.album, "kept_dark", None) or {})
-                    or time.monotonic() - getattr(self.plugs, "own_onoff", {}).get(stand_id, float("-inf")) < TABLE_LIGHT_SECONDS + 5):
-                # The album colours turned the stand-in off themselves (a cover dark below): the
-                # Table is still on.
-                on = True
+            due, on = await self._on_from_stand_in(plug_session, stand_in)
         elif self.light_hb is not None:
             # Homebridge already reads it: no request to the light itself.
-            on = self.light_hb
+            due, on = True, self.light_hb
         else:
-            # Through Homebridge's Tapo bridge (no request to the light): every poll; else from
-            # the light itself, seldom.
-            every = TABLE_POLL_SECONDS if self.plugs.through_homebridge(light) else TABLE_LIGHT_SECONDS
-            if time.monotonic() - self.light_read_at < every:
-                return
-            self.light_read_at = time.monotonic()
-            try:
-                on = await self.plugs.light_is_on(plug_session, light)
-                if on is False and self.plugs.through_homebridge(light) and \
-                        time.monotonic() - getattr(self, "direct_check_at", float("-inf")) > TABLE_DIRECT_CHECK_SECONDS:
-                    # Homebridge says off: checked with the light itself now and then (after a
-                    # restart of the light, Homebridge's state can stay stale).
-                    self.direct_check_at = time.monotonic()
-                    direct = await self.plugs.light_is_on_direct(plug_session, light)
-                    if direct != on:
-                        if not getattr(self, "stale_logged", False):
-                            LOG.info("Table light: Homebridge shows it off, the light says on: going by the light")
-                            self.stale_logged = True
-                        on = direct
-                    self.stale_on = direct
-                elif on is False and getattr(self, "stale_on", None):
-                    on = True  # Homebridge still stale: the last direct reading stands
-                elif on:
-                    self.stale_on = None
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                LOG.debug("Table light: state not read: %s", exc)
-                on = None
+            due, on = await self._on_from_light(plug_session, light)
+        if not due:
+            return
         if on != self.light_on and on is not None:
-            LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
-            if self.light_on is not None:
-                self.light_changed_at = time.monotonic()
-                own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
-                # Only switching it off counts (on from outside: the glow simply takes it).
-                if not on and time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
-                    # Switched from outside (the Home app, a switch, an automation): the album
-                    # colours leave it to that until the next song.
-                    self.album.pause("the light was switched from outside", until_next_song=True)
+            self._light_changed(light, on)
         self.light_on = on
+
+    async def _on_from_stand_in(self, plug_session, stand_in):
+        """Another light that goes on and off with it ("tableOnFrom" in album-lights.json), read
+        through Homebridge: no request to this light at all. (due, on)"""
+        if time.monotonic() - self.light_read_at < TABLE_POLL_SECONDS:
+            return False, None
+        self.light_read_at = time.monotonic()
+        try:
+            on = await self.plugs.homebridge_on(plug_session, stand_in)
+        except Exception as exc:
+            LOG.debug("Table light: %s not read: %s", stand_in, exc)
+            on = None
+        stand_id = self.plugs.light_named(stand_in)
+        if on is False and self.album is not None and stand_id and (
+                stand_id in self.album.darkened
+                or stand_id in (getattr(self.album, "kept_dark", None) or {})
+                or time.monotonic() - getattr(self.plugs, "own_onoff", {}).get(stand_id, float("-inf")) < TABLE_LIGHT_SECONDS + 5):
+            # The album colours turned the stand-in off themselves (a cover dark below): the
+            # Table is still on.
+            on = True
+        return True, on
+
+    async def _on_from_light(self, plug_session, light):
+        """Through Homebridge's Tapo bridge (no request to the light): every poll; else from the
+        light itself, seldom. (due, on)"""
+        every = TABLE_POLL_SECONDS if self.plugs.through_homebridge(light) else TABLE_LIGHT_SECONDS
+        if time.monotonic() - self.light_read_at < every:
+            return False, None
+        self.light_read_at = time.monotonic()
+        try:
+            on = await self.plugs.light_is_on(plug_session, light)
+            if on is False and self.plugs.through_homebridge(light) and \
+                    time.monotonic() - getattr(self, "direct_check_at", float("-inf")) > TABLE_DIRECT_CHECK_SECONDS:
+                on = await self._check_with_light(plug_session, light, on)
+            elif on is False and getattr(self, "stale_on", None):
+                on = True  # Homebridge still stale: the last direct reading stands
+            elif on:
+                self.stale_on = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.debug("Table light: state not read: %s", exc)
+            on = None
+        return True, on
+
+    async def _check_with_light(self, plug_session, light, on):
+        """Homebridge says off: checked with the light itself now and then (after a restart of
+        the light, Homebridge's state can stay stale)."""
+        self.direct_check_at = time.monotonic()
+        direct = await self.plugs.light_is_on_direct(plug_session, light)
+        if direct != on:
+            if not getattr(self, "stale_logged", False):
+                LOG.info("Table light: Homebridge shows it off, the light says on: going by the light")
+                self.stale_logged = True
+            on = direct
+        self.stale_on = direct
+        return on
+
+    def _light_changed(self, light, on: bool) -> None:
+        LOG.info("Table light: %s%s", "on" if on else "off", "" if self.light_hb is None else " (from Homebridge)")
+        if self.light_on is not None:
+            self.light_changed_at = time.monotonic()
+            own = getattr(self.plugs, "own_onoff", {}).get(light, float("-inf"))
+            # Only switching it off counts (on from outside: the glow simply takes it).
+            if not on and time.monotonic() - own > TABLE_LIGHT_SECONDS + 5 and self.album is not None:
+                # Switched from outside (the Home app, a switch, an automation): the album
+                # colours leave it to that until the next song.
+                self.album.pause("the light was switched from outside", until_next_song=True)
 
 
 # The power supply at the Stream Deck's segment ------------------------------
@@ -1068,8 +1113,10 @@ class SupplySpot:
             one = [int(base.get("hue") or 0), int(base.get("saturation") or 0), 100, 0]
         return [list(one) for _ in range(total)]
 
-    def _rule(self, base, states) -> dict:
-        rule = dict((base or {}).get("segment_effect") or {})
+    def _rule(self, base, states, light: str = "") -> dict:
+        # Built on a saved segment effect (the L930 refuses a rule without its effect id: -1008)
+        # when the look before has none (the light was off, or is command-only and not read).
+        rule = dict((base or {}).get("segment_effect") or self.plugs.segment_template(light, "") or {})
         bright = rule.get("brightness") or (base or {}).get("brightness") or 100
         return {**rule, "name": "Power", "custom": 1, "enable": 1, "brightness": int(bright),
                 "type": "none", "speed": 0, "carousel": 0,
@@ -1085,7 +1132,12 @@ class SupplySpot:
         states[seg] = list(colour)
         if self.base is None:
             await self.plugs.set_light_on(plug_session, light, True)
-        return await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states))
+        done = await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states, light),
+                                               switched_on=self.base is None)
+        if not done and not getattr(self, "not_shown_logged", False):
+            LOG.info("Table light: power spot not shown (the light reads as off)")
+        self.not_shown_logged = not done
+        return done
 
     async def _restore(self, plug_session, light, table) -> None:
         if table.album_scene and (table.look_set_at > self.green_from_look or (self.base or {}).get("commandOnly")):
@@ -1697,15 +1749,7 @@ class AlbumLight:
         try:
             text = self.test_file.read_text()
         except OSError:
-            if self.test_shown is not None:
-                self.test_shown = None
-                LOG.info("Table light: test pattern off")
-                scene = table.album_scene
-                if scene:
-                    try:
-                        await self.plugs.apply_look(plug_session, light, scene)
-                    except Exception as exc:
-                        LOG.warning("Table light: scene look not set back: %s", exc)
+            await self._test_off(plug_session, table, light)
             return False
         if text == self.test_shown:
             return True
@@ -1714,50 +1758,11 @@ class AlbumLight:
         except ValueError:
             return True
         pattern = test.get("pattern")
-        blocks = [(0, 100), (30, 100), (60, 100), (120, 100), (180, 100), (220, 100), (270, 100), (300, 100), (330, 60), (0, 0)]
-        states = []
-        if pattern == "blocks":
-            # 10 blocks of 5: red, orange, yellow, green, cyan, blue, purple, magenta, pink, white;
-            # the first segment white and the last off mark the start and the end.
-            for seg in range(STRIP_SEGMENTS):
-                hue, sat = blocks[min(seg // 5, 9)]
-                states.append([hue, sat, 100, 0])
-            states[0] = [0, 0, 100, 0]
-            states[-1] = [0, 0, 1, 0]
-        elif pattern == "markers":
-            # The listed segments white, the rest dim blue.
-            marked = {int(s) for s in test.get("segments", [])}
-            states = [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "rainbow":
-            # Red to violet across the visible segments, left to right from the seat (the map).
-            positions = self._positions()
-            if positions:
-                palette = {seg: round(300 * min(1, max(0, x))) for seg, x in positions.items()}
-            else:
-                palette = {}
-                for order in self._rows():
-                    palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
-            states = [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "spots":
-            # Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off.
-            spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
-            states = [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "legs":
-            # The legs only, red at the top to violet at the floor (the map's heights); the rest off.
-            heights = self._heights()
-            states = [[round(300 * heights[seg]), 100, 100, 0] if seg in heights else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
-        elif pattern == "split":
-            # Each run's left half red, its right half white (as seen from the seat).
-            colour = {}
-            for seg, x in self._positions().items():
-                colour[seg] = [0, 100, 100, 0] if x < 0.5 else [0, 0, 100, 0]
-            for order in [] if colour else self._rows():
-                half = len(order) // 2
-                colour.update({seg: [0, 100, 100, 0] if i < half else [0, 0, 100, 0] for i, seg in enumerate(order)})
-            states = [colour.get(seg, [0, 0, 1, 0]) for seg in range(STRIP_SEGMENTS)]
-        else:
+        make = {"blocks": self._test_blocks, "markers": self._test_markers, "rainbow": self._test_rainbow,
+                "spots": self._test_spots, "legs": self._test_legs, "split": self._test_split}.get(pattern)
+        if make is None:
             return True
-        rule = {**self._rule(light, table.album_scene, states, "Calibration"), "brightness": 100}
+        rule = {**self._rule(light, table.album_scene, make(test), "Calibration"), "brightness": 100}
         try:
             if await self.plugs.apply_segments(plug_session, light, rule):
                 self.test_shown = text
@@ -1768,6 +1773,67 @@ class AlbumLight:
         except Exception as exc:
             LOG.warning("Table light: test pattern failed: %s", exc)
         return True
+
+    async def _test_off(self, plug_session, table, light) -> None:
+        """strip-test.json gone: the scene's look back (once)."""
+        if self.test_shown is None:
+            return
+        self.test_shown = None
+        LOG.info("Table light: test pattern off")
+        scene = table.album_scene
+        if scene:
+            try:
+                await self.plugs.apply_look(plug_session, light, scene)
+            except Exception as exc:
+                LOG.warning("Table light: scene look not set back: %s", exc)
+
+    def _test_blocks(self, test) -> list:
+        """10 blocks of 5: red, orange, yellow, green, cyan, blue, purple, magenta, pink, white;
+        the first segment white and the last off mark the start and the end."""
+        blocks = [(0, 100), (30, 100), (60, 100), (120, 100), (180, 100), (220, 100), (270, 100), (300, 100), (330, 60), (0, 0)]
+        states = []
+        for seg in range(STRIP_SEGMENTS):
+            hue, sat = blocks[min(seg // 5, 9)]
+            states.append([hue, sat, 100, 0])
+        states[0] = [0, 0, 100, 0]
+        states[-1] = [0, 0, 1, 0]
+        return states
+
+    def _test_markers(self, test) -> list:
+        """The listed segments white, the rest dim blue."""
+        marked = {int(s) for s in test.get("segments", [])}
+        return [[0, 0, 100, 0] if seg in marked else [230, 100, 8, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_rainbow(self, test) -> list:
+        """Red to violet across the visible segments, left to right from the seat (the map)."""
+        positions = self._positions()
+        if positions:
+            palette = {seg: round(300 * min(1, max(0, x))) for seg, x in positions.items()}
+        else:
+            palette = {}
+            for order in self._rows():
+                palette.update({seg: round(300 * i / max(1, len(order) - 1)) for i, seg in enumerate(order)})
+        return [[palette.get(seg, 0), 100 if seg in palette else 0, 100 if seg in palette else 1, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_spots(self, test) -> list:
+        """Single segments in their own colours ({"spots": {"6": [hue, sat], ..}}), the rest off."""
+        spots = {int(k): v for k, v in (test.get("spots") or {}).items()}
+        return [[spots[seg][0], spots[seg][1], 100, 0] if seg in spots else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_legs(self, test) -> list:
+        """The legs only, red at the top to violet at the floor (the map's heights); the rest off."""
+        heights = self._heights()
+        return [[round(300 * heights[seg]), 100, 100, 0] if seg in heights else [0, 0, 0, 0] for seg in range(STRIP_SEGMENTS)]
+
+    def _test_split(self, test) -> list:
+        """Each run's left half red, its right half white (as seen from the seat)."""
+        colour = {}
+        for seg, x in self._positions().items():
+            colour[seg] = [0, 100, 100, 0] if x < 0.5 else [0, 0, 100, 0]
+        for order in [] if colour else self._rows():
+            half = len(order) // 2
+            colour.update({seg: [0, 100, 100, 0] if i < half else [0, 0, 100, 0] for i, seg in enumerate(order)})
+        return [colour.get(seg, [0, 0, 1, 0]) for seg in range(STRIP_SEGMENTS)]
 
     async def _engine(self, method: str, path: str, data: bytes = None):
         """A call to the glow engine (raises when it does not answer)."""
@@ -1818,6 +1884,7 @@ class AlbumLight:
         self.engine_stamp = stamp or self.engine_stamp
 
     async def step(self, plug_session, table) -> None:
+        """One pass: the glow follows the cover playing, or hands the lights back."""
         self.plug_session = plug_session
         light = table.setup.get("light")
         if not light:
@@ -1829,75 +1896,18 @@ class AlbumLight:
         if st.app_id is None and st.playing:
             # Just connected: the Apple TV names the app after its first update, not in it.
             st._refresh_app()
-        music = _is_apple_music(st.app_id)
-        playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
-        paused_song = getattr(self, "paused_song", None)
-        if paused_song is not None:
-            song = self._song()
-            if song and song != paused_song:
-                self.paused_song = None
-                LOG.info("Table light: album colours back (next song)")
-            else:
-                return
-        held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
-                else "light off" if table.light_on is False else "not playing" if not playing else None)
-        if held != self.held_logged:
-            self.held_logged = held
-            if held:
-                LOG.info("Table light: album colours held (%s; app %s)", held, st.app_id)
-        if not table.album_gate and getattr(table, "album_switch_was", None) is not False:
-            # The look's conditions not met (or the FP2 off state on): nothing at all for the
-            # glow, not even putting lights back (whatever holds the scene sets them).
-            if self.active:
-                self.pause("conditions not met: " + (getattr(table, "gate_why", "") or "the scene look first"))
+        if self._paused_until_next_song():
             return
-        if not table.album_gate or not music or table.light_on is False:
-            self.paused_since = None
-            await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
-            return
-        if not playing:
-            if self.active:
-                if self.paused_since is None:
-                    self.paused_since = now
-                elif now - self.paused_since > ALBUM_HOLD_SECONDS:
-                    self.paused_since = None
-                    await self._hand_back(plug_session, table, "paused")
-            return
-        self.paused_since = None
-        waiting = ("no cover yet" if not st.artwork or not st.artwork_id
-                   else f"light is {table.light_on}" if table.light_on is not True else None)
-        if waiting != self.waiting_logged:
-            self.waiting_logged = waiting
-            if waiting:
-                LOG.info("Table light: album colours waiting (%s)", waiting)
-        if waiting:
+        if not await self._may_glow(plug_session, table, now):
             return
         cover = st.artwork_id
-        if cover != self.cover_seen:
-            self.cover_seen, self.cover_since = cover, now
-        if cover == self.applied and self.active:
-            await self._check_engine(now)
-            await self.pc.watch()
+        if not await self._cover_due(cover, light, now):
             return
-        if now - self.cover_since < ALBUM_SETTLE_SECONDS:
-            self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
-            return
-        if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
-            self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
-            return
-        if light not in self.plugs.lights:
-            return  # just started: the lights not found yet (all of them go together once they are)
         out = await self._render(cover, st.artwork[0], now)
         if out is None:
             return
+        self._log_pinned(out)
         states = out.get("states") or []
-        palette = out.get("palette") or []
-        pinned = out.get("pinned") or []
-        if pinned and pinned != self.pinned_logged:
-            self.pinned_logged = pinned
-            under = out.get("under") or ["?", "?"]
-            LOG.info("Table light: at %s; under the desk h%s s%s",
-                     ", ".join(f"{c['place']} h{c['hue']}" + (f" s{c['sat']}" if "sat" in c else "") for c in pinned), under[0], under[1])
         self.sent_states = states
         if not states:
             self.applied = cover
@@ -1905,81 +1915,184 @@ class AlbumLight:
         self.last_change = now
         extras = self._extras()
         if not self.active:
-            # What every light looks like now, to put back afterwards.
-            self.active_scene = table.album_scene
-            self.saved = {}
-            ids = [light] + [e[0] for e in extras]
-            looks = await asyncio.gather(*(self.plugs.snapshot(plug_session, i) for i in ids), return_exceptions=True)
-            for light_id, look in zip(ids, looks):
-                if isinstance(look, Exception):
-                    LOG.info("Table light: %s look not read: %s", light_id, look)
-                else:
-                    self.saved[light_id] = look
-                if self.saved.get(light_id) is None and light_id in self.kept_dark:
-                    # Off only because the glow turned it off (before a restart): its look then.
-                    self.saved[light_id] = self.kept_dark[light_id]
-                    self.darkened.add(light_id)
-                    self._keep_dark()
-            self.kept_dark = {}
+            await self._save_all_looks(plug_session, table, light, extras)
         else:
-            # A light off when the glow started (or added to the list since), switched on
-            # later: its look now, so the glow takes it in and puts it back afterwards.
-            for light_id in [e[0] for e in extras]:
-                if self.saved.get(light_id) is None and light_id not in self.darkened:
-                    try:
-                        self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
-                    except Exception as exc:
-                        LOG.info("Table light: %s look not read: %s", light_id, exc)
-        decisions = out.get("lights") or {}
+            await self._save_new_looks(plug_session, extras)
+        await self._send(plug_session, table, light, cover, out, extras)
 
-        # Every light at once (the strip and the other lights together), not one after another.
-        async def extra(light_id):
-            name = self.plugs.lights.get(light_id, {}).get("name", light_id)
-            if self.saved.get(light_id) is None:
-                LOG.info("Table light: %s left alone (it was off)", name)
-                return  # it was off: left alone
-            d = decisions.get(str(name).lower())
-            if not d:
-                return
-            if "off" in d:
-                if light_id not in self.darkened:
-                    try:
-                        await self.plugs.set_light_on(plug_session, light_id, False)
-                        self.darkened.add(light_id)
-                        self._keep_dark()
-                        LOG.info("Table light: %s off (%s)", name, d["off"])
-                    except Exception as exc:
-                        LOG.info("Table light: %s not turned off: %s", name, exc)
-                return
-            try:
-                if light_id in self.darkened:
-                    await self.plugs.set_light_on(plug_session, light_id, True)
-                    self.darkened.discard(light_id)
-                    self._keep_dark()
-                done = await self.plugs.set_colour(plug_session, light_id, int(d["hue"]), int(d["sat"]), int(d["brightness"]))
-                LOG.info("Table light: %s %s", name, f"h{d['hue']} s{d['sat']}" if done else "off, not set")
-            except Exception as exc:
-                LOG.info("Table light: %s colour not set: %s", name, exc)
+    def _paused_until_next_song(self) -> bool:
+        """Switched off from outside: the glow waits for the next song."""
+        paused_song = getattr(self, "paused_song", None)
+        if paused_song is None:
+            return False
+        song = self._song()
+        if song and song != paused_song:
+            self.paused_song = None
+            LOG.info("Table light: album colours back (next song)")
+            return False
+        return True
+
+    async def _may_glow(self, plug_session, table, now) -> bool:
+        """Whether the glow may show this cover now; when not, the lights handed back (or the
+        glow paused) as the reason calls for."""
+        st = self.np
+        music = _is_apple_music(st.app_id)
+        playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
+        self._log_held(table, music, playing)
+        if not table.album_gate and getattr(table, "album_switch_was", None) is not False:
+            # The look's conditions not met (or the FP2 off state on): nothing at all for the
+            # glow, not even putting lights back (whatever holds the scene sets them).
+            if self.active:
+                self.pause("conditions not met: " + (getattr(table, "gate_why", "") or "the scene look first"))
+            return False
+        if not table.album_gate or not music or table.light_on is False:
+            self.paused_since = None
+            await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
+            return False
+        if not playing:
+            await self._paused_hold(plug_session, table, now)
+            return False
+        self.paused_since = None
+        return not self._waiting(table)
+
+    def _log_held(self, table, music: bool, playing: bool) -> None:
+        held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
+                else "light off" if table.light_on is False else "not playing" if not playing else None)
+        if held != self.held_logged:
+            self.held_logged = held
+            if held:
+                LOG.info("Table light: album colours held (%s; app %s)", held, self.np.app_id)
+
+    async def _paused_hold(self, plug_session, table, now) -> None:
+        """Paused: the album colours stay a while, then the scene's look."""
+        if self.active:
+            if self.paused_since is None:
+                self.paused_since = now
+            elif now - self.paused_since > ALBUM_HOLD_SECONDS:
+                self.paused_since = None
+                await self._hand_back(plug_session, table, "paused")
+
+    def _waiting(self, table):
+        """What the glow waits for (a cover, the light's state), logged once; None: nothing."""
+        st = self.np
+        waiting = ("no cover yet" if not st.artwork or not st.artwork_id
+                   else f"light is {table.light_on}" if table.light_on is not True else None)
+        if waiting != self.waiting_logged:
+            self.waiting_logged = waiting
+            if waiting:
+                LOG.info("Table light: album colours waiting (%s)", waiting)
+        return waiting
+
+    async def _cover_due(self, cover, light, now) -> bool:
+        """Whether to draw this cover now: a new one that has stayed a moment, not too soon after
+        the last change. The cover already showing: the engine and the PC watched instead."""
+        if cover != self.cover_seen:
+            self.cover_seen, self.cover_since = cover, now
+        if cover == self.applied and self.active:
+            await self._check_engine(now)
+            await self.pc.watch()
+            return False
+        if now - self.cover_since < ALBUM_SETTLE_SECONDS:
+            self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
+            return False
+        if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+            self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
+            return False
+        return light in self.plugs.lights  # just started: the lights not found yet (all of them go together once they are)
+
+    def _log_pinned(self, out) -> None:
+        pinned = out.get("pinned") or []
+        if pinned and pinned != self.pinned_logged:
+            self.pinned_logged = pinned
+            under = out.get("under") or ["?", "?"]
+            LOG.info("Table light: at %s; under the desk h%s s%s",
+                     ", ".join(f"{c['place']} h{c['hue']}" + (f" s{c['sat']}" if "sat" in c else "") for c in pinned), under[0], under[1])
+
+    async def _save_all_looks(self, plug_session, table, light, extras) -> None:
+        """The glow starting: what every light looks like now, to put back afterwards."""
+        self.active_scene = table.album_scene
+        self.saved = {}
+        ids = [light] + [e[0] for e in extras]
+        looks = await asyncio.gather(*(self.plugs.snapshot(plug_session, i) for i in ids), return_exceptions=True)
+        for light_id, look in zip(ids, looks):
+            if isinstance(look, Exception):
+                LOG.info("Table light: %s look not read: %s", light_id, look)
+            else:
+                self.saved[light_id] = look
+            if self.saved.get(light_id) is None and light_id in self.kept_dark:
+                # Off only because the glow turned it off (before a restart): its look then.
+                self.saved[light_id] = self.kept_dark[light_id]
+                self.darkened.add(light_id)
+                self._keep_dark()
+        self.kept_dark = {}
+
+    async def _save_new_looks(self, plug_session, extras) -> None:
+        """A light off when the glow started (or added to the list since), switched on later:
+        its look now, so the glow takes it in and puts it back afterwards."""
+        for light_id in [e[0] for e in extras]:
+            if self.saved.get(light_id) is None and light_id not in self.darkened:
+                try:
+                    self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
+                except Exception as exc:
+                    LOG.info("Table light: %s look not read: %s", light_id, exc)
+
+    async def _send(self, plug_session, table, light, cover, out, extras) -> None:
+        """Every light at once (the strip, the PC and the other lights together), not one after
+        another."""
+        decisions = out.get("lights") or {}
 
         async def pc():
             await self.pc.show(decisions.get(self.pc.name()), out.get("pc"))
 
-        async def strip():
-            try:
-                if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
-                    self.active = True
-                    self.applied = cover
-                    LOG.info(
-                        "Table light: album glow, %d colours across the strip; cover colours %s",
-                        len({(st_[0], st_[1]) for st_ in states}),
-                        ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
-                    )
-            except Exception as exc:
-                LOG.warning("Table light: album colours failed: %s", exc)
-
         started = time.monotonic()
-        await asyncio.gather(strip(), pc(), *(extra(e[0]) for e in extras))
+        await asyncio.gather(self._glow_strip(plug_session, table, light, cover, out), pc(),
+                             *(self._glow_extra(plug_session, e[0], decisions) for e in extras))
         LOG.info("Table light: glow sent to %d lights in %.1f s", 1 + len(extras), time.monotonic() - started)
+
+    async def _glow_strip(self, plug_session, table, light, cover, out) -> None:
+        states = out.get("states") or []
+        palette = out.get("palette") or []
+        try:
+            if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
+                self.active = True
+                self.applied = cover
+                LOG.info(
+                    "Table light: album glow, %d colours across the strip; cover colours %s",
+                    len({(st_[0], st_[1]) for st_ in states}),
+                    ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
+                )
+        except Exception as exc:
+            LOG.warning("Table light: album colours failed: %s", exc)
+
+    async def _glow_extra(self, plug_session, light_id, decisions) -> None:
+        """One of the other lights: the engine's colour for it, off for a dark cover, or left
+        alone (it was off when the glow started)."""
+        name = self.plugs.lights.get(light_id, {}).get("name", light_id)
+        if self.saved.get(light_id) is None:
+            LOG.info("Table light: %s left alone (it was off)", name)
+            return  # it was off: left alone
+        d = decisions.get(str(name).lower())
+        if not d:
+            return
+        if "off" in d:
+            if light_id not in self.darkened:
+                try:
+                    await self.plugs.set_light_on(plug_session, light_id, False)
+                    self.darkened.add(light_id)
+                    self._keep_dark()
+                    LOG.info("Table light: %s off (%s)", name, d["off"])
+                except Exception as exc:
+                    LOG.info("Table light: %s not turned off: %s", name, exc)
+            return
+        try:
+            if light_id in self.darkened:
+                await self.plugs.set_light_on(plug_session, light_id, True)
+                self.darkened.discard(light_id)
+                self._keep_dark()
+            done = await self.plugs.set_colour(plug_session, light_id, int(d["hue"]), int(d["sat"]), int(d["brightness"]))
+            LOG.info("Table light: %s %s", name, f"h{d['hue']} s{d['sat']}" if done else "off, not set")
+        except Exception as exc:
+            LOG.info("Table light: %s colour not set: %s", name, exc)
 
 
 # Direct plug readings --------------------------------------------------------
@@ -2515,145 +2628,164 @@ class PowerDevices:
         return None
 
     async def scan(self, session) -> None:
+        """Finds the plugs, hubs and lights: Tapo on the network, Tuya, WiZ and Homebridge from
+        config.json."""
         async with self.scan_lock:
             config = self._config()
             found = {}
             subnet = self.args.power_subnet or local_subnet()
             hosts = [str(ip) for ip in ipaddress.ip_network(subnet, strict=False).hosts()]
-
-            # Tapo: any host that answers the KLAP handshake with the account login.
             login = self._tapo_login(config)
             if login:
-                auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
-                known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
-                known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
-                known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
-                hubs = {}
-                lights = {}
-                # Command-only lights (the Table): never probed; known from before (this run or
-                # the last one, known-lights.json).
-                remembered = self._remembered_lights()
-                quiet_hosts = set()
-                for key in self.no_read:
-                    entry = self.lights.get(key) or remembered.get(key)
-                    if entry:
-                        host = entry["plug"].host if "plug" in entry else entry["host"]
-                        plug = known.get(host) or TapoPlug(host, auth)
-                        lights[key] = {"name": entry["name"], "model": entry.get("model"), "plug": plug}
-                        quiet_hosts.add(host)
-
-                async def try_tapo(host):
-                    plug = known.get(host) or TapoPlug(host, auth)
-                    try:
-                        info = await plug.call(session, "get_device_info")
-                    except Exception:
-                        return None
-                    try:
-                        name = base64.b64decode(info.get("nickname", "")).decode()
-                    except ValueError:
-                        name = info.get("nickname") or ""
-                    mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", host)).lower())
-                    if "HUB" in str(info.get("type", "")).upper():
-                        hubs[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "plug": plug}
-                        return None
-                    if "BULB" in str(info.get("type", "")).upper():
-                        lights[f"tapo:{mac}"] = {"name": name or f"Tapo {info.get('model')}", "model": info.get("model"), "plug": plug}
-                        return None
-                    try:
-                        await plug.call(session, "get_energy_usage")  # only plugs that measure power
-                    except Exception:
-                        return None
-                    return f"tapo:{mac}", {"name": name or f"Tapo {info.get('model')}", "kind": "Tapo", "model": info.get("model"), "plug": plug}
-
-                hosts = [h for h in hosts if h not in quiet_hosts]
-                for result in await asyncio.gather(*(try_tapo(h) for h in await open_hosts(hosts, 80))):
-                    if result:
-                        found[result[0]] = result[1]
-                # A plug that missed this scan (busy, Wi-Fi blip) stays listed; reads report it.
-                for key, device in self.devices.items():
-                    if device["kind"] == "Tapo" and key not in found:
-                        found[key] = device
-                # Same for a hub (its sensors are read through it).
-                for key, hub in self.hubs.items():
-                    hubs.setdefault(key, hub)
-                self.hubs = hubs
-                if hubs:
-                    LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
-                for key, light in self.lights.items():
-                    lights.setdefault(key, light)
-                self.lights = lights
-                self._remember_lights()
-                if lights:
-                    LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
+                hosts = await self._scan_tapo(session, login, hosts, found)
             else:
                 LOG.info("No Tapo login (Tapo platform in config.json or $TAPO_USERNAME/$TAPO_PASSWORD): Tapo plugs skipped")
-
-            # Tuya: TuyaLan devices with power DPs; an address that is not configured is found by
-            # asking each host with the Tuya port open, since only the right key gets an answer.
-            tuya = []
-            for platform in self._platforms(config, "TuyaLan"):
-                for conf in platform.get("devices", []):
-                    if conf.get("id") and conf.get("key") and (conf.get("wattsId") or conf.get("voltsId") or conf.get("ampsId")):
-                        old = self.devices.get(f"tuya:{conf['id']}")
-                        plug = TuyaPlug(conf)
-                        plug.ip = plug.ip or (old["plug"].ip if old else None)
-                        tuya.append(plug)
-            if tuya:
-                missing = [p for p in tuya if not p.ip]
-                if missing:
-                    for host in await open_hosts(hosts, 6668):
-                        for plug in [p for p in missing if not p.ip]:
-                            try:
-                                await plug.dps(host)
-                                plug.ip = host
-                            except Exception:
-                                pass
-                for plug in tuya:
-                    found[f"tuya:{plug.dev_id}"] = {"name": plug.name, "kind": "Tuya", "model": plug.version, "plug": plug}
-
-            # WiZ: the configured hosts that are sockets.
-            for platform in self._platforms(config, "WizSmarthome"):
-                for conf in platform.get("devices", []):
-                    host = conf.get("host")
-                    if not host:
-                        continue
-                    wiz = WizSocket(host)
-                    try:
-                        system = await wiz.call("getSystemConfig")
-                    except PlugError:
-                        continue
-                    if "SOCKET" in str(system.get("moduleName", "")).upper():
-                        mac = str(system.get("mac", host)).lower()
-                        found[f"wiz:{mac}"] = {"name": conf.get("name") or f"WiZ socket {mac[-4:]}", "kind": "WiZ", "model": system.get("moduleName"), "plug": wiz}
-
-            # Homebridge accessories with Eve power characteristics, on the bridges in config.json.
-            ports = {config.get("bridge", {}).get("port")}
-            for section in ("platforms", "accessories"):
-                for entry in config.get(section, []):
-                    ports.add((entry.get("_bridge") or {}).get("port"))
-            for port in sorted(p for p in ports if isinstance(p, int)):
-                try:
-                    data = await self.hap.accessories(session, "127.0.0.1", port)
-                except Exception:
-                    continue
-                for accessory in data.get("accessories", []):
-                    readings = power_of(data, accessory.get("aid"))
-                    if all(value is None for value in readings.values()):
-                        continue
-                    name = next(
-                        (
-                            c.get("value")
-                            for s in accessory.get("services", [])
-                            for c in s.get("characteristics", [])
-                            if str(c.get("type", "")).upper() in ("23", "00000023-0000-1000-8000-0026BB765291")
-                        ),
-                        f"Accessory {accessory.get('aid')}",
-                    )
-                    found[f"hap:{port}:{accessory.get('aid')}"] = {"name": name, "kind": "Homebridge", "model": None, "plug": HapPlug(self.hap, port, accessory.get("aid"))}
-
+            await self._scan_tuya(config, hosts, found)
+            await self._scan_wiz(config, found)
+            await self._scan_homebridge(session, config, found)
             self.devices = found
             self.scanned_at = time.time()
             LOG.info("Plugs found: %s", ", ".join(f"{d['name']} ({d['kind']})" for d in found.values()) or "none")
+
+    async def _scan_tapo(self, session, login, hosts, found) -> list:
+        """Tapo: any host that answers the KLAP handshake with the account login. Plugs go into
+        found, hubs and lights into self.hubs and self.lights. Returns the hosts left for the
+        other scans (a command-only light's host is never probed)."""
+        auth = _sha256(hashlib.sha1(login[0].encode()).digest(), hashlib.sha1(login[1].encode()).digest())
+        known = {d["plug"].host: d["plug"] for d in self.devices.values() if isinstance(d["plug"], TapoPlug)}
+        known.update({h["plug"].host: h["plug"] for h in self.hubs.values()})
+        known.update({light["plug"].host: light["plug"] for light in self.lights.values()})
+        hubs = {}
+        lights, quiet_hosts = self._command_only_lights(known, auth)
+        hosts = [h for h in hosts if h not in quiet_hosts]
+        probes = (self._probe_tapo(session, known.get(h) or TapoPlug(h, auth), hubs, lights)
+                  for h in await open_hosts(hosts, 80))
+        for result in await asyncio.gather(*probes):
+            if result:
+                found[result[0]] = result[1]
+        # A plug that missed this scan (busy, Wi-Fi blip) stays listed; reads report it.
+        for key, device in self.devices.items():
+            if device["kind"] == "Tapo" and key not in found:
+                found[key] = device
+        # Same for a hub (its sensors are read through it).
+        for key, hub in self.hubs.items():
+            hubs.setdefault(key, hub)
+        self.hubs = hubs
+        if hubs:
+            LOG.info("Tapo hubs: %s", ", ".join(h["name"] for h in hubs.values()))
+        for key, light in self.lights.items():
+            lights.setdefault(key, light)
+        self.lights = lights
+        self._remember_lights()
+        if lights:
+            LOG.info("Tapo lights: %s", ", ".join(f"{l['name']} ({l['model']})" for l in lights.values()))
+        return hosts
+
+    def _command_only_lights(self, known, auth):
+        """Command-only lights (the Table): never probed; known from before (this run or the
+        last one, known-lights.json). ({id: light}, their hosts)"""
+        remembered = self._remembered_lights()
+        lights, quiet_hosts = {}, set()
+        for key in self.no_read:
+            entry = self.lights.get(key) or remembered.get(key)
+            if entry:
+                host = entry["plug"].host if "plug" in entry else entry["host"]
+                plug = known.get(host) or TapoPlug(host, auth)
+                lights[key] = {"name": entry["name"], "model": entry.get("model"), "plug": plug}
+                quiet_hosts.add(host)
+        return lights, quiet_hosts
+
+    async def _probe_tapo(self, session, plug, hubs, lights):
+        """One host: a hub or a light (into hubs / lights), or a plug that measures power
+        ((id, device)), or None."""
+        try:
+            info = await plug.call(session, "get_device_info")
+        except Exception:
+            return None
+        try:
+            name = base64.b64decode(info.get("nickname", "")).decode()
+        except ValueError:
+            name = info.get("nickname") or ""
+        name = name or f"Tapo {info.get('model')}"
+        mac = re.sub(r"[^0-9a-f]", "", str(info.get("mac", plug.host)).lower())
+        if "HUB" in str(info.get("type", "")).upper():
+            hubs[f"tapo:{mac}"] = {"name": name, "plug": plug}
+            return None
+        if "BULB" in str(info.get("type", "")).upper():
+            lights[f"tapo:{mac}"] = {"name": name, "model": info.get("model"), "plug": plug}
+            return None
+        try:
+            await plug.call(session, "get_energy_usage")  # only plugs that measure power
+        except Exception:
+            return None
+        return f"tapo:{mac}", {"name": name, "kind": "Tapo", "model": info.get("model"), "plug": plug}
+
+    async def _scan_tuya(self, config, hosts, found) -> None:
+        """Tuya: TuyaLan devices with power DPs; an address that is not configured is found by
+        asking each host with the Tuya port open, since only the right key gets an answer."""
+        tuya = []
+        for platform in self._platforms(config, "TuyaLan"):
+            for conf in platform.get("devices", []):
+                if conf.get("id") and conf.get("key") and (conf.get("wattsId") or conf.get("voltsId") or conf.get("ampsId")):
+                    old = self.devices.get(f"tuya:{conf['id']}")
+                    plug = TuyaPlug(conf)
+                    plug.ip = plug.ip or (old["plug"].ip if old else None)
+                    tuya.append(plug)
+        if not tuya:
+            return
+        missing = [p for p in tuya if not p.ip]
+        if missing:
+            for host in await open_hosts(hosts, 6668):
+                for plug in [p for p in missing if not p.ip]:
+                    try:
+                        await plug.dps(host)
+                        plug.ip = host
+                    except Exception:
+                        pass
+        for plug in tuya:
+            found[f"tuya:{plug.dev_id}"] = {"name": plug.name, "kind": "Tuya", "model": plug.version, "plug": plug}
+
+    async def _scan_wiz(self, config, found) -> None:
+        """WiZ: the configured hosts that are sockets."""
+        for platform in self._platforms(config, "WizSmarthome"):
+            for conf in platform.get("devices", []):
+                host = conf.get("host")
+                if not host:
+                    continue
+                wiz = WizSocket(host)
+                try:
+                    system = await wiz.call("getSystemConfig")
+                except PlugError:
+                    continue
+                if "SOCKET" in str(system.get("moduleName", "")).upper():
+                    mac = str(system.get("mac", host)).lower()
+                    found[f"wiz:{mac}"] = {"name": conf.get("name") or f"WiZ socket {mac[-4:]}", "kind": "WiZ", "model": system.get("moduleName"), "plug": wiz}
+
+    async def _scan_homebridge(self, session, config, found) -> None:
+        """Homebridge accessories with Eve power characteristics, on the bridges in config.json."""
+        ports = {config.get("bridge", {}).get("port")}
+        for section in ("platforms", "accessories"):
+            for entry in config.get(section, []):
+                ports.add((entry.get("_bridge") or {}).get("port"))
+        for port in sorted(p for p in ports if isinstance(p, int)):
+            try:
+                data = await self.hap.accessories(session, "127.0.0.1", port)
+            except Exception:
+                continue
+            for accessory in data.get("accessories", []):
+                readings = power_of(data, accessory.get("aid"))
+                if all(value is None for value in readings.values()):
+                    continue
+                name = next(
+                    (
+                        c.get("value")
+                        for s in accessory.get("services", [])
+                        for c in s.get("characteristics", [])
+                        if str(c.get("type", "")).upper() in ("23", "00000023-0000-1000-8000-0026BB765291")
+                    ),
+                    f"Accessory {accessory.get('aid')}",
+                )
+                found[f"hap:{port}:{accessory.get('aid')}"] = {"name": name, "kind": "Homebridge", "model": None, "plug": HapPlug(self.hap, port, accessory.get("aid"))}
 
     async def scan_loop(self, session) -> None:
         while True:
@@ -2947,9 +3079,11 @@ class PowerDevices:
                 return rule
         return {}
 
-    async def apply_segments(self, session, light_id: str, rule: dict) -> bool:
+    async def apply_segments(self, session, light_id: str, rule: dict, switched_on: bool = False) -> bool:
+        """switched_on: the caller has just turned the light on itself (its stand-in may still be
+        off, as in a power cut that turned the desk's lights off): sent without the on check."""
         if light_id in self.no_read:
-            if not self.no_read_on(light_id):
+            if not switched_on and not self.no_read_on(light_id):
                 return False
             await self._light(light_id)["plug"].call(session, "apply_segment_effect_rule", {**rule, "enable": 1})
             return True
@@ -3126,50 +3260,9 @@ class PowerDevices:
                 return answer
             sensors, failed = [], 0
             for hub_id, hub in self.hubs.items():
-                try:
-                    children = await hub["plug"].children(session)
-                    self.hub_children[hub_id] = children
-                    stale = False
-                except Exception as exc:
-                    LOG.warning("Tapo hub %s: %s", hub["name"], exc)
-                    children, stale = self.hub_children.get(hub_id, []), True
-                    failed += 1
-                for child in children:
-                    category = str(child.get("category", ""))
-                    if "temp-hmdt" in category:
-                        kind = "climate"
-                    elif "contact" in category:
-                        kind = "contact"
-                    elif "motion" in category:
-                        kind = "motion"
-                    else:
-                        continue  # buttons, IR remotes...
-                    try:
-                        name = base64.b64decode(child.get("nickname", "")).decode()
-                    except ValueError:
-                        name = child.get("nickname") or ""
-                    sensor_id = f"tapo:{child.get('device_id')}"
-                    if kind == "motion" and child.get("detected") and not stale:
-                        self.motion_seen[sensor_id] = time.time()
-                    if kind == "motion" and not stale:
-                        await self._motion_log(session, hub["plug"], sensor_id, child)
-                    sensors.append(
-                        {
-                            "id": sensor_id,
-                            "name": name or child.get("model") or "Sensor",
-                            "kind": kind,
-                            "model": child.get("model"),
-                            "hub": hub["name"],
-                            "online": child.get("status") == "online" and not stale,
-                            "lowBattery": bool(child.get("at_low_battery")),
-                            "temp": child.get("current_temp") if kind == "climate" else None,
-                            "unit": child.get("temp_unit") or "celsius",
-                            "humidity": child.get("current_humidity") if kind == "climate" else None,
-                            "open": bool(child.get("open")) if kind == "contact" else None,
-                            "motion": bool(child.get("detected")) if kind == "motion" else None,
-                            "lastMotion": self.motion_seen.get(sensor_id) if kind == "motion" else None,
-                        }
-                    )
+                hub_sensors, stale = await self._hub_sensors(session, hub_id, hub)
+                sensors += hub_sensors
+                failed += stale
             sensors += await self._tuya_sensors(session, fresh)
             if self.hubs and failed == len(self.hubs) and not sensors:
                 raise PlugError("Tapo hub unreachable")
@@ -3180,6 +3273,58 @@ class PowerDevices:
             }
             self.sensor_cache = (time.monotonic(), answer)
             return answer
+
+    async def _hub_sensors(self, session, hub_id, hub):
+        """One hub's sensors, and whether they are stale (the hub not answering: its last list)."""
+        try:
+            children = await hub["plug"].children(session)
+            self.hub_children[hub_id] = children
+            stale = False
+        except Exception as exc:
+            LOG.warning("Tapo hub %s: %s", hub["name"], exc)
+            children, stale = self.hub_children.get(hub_id, []), True
+        sensors = []
+        for child in children:
+            sensor = await self._hub_sensor(session, hub, child, stale)
+            if sensor:
+                sensors.append(sensor)
+        return sensors, stale
+
+    async def _hub_sensor(self, session, hub, child, stale: bool):
+        """A /sensors entry for one of a hub's devices, or None (buttons, IR remotes...)."""
+        category = str(child.get("category", ""))
+        if "temp-hmdt" in category:
+            kind = "climate"
+        elif "contact" in category:
+            kind = "contact"
+        elif "motion" in category:
+            kind = "motion"
+        else:
+            return None
+        try:
+            name = base64.b64decode(child.get("nickname", "")).decode()
+        except ValueError:
+            name = child.get("nickname") or ""
+        sensor_id = f"tapo:{child.get('device_id')}"
+        if kind == "motion" and child.get("detected") and not stale:
+            self.motion_seen[sensor_id] = time.time()
+        if kind == "motion" and not stale:
+            await self._motion_log(session, hub["plug"], sensor_id, child)
+        return {
+            "id": sensor_id,
+            "name": name or child.get("model") or "Sensor",
+            "kind": kind,
+            "model": child.get("model"),
+            "hub": hub["name"],
+            "online": child.get("status") == "online" and not stale,
+            "lowBattery": bool(child.get("at_low_battery")),
+            "temp": child.get("current_temp") if kind == "climate" else None,
+            "unit": child.get("temp_unit") or "celsius",
+            "humidity": child.get("current_humidity") if kind == "climate" else None,
+            "open": bool(child.get("open")) if kind == "contact" else None,
+            "motion": bool(child.get("detected")) if kind == "motion" else None,
+            "lastMotion": self.motion_seen.get(sensor_id) if kind == "motion" else None,
+        }
 
 
 # LG webOS TV status ----------------------------------------------------------
@@ -3555,24 +3700,41 @@ def lg_tvs(args) -> list:
     return tvs
 
 
-def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
-    session_holder = {}
-    countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
+# The HTTP API -----------------------------------------------------------------
 
-    # Basic auth: the exact Authorization header a client must send, or None for no login.
-    expected_auth = None
-    if args.username:
-        token = base64.b64encode(f"{args.username}:{args.password or ''}".encode()).decode()
-        expected_auth = f"Basic {token}"
+
+class HelperApi:
+    """The helper's HTTP API for the Stream Deck plugin: one method per route, grouped by what
+    it serves (the Apple TV, the LG TVs, power and sensors, the lights, the Smart Panels' shared
+    state), with the objects they all use."""
+
+    def __init__(self, state: NowPlaying, args, credentials: dict) -> None:
+        self.state, self.args, self.credentials = state, args, credentials
+        self.sessions = {}  # the HTTP sessions and background tasks, from startup to cleanup
+        self.countries = list(dict.fromkeys([args.country, "us"]))  # your store first, then US
+        # Basic auth: the exact Authorization header a client must send, or None for no login.
+        self.expected_auth = None
+        if args.username:
+            token = base64.b64encode(f"{args.username}:{args.password or ''}".encode()).decode()
+            self.expected_auth = f"Basic {token}"
+        self.hap = HapReader(args)
+        self.plugs = PowerDevices(args, self.hap)
+        self.table = TableAuto(args, self.hap, self.plugs)
+        self.table.album = AlbumLight(args, self.plugs, state)
+        self.table.spot = SupplySpot(self.plugs, Path(args.lgtv_key_dir).expanduser())
+        self.tvs = [] if args.no_lgtv else lg_tvs(args)
+        self._load_smart()
+
+    # Login and CORS ------------------------------------------------------------------------
 
     @web.middleware
-    async def cors(request, handler):
+    async def cors(self, request, handler):
         # The Stream Deck plugin runs in a browser page, so it needs CORS headers.
         # Preflight (OPTIONS) carries no login, so it is answered without one.
         if request.method == "OPTIONS":
             response = web.Response()
-        elif expected_auth and not hmac.compare_digest(
-            request.headers.get("Authorization", "").encode(), expected_auth.encode()
+        elif self.expected_auth and not hmac.compare_digest(
+            request.headers.get("Authorization", "").encode(), self.expected_auth.encode()
         ):
             # No WWW-Authenticate header: the plugin's hidden page must not pop up a login box.
             response = web.Response(status=401, text="Helper login wrong")
@@ -3584,55 +3746,62 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def tv_muted(tv) -> bool:
-        """The TV's own mute, or (sound on an eARC device) the Apple TV's volume at 0: a mute
-        from the Apple TV remote goes to the eARC device, which the TV never hears about."""
-        on_speakers = str(tv.sound.get("soundOutput") or "").startswith("tv_speaker")
-        return bool(tv.muted) or (not on_speakers and tv.power not in TV_OFF_STATES and state.atv_muted())
+    # The Apple TV --------------------------------------------------------------------------
 
-    async def nowplaying(_request):
-        info = state.to_json()
+    async def nowplaying(self, _request):
+        info = self.state.to_json()
         # The Apple TV's volume buttons drive the TV over HDMI-CEC, so the volume heard is
         # the TV's: taken from the first LG TV that is on (none: no volume shown).
-        tv = next((t for t in tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
+        tv = next((t for t in self.tvs if t.connected and t.volume is not None and t.power not in TV_OFF_STATES), None)
         if tv is not None:
             info["volume"] = tv.volume
-            info["muted"] = tv_muted(tv)
+            info["muted"] = self.tv_muted(tv)
         info["helperVersion"] = HELPER_VERSION
         return web.json_response(info)
 
-    async def artwork(_request):
-        if not state.artwork:
+    async def artwork(self, _request):
+        if not self.state.artwork:
             return web.Response(status=404)
-        data, mimetype = state.artwork
+        data, mimetype = self.state.artwork
         return web.Response(body=data, content_type=mimetype)
 
-    async def appicon(request):
+    async def appicon(self, request):
         # The plugin asks for a specific app, so an app switch mid-request
         # cannot hand it another app's icon.
-        bundle_id = request.query.get("v") or state.app_id
+        bundle_id = request.query.get("v") or self.state.app_id
         if not bundle_id or not BUNDLE_ID.match(bundle_id):
             return web.Response(status=404)
         # Shielded: the lookup finishes and is cached even if the plugin gives up waiting.
-        icon = await asyncio.shield(state.app_icon(session_holder["session"], bundle_id, countries))
+        icon = await asyncio.shield(self.state.app_icon(self.sessions["session"], bundle_id, self.countries))
         if not icon:
             return web.Response(status=404)
         data, mimetype = icon
         return web.Response(body=data, content_type=mimetype)
 
-    async def command(request):
+    async def command(self, request):
         name = request.match_info["name"]
-        if state.atv is None:
+        if self.state.atv is None:
             return web.Response(status=503, text="Apple TV not connected")
+        actions = self._commands(request)
+        if name not in actions:
+            return web.Response(status=404, text=f"Unknown command {name}")
+        try:
+            await actions[name]()
+        except Exception as exc:
+            LOG.warning("Command %s failed: %s", name, exc)
+            return web.Response(status=502, text=str(exc))
+        return web.Response(status=204)
 
+    def _commands(self, request) -> dict:
+        """The remote's commands, each a call to the Apple TV."""
+        state = self.state
         # Skips take ?seconds=N (default 10, kept between 1 and 600).
         try:
             seconds = float(request.query.get("seconds", "10"))
         except ValueError:
             seconds = 10.0
         seconds = max(1.0, min(600.0, seconds))
-
-        actions = {
+        return {
             "play_pause": lambda: state.atv.remote_control.play_pause(),
             "next": lambda: state.atv.remote_control.next(),
             "previous": lambda: state.atv.remote_control.previous(),
@@ -3645,36 +3814,32 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             "repeat": lambda: state.atv.remote_control.set_repeat(
                 {"off": RepeatState.All, "all": RepeatState.Track}.get(state.shuffle_repeat()["repeat"], RepeatState.Off)),
         }
-        if name not in actions:
-            return web.Response(status=404, text=f"Unknown command {name}")
 
-        try:
-            await actions[name]()
-        except Exception as exc:
-            LOG.warning("Command %s failed: %s", name, exc)
-            return web.Response(status=502, text=str(exc))
-        return web.Response(status=204)
+    # The LG TVs ----------------------------------------------------------------------------
 
-    hap = HapReader(args)
-    plugs = PowerDevices(args, hap)
-    table = TableAuto(args, hap, plugs)
-    table.album = AlbumLight(args, plugs, state)
-    table.spot = SupplySpot(plugs, Path(args.lgtv_key_dir).expanduser())
-    tvs = [] if args.no_lgtv else lg_tvs(args)
+    def tv_muted(self, tv) -> bool:
+        """The TV's own mute, or (sound on an eARC device) the Apple TV's volume at 0: a mute
+        from the Apple TV remote goes to the eARC device, which the TV never hears about."""
+        on_speakers = str(tv.sound.get("soundOutput") or "").startswith("tv_speaker")
+        return bool(tv.muted) or (not on_speakers and tv.power not in TV_OFF_STATES and self.state.atv_muted())
 
-    async def tv_status(request):
+    def _tv(self, request):
+        """The TV a request names (?tv=), else the first one, else None."""
+        return next((t for t in self.tvs if t.id == request.query.get("tv")), None) or (self.tvs[0] if self.tvs else None)
+
+    async def tv_status(self, request):
         wanted = request.query.get("tv")
-        apple_tv = state.brief()
+        apple_tv = self.state.brief()
         listed = [
-            {**tv.status(), "muted": tv_muted(tv), "appleTv": apple_tv}
-            for tv in tvs
+            {**tv.status(), "muted": self.tv_muted(tv), "appleTv": apple_tv}
+            for tv in self.tvs
             if not wanted or tv.id == wanted
         ]
         return web.json_response({"tvs": listed, "helperVersion": HELPER_VERSION})
 
-    async def tv_appicon(request):
+    async def tv_appicon(self, request):
         """A TV app's icon (webOS launch point), fetched from the TV once and kept."""
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+        tv = self._tv(request)
         app_id = request.query.get("app", "")
         if tv is None or not app_id:
             return web.Response(status=404)
@@ -3685,7 +3850,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 return web.Response(status=404)
             try:
                 # The TV serves its icons itself, with its own self-signed certificate.
-                async with session_holder["session"].get(url, timeout=ClientTimeout(total=8), ssl=False) as response:
+                async with self.sessions["session"].get(url, timeout=ClientTimeout(total=8), ssl=False) as response:
                     if response.status != 200:
                         LOG.info("TV %s: app icon %s: HTTP %s", tv.name, app_id, response.status)
                         return web.Response(status=404)
@@ -3697,8 +3862,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         data, content_type = cached
         return web.Response(body=data, content_type=content_type.split(";")[0])
 
-    async def tv_input(request):
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+    async def tv_input(self, request):
+        tv = self._tv(request)
         if tv is None:
             return web.Response(status=404, text="No LG TV")
         try:
@@ -3710,8 +3875,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="TV did not take the command")
         return web.Response(status=204)
 
-    async def tv_volume(request):
-        tv = next((t for t in tvs if t.id == request.query.get("tv")), None) or (tvs[0] if tvs else None)
+    async def tv_volume(self, request):
+        tv = self._tv(request)
         if tv is None:
             return web.Response(status=404, text="No LG TV")
         try:
@@ -3725,24 +3890,29 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="TV did not take the command")
         return web.Response(status=204)
 
-    async def power_devices(request):
+    # Power and sensors ---------------------------------------------------------------------
+
+    async def _first_scan(self) -> None:
+        """Waits for the first network scan if it is still running."""
+        if self.plugs.scanned_at is None:
+            async with self.plugs.scan_lock:
+                pass
+
+    async def power_devices(self, request):
         if request.query.get("rescan"):
             try:
-                await asyncio.shield(plugs.scan(session_holder["plugs"]))
+                await asyncio.shield(self.plugs.scan(self.sessions["plugs"]))
             except Exception as exc:
                 LOG.warning("Plug scan failed: %s", exc)
-        elif plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
-        return web.json_response(plugs.listing())
+        else:
+            await self._first_scan()
+        return web.json_response(self.plugs.listing())
 
-    async def sensors(request):
-        if plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
+    async def sensors(self, request):
+        await self._first_scan()
         try:
             return web.json_response(
-                await plugs.sensors(session_holder["plugs"], request.query.get("fresh") == "1")
+                await self.plugs.sensors(self.sessions["plugs"], request.query.get("fresh") == "1")
             )
         except PlugError as exc:
             return web.Response(status=502, text=str(exc))
@@ -3750,18 +3920,23 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             LOG.warning("Sensor read failed: %s", exc)
             return web.Response(status=502, text="Hub unreachable")
 
-    async def power(request):
+    async def power(self, request):
         device_id = request.query.get("device")
         if device_id:
-            try:
-                fresh = request.query.get("fresh") == "1"
-                return web.json_response(await plugs.read(session_holder["plugs"], device_id, fresh))
-            except PlugError as exc:
-                return web.Response(status=502, text=str(exc))
-            except Exception as exc:
-                LOG.warning("Plug %s read failed: %s", device_id, exc)
-                return web.Response(status=502, text="Plug unreachable")
+            return await self._plug_power(device_id, request.query.get("fresh") == "1")
+        return await self._bridge_power(request)
 
+    async def _plug_power(self, device_id: str, fresh: bool):
+        try:
+            return web.json_response(await self.plugs.read(self.sessions["plugs"], device_id, fresh))
+        except PlugError as exc:
+            return web.Response(status=502, text=str(exc))
+        except Exception as exc:
+            LOG.warning("Plug %s read failed: %s", device_id, exc)
+            return web.Response(status=502, text="Plug unreachable")
+
+    async def _bridge_power(self, request):
+        """An accessory's Eve power readings, from a Homebridge bridge (?bridge=host:port&aid=)."""
         host, _, port = request.query.get("bridge", "").rpartition(":")
         try:
             aid = int(request.query.get("aid", ""))
@@ -3771,7 +3946,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         except ValueError:
             return web.Response(status=400, text="Bad bridge or aid")
         try:
-            data = await hap.accessories(session_holder["session"], host, port)
+            data = await self.hap.accessories(self.sessions["session"], host, port)
         except web.HTTPException as exc:
             # Returned, not raised, so the CORS middleware adds its headers.
             return web.Response(status=exc.status, text=exc.text)
@@ -3780,18 +3955,18 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Bridge unreachable")
         return web.json_response(power_of(data, aid))
 
-    async def lights(request):
-        if plugs.scanned_at is None:
-            async with plugs.scan_lock:  # the first scan is running: wait for it
-                pass
-        return web.json_response(plugs.light_listing())
+    # The lights ----------------------------------------------------------------------------
 
-    async def light_learn(request):
+    async def lights(self, request):
+        await self._first_scan()
+        return web.json_response(self.plugs.light_listing())
+
+    async def light_learn(self, request):
         light_id, look = request.query.get("light", ""), request.query.get("look", "")
         if not light_id or not look:
             return web.Response(status=400, text="light and look needed")
         try:
-            await plugs.learn_look(session_holder["plugs"], light_id, look)
+            await self.plugs.learn_look(self.sessions["plugs"], light_id, look)
         except KeyError:
             return web.Response(status=404, text="No such light")
         except PlugError as exc:
@@ -3801,10 +3976,10 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Light unreachable")
         return web.Response(status=204)
 
-    async def light_apply(request):
+    async def light_apply(self, request):
         light_id, look = request.query.get("light", ""), request.query.get("look", "")
         try:
-            done = await plugs.apply_look(session_holder["plugs"], light_id, look)
+            done = await self.plugs.apply_look(self.sessions["plugs"], light_id, look)
         except KeyError:
             return web.Response(status=404, text="No such light or look")
         except PlugError as exc:
@@ -3815,7 +3990,8 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
             return web.Response(status=502, text="Light unreachable")
         return web.Response(status=204 if done else 409, text=None if done else "The light is off")
 
-    async def light_auto(request):
+    async def light_auto(self, request):
+        table = self.table
         if request.method == "GET":
             return web.json_response(table.setup)
         # Only the Stream Deck on this Mac sets it up: one on another Mac (its own settings) is
@@ -3838,21 +4014,25 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         table.configure(setup)
         return web.Response(status=204)
 
-    # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at", epoch
-    # ms) keeps the newest; the event marks keep the latest of each.
-    smart = {"layout": None, "flash": None, "order": None, "marks": {}}
-    # Times every Stream Deck shows the same (the power supply's since / last outage, when each
-    # scene setup's scene was set): {key: {value, since, extra}}, the newest since winning.
-    # Kept in a file, so a helper restart keeps them.
-    times_file = Path(args.lgtv_key_dir).expanduser() / "shared-times.json"
-    try:
-        smart["times"] = json.loads(times_file.read_text())
-        if not isinstance(smart["times"], dict):
-            smart["times"] = {}
-    except (OSError, ValueError):
-        smart["times"] = {}
+    # The Smart Panels' shared state --------------------------------------------------------
 
-    async def smart_sync(request):
+    def _load_smart(self) -> None:
+        # Smart Panels on several Stream Decks: one shared state. Each part with a time ("at",
+        # epoch ms) keeps the newest; the event marks keep the latest of each.
+        self.smart = {"layout": None, "flash": None, "order": None, "marks": {}}
+        # Times every Stream Deck shows the same (the power supply's since / last outage, when
+        # each scene setup's scene was set): {key: {value, since, extra}}, the newest since
+        # winning. Kept in a file, so a helper restart keeps them.
+        self.times_file = Path(self.args.lgtv_key_dir).expanduser() / "shared-times.json"
+        try:
+            self.smart["times"] = json.loads(self.times_file.read_text())
+            if not isinstance(self.smart["times"], dict):
+                self.smart["times"] = {}
+        except (OSError, ValueError):
+            self.smart["times"] = {}
+
+    async def smart_sync(self, request):
+        smart = self.smart
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -3866,88 +4046,105 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
                 if kept is None or mine["at"] > kept.get("at", 0):
                     smart[part] = mine
         times = body.get("times")
-        if isinstance(times, dict):
-            changed = False
-            for key, mine in list(times.items())[:50]:
-                if not (isinstance(key, str) and isinstance(mine, dict)):
-                    continue
-                since, value = mine.get("since"), mine.get("value")
-                if not (isinstance(since, (int, float)) and since > 0 and isinstance(value, str)):
-                    continue
-                kept = smart["times"].get(key)
-                if kept is None or since > kept.get("since", 0):
-                    extra = mine.get("extra")
-                    # The power back after a cut some Stream Deck saw start: the cut's length is
-                    # worked out here, from when it started (a Stream Deck that started during
-                    # the cut only knows part of it).
-                    if key == "supply" and kept and kept.get("value") == "off" and value == "on":
-                        extra = round((since - kept.get("since", since)) / 1000, 2)
-                    smart["times"][key] = {
-                        "value": value[:500],
-                        "since": since,
-                        "extra": extra if isinstance(extra, (int, float)) else 0,
-                    }
-                    changed = True
-            if changed:
-                try:
-                    times_file.parent.mkdir(parents=True, exist_ok=True)
-                    times_file.write_text(json.dumps(smart["times"]))
-                except OSError as exc:
-                    LOG.warning("Shared times not saved: %s", exc)
+        if isinstance(times, dict) and self._merge_times(times):
+            try:
+                self.times_file.parent.mkdir(parents=True, exist_ok=True)
+                self.times_file.write_text(json.dumps(smart["times"]))
+            except OSError as exc:
+                LOG.warning("Shared times not saved: %s", exc)
         marks = body.get("marks")
         if isinstance(marks, dict):
             for key, value in marks.items():
                 if isinstance(value, (int, float)) and value > smart["marks"].get(key, 0):
                     smart["marks"][key] = value
-        return web.json_response({**smart, "table": {"on": table.light_on}})
+        return web.json_response({**smart, "table": {"on": self.table.light_on}})
 
-    async def on_startup(_app):
-        session_holder["session"] = ClientSession(timeout=ClientTimeout(total=10))
-        session_holder["connector"] = asyncio.create_task(
-            connect_loop(state, args.id, credentials)
-        )
+    def _merge_times(self, times: dict) -> bool:
+        """A Stream Deck's shared times into the kept ones (the newest since wins); whether any
+        changed."""
+        kept_times = self.smart["times"]
+        changed = False
+        for key, mine in list(times.items())[:50]:
+            if not (isinstance(key, str) and isinstance(mine, dict)):
+                continue
+            since, value = mine.get("since"), mine.get("value")
+            if not (isinstance(since, (int, float)) and since > 0 and isinstance(value, str)):
+                continue
+            kept = kept_times.get(key)
+            if kept is None or since > kept.get("since", 0):
+                extra = mine.get("extra")
+                # The power back after a cut some Stream Deck saw start: the cut's length is
+                # worked out here, from when it started (a Stream Deck that started during
+                # the cut only knows part of it).
+                if key == "supply" and kept and kept.get("value") == "off" and value == "on":
+                    extra = round((since - kept.get("since", since)) / 1000, 2)
+                kept_times[key] = {
+                    "value": value[:500],
+                    "since": since,
+                    "extra": extra if isinstance(extra, (int, float)) else 0,
+                }
+                changed = True
+        return changed
+
+    # Startup and cleanup -------------------------------------------------------------------
+
+    async def on_startup(self, _app):
+        held = self.sessions
+        held["session"] = ClientSession(timeout=ClientTimeout(total=10))
+        held["connector"] = asyncio.create_task(connect_loop(self.state, self.args.id, self.credentials))
         # Plugs get their own session: Tapo's session cookie is sent by hand, not from a jar.
-        session_holder["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
-        session_holder["scanner"] = asyncio.create_task(plugs.scan_loop(session_holder["plugs"]))
-        session_holder["table"] = asyncio.create_task(table.run(session_holder["session"], session_holder["plugs"]))
+        held["plugs"] = ClientSession(timeout=ClientTimeout(total=5), cookie_jar=DummyCookieJar())
+        held["scanner"] = asyncio.create_task(self.plugs.scan_loop(held["plugs"]))
+        held["table"] = asyncio.create_task(self.table.run(held["session"], held["plugs"]))
         # TVs: long-lived connections, so only connecting is timed (10 s), not the whole session.
-        session_holder["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
-        session_holder["tvs"] = [asyncio.create_task(tv.run(session_holder["tv"])) for tv in tvs]
-        if tvs:
-            LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in tvs))
+        held["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
+        held["tvs"] = [asyncio.create_task(tv.run(held["tv"])) for tv in self.tvs]
+        if self.tvs:
+            LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in self.tvs))
 
-    async def on_cleanup(_app):
-        session_holder["connector"].cancel()
-        session_holder["scanner"].cancel()
-        session_holder["table"].cancel()
-        for task in session_holder.get("tvs", []):
+    async def on_cleanup(self, _app):
+        held = self.sessions
+        held["connector"].cancel()
+        held["scanner"].cancel()
+        held["table"].cancel()
+        for task in held.get("tvs", []):
             task.cancel()
-        await session_holder["session"].close()
-        await session_holder["plugs"].close()
-        await session_holder["tv"].close()
-        state.detach()
+        await held["session"].close()
+        await held["plugs"].close()
+        await held["tv"].close()
+        self.state.detach()
 
-    app = web.Application(middlewares=[cors])
-    app.router.add_get("/nowplaying", nowplaying)
-    app.router.add_get("/artwork", artwork)
-    app.router.add_get("/appicon", appicon)
-    app.router.add_post("/command/{name}", command)
-    app.router.add_get("/power", power)
-    app.router.add_get("/power/devices", power_devices)
-    app.router.add_get("/sensors", sensors)
-    app.router.add_get("/tv", tv_status)
-    app.router.add_get("/tv/appicon", tv_appicon)
-    app.router.add_post("/tv/input", tv_input)
-    app.router.add_post("/tv/volume", tv_volume)
-    app.router.add_post("/smart/sync", smart_sync)
-    app.router.add_get("/lights", lights)
-    app.router.add_post("/lights/learn", light_learn)
-    app.router.add_post("/lights/apply", light_apply)
-    app.router.add_get("/lights/auto", light_auto)
-    app.router.add_post("/lights/auto", light_auto)
-    app.router.add_route("OPTIONS", "/{tail:.*}", nowplaying)  # answered by the middleware
-    app.on_startup.append(on_startup)
-    app.on_cleanup.append(on_cleanup)
+
+def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
+    api = HelperApi(state, args, credentials)
+    app = web.Application(middlewares=[api.cors])
+    routes = (
+        ("GET", "/nowplaying", api.nowplaying),
+        ("GET", "/artwork", api.artwork),
+        ("GET", "/appicon", api.appicon),
+        ("POST", "/command/{name}", api.command),
+        ("GET", "/power", api.power),
+        ("GET", "/power/devices", api.power_devices),
+        ("GET", "/sensors", api.sensors),
+        ("GET", "/tv", api.tv_status),
+        ("GET", "/tv/appicon", api.tv_appicon),
+        ("POST", "/tv/input", api.tv_input),
+        ("POST", "/tv/volume", api.tv_volume),
+        ("POST", "/smart/sync", api.smart_sync),
+        ("GET", "/lights", api.lights),
+        ("POST", "/lights/learn", api.light_learn),
+        ("POST", "/lights/apply", api.light_apply),
+        ("GET", "/lights/auto", api.light_auto),
+        ("POST", "/lights/auto", api.light_auto),
+        ("OPTIONS", "/{tail:.*}", api.nowplaying),  # answered by the middleware
+    )
+    for method, path, handler in routes:
+        if method == "GET":
+            app.router.add_get(path, handler)  # (with HEAD)
+        else:
+            app.router.add_route(method, path, handler)
+    app.on_startup.append(api.on_startup)
+    app.on_cleanup.append(api.on_cleanup)
     return app
 
 
@@ -3990,6 +4187,9 @@ def queue_end_info(atv):
         return None
     return (info.currentQueueEndAction if info.HasField("currentQueueEndAction") else None,
             list(info.supportedEndQueueActions), bool(info.enabled) if info.HasField("enabled") else None)
+
+
+# Startup ----------------------------------------------------------------------
 
 
 def main() -> None:

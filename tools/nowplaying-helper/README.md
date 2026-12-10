@@ -306,3 +306,34 @@ only when a segment changes).
 Legs: `"heights": {"16": 0, ..}` (0 top, 1 floor) puts segments on a leg; they take the cover's
 left or right edge from top to bottom. Pattern `legs` paints them red (top) to violet (floor).
 `"landmarks": {"name": segment}` names places on the strip for later use.
+
+## Tests
+
+From this folder, with the helper's Python (it has `pyatv` and `aiohttp`):
+
+```sh
+~/.homebridge/appletv-enhanced/.venv/bin/python3 -m unittest discover -s tests
+```
+
+Nothing real is touched: no Apple TV, light, plug, bridge or TV is contacted, and the files
+the helper keeps are written to a temporary folder.
+
+- **Scenario traces** (`tests/test_scenarios.py`): a fake home (`tests/world.py`) with
+  Homebridge's bridges (scene switches, the power supply, the lights), the Tapo lights, the
+  Apple TV's now playing state, the glow engine and the PC's OpenRGB, on a clock that moves
+  only when told. Each scenario (the glow following covers, pausing and handing back, dark
+  covers, the engine going down, the album switch and conditions, a light switched off from
+  outside, test patterns, scenes set again, a power cut with the light off or on, ...) records
+  every request the helper makes and every line it logs, compared with `tests/golden`.
+- **Routes** (`tests/test_routes.py`): every HTTP route, the login and CORS headers, and the
+  failure answers, with fakes behind them.
+- **Units** (`tests/test_units.py`): the plug scan, the hub sensors, saving and setting a
+  light's looks, Tuya frames and the small helpers.
+
+When a change to the behaviour is wanted, record the new traces and look at what changed
+before committing them:
+
+```sh
+NPH_RECORD=1 ~/.homebridge/appletv-enhanced/.venv/bin/python3 -m unittest discover -s tests
+git diff tests/golden
+```
