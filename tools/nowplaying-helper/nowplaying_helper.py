@@ -81,6 +81,11 @@ Run it with the Python in Apple TV Enhanced's venv, which already has pyatv:
   ~/.homebridge/appletv-enhanced/.venv/bin/python3 nowplaying_helper.py \
       --id AA:BB:CC:DD:EE:FF \
       --credentials-file ~/.homebridge/appletv-enhanced/<device folder>/credentials.txt
+
+The file is in sections, each headed by a "# Name ----" comment: the Apple TV, Homebridge
+over HAP, the table light (its scenes), the power spot at the Stream Deck, the album glow
+(with the PC's RGB), the plugs and lights read directly (Tapo, Tuya, WiZ, Homebridge), the LG
+TVs, the HTTP API, AutoPlay, and startup. Tests: tests/ (see the README).
 """
 
 import argparse
@@ -111,6 +116,8 @@ LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
 HELPER_VERSION = "1.69.2"
+
+# The Apple TV -----------------------------------------------------------------
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -491,6 +498,8 @@ async def connect_loop(state: NowPlaying, device_id: str, credentials: dict) -> 
         state.detach()
         await asyncio.sleep(RECONNECT_DELAY)
 
+
+# Homebridge over HAP ----------------------------------------------------------
 
 # Eve power characteristics, by the first block of their UUID.
 EVE_POWER = {
@@ -3691,6 +3700,9 @@ def lg_tvs(args) -> list:
     return tvs
 
 
+# The HTTP API -----------------------------------------------------------------
+
+
 class HelperApi:
     """The helper's HTTP API for the Stream Deck plugin: one method per route, grouped by what
     it serves (the Apple TV, the LG TVs, power and sensors, the lights, the Smart Panels' shared
@@ -4175,6 +4187,9 @@ def queue_end_info(atv):
         return None
     return (info.currentQueueEndAction if info.HasField("currentQueueEndAction") else None,
             list(info.supportedEndQueueActions), bool(info.enabled) if info.HasField("enabled") else None)
+
+
+# Startup ----------------------------------------------------------------------
 
 
 def main() -> None:
