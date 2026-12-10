@@ -5546,6 +5546,9 @@ let private smartReadouts() =
 /// The scene is shown on the page (set while assigning, before the keys fall back).
 let mutable private smartSceneShown = false
 
+/// The scene status is on one of the dials (the scene dial): the scene key only last.
+let mutable private smartSceneOnDial = false
+
 /// What idle panels fall back to, in order. Now Playing and TV Status only when picked: they
 /// give up their slot when nothing plays or the TV is off.
 let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
@@ -5616,13 +5619,17 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
                | Some cfg -> "bedroom" :: [ for s in cfg.Scenes -> "scene:" + s.Id ]
                | None -> [])
 
-        // The scene shown already: the scene key and Movie Mode only where space is left.
-        if smartSceneShown then
+        // The scene status on a dial (or a scene status key): the scene key and Movie Mode only
+        // where space is left. No scene status on the dials: the scene key first, so the scene
+        // is always on the page.
+        if smartSceneOnDial || smartSceneShown then
             readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes @ controls
         elif fst smartLayouts[smartLayout] = "controls" then
             controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
         else
-            readings @ controls @ [ "doors"; "supply"; "tvstatus" ] @ scenes
+            "scenekey" :: readings
+            @ [ "movie"; "doors"; "supply"; "tvstatus" ]
+            @ scenes
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -6055,6 +6062,7 @@ let private smartAssign(state: PluginInnerState) =
 
     for isEncoder in [ true; false ] do
         smartSceneShown <- noSceneButtons()
+        smartSceneOnDial <- shows.Contains "scene"
         let open' = free() |> List.filter(fun p -> p.IsEncoder = isEncoder)
 
         let desired =
