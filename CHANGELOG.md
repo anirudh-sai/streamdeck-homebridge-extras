@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.50.11.0] - 2026-12-10
+
+- Glow helper 1.13.4: a dark cover with a slight magenta tint from JPEG compression no longer glows pink
+- Helper 1.69.3: the Stream Deck spot on the table strip shows red again during a power cut (green once the power is back)
+- Both helpers: tests for the glow, the scenes, the power cut and the HTTP API (see each helper's README), and the code split into smaller functions; nothing else changes
+
 ## [1.50.10.0] - 2026-12-08
 
 - Sensor panel: no scene popup also when the Smart Panel's scene dial (a sensor dial resting on the scene) shows the scene
