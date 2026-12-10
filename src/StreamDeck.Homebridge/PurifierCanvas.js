@@ -153,11 +153,18 @@ function drawMain(ctx, model) {
     }
     ctx.restore();
 
-    // Air on the right: rating with its dot, PM2.5 under it.
+    // Air on the right: rating, then PM2.5 and PM10 side by side (PM10 only when the
+    // purifier reports it).
     ctx.textAlign = "right";
     fittedText(ctx, model.rating, 194, 40, "bold", 14, 10, 82, model.ratingColor);
-    legibleText(ctx, "PM2.5", 194, 54, `600 10px ${FONT}`, GREY);
-    legibleText(ctx, model.pm25, 194, 72, `bold 18px ${FONT}`, model.pm25Color);
+    const hasPm10 = model.pm10 != null && model.pm10 !== "" && model.pm10 !== "--";
+    const pm25Right = hasPm10 ? 150 : 194;
+    legibleText(ctx, "PM2.5", pm25Right, 54, `600 10px ${FONT}`, GREY);
+    fittedText(ctx, model.pm25, pm25Right, 74, "bold", 22, 14, 42, model.pm25Color);
+    if (hasPm10) {
+        legibleText(ctx, "PM10", 194, 54, `600 10px ${FONT}`, GREY);
+        fittedText(ctx, model.pm10, 194, 74, "bold", 22, 14, 40, model.pm10Color);
+    }
     ctx.textAlign = "left";
 
     // Bottom: fan bars (manual), then Night and Monitoring chips.
@@ -167,8 +174,8 @@ function drawMain(ctx, model) {
     ctx.restore();
     let right = 194;
     // Big enough to read at a glance (the bottom of the dial is theirs: no page dots).
-    if (model.monitoring != null) right = chip(ctx, "Monitor", right, 76, model.monitoring, "#a5d6a7", 13);
-    if (model.night != null) right = chip(ctx, "Night", right, 76, model.night, NIGHT, 13);
+    if (model.monitoring != null) right = chip(ctx, "Monitor", right, 79, model.monitoring, "#a5d6a7", 11.5);
+    if (model.night != null) right = chip(ctx, "Night", right, 79, model.night, NIGHT, 11.5);
 }
 
 /**
