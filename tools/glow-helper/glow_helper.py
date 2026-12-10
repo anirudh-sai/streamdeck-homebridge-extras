@@ -1961,68 +1961,83 @@ FRONT_WHITE_LEVEL = 0.4   # .. at this much of its level
 def light_decision(palette: list, field: dict, states: list, desk: dict, rank: int, band, level: float,
                    translator: str = "") -> dict:
     """What one of the other lights does for this cover: {"off": why} or {"hue", "sat",
-    "brightness"} (hue as the lights take it)."""
+    "brightness"} (hue as the lights take it). Rank 1 is the front light (table front), a band
+    from 0.6 down the floor light (Footwell)."""
     by_weight = sorted(palette, key=lambda c: -c["weight"])
     pixels = (field or {}).get("pixels")
     c = (blob_colour(palette, 0.5, (band[0] + band[1]) / 2) if band else None) or by_weight[min(rank, len(by_weight)) - 1]
-    if rank == 1 and pixels and not neutral_cover(palette):
-        # Table front lights the floor under the desk with the run there: the cover's biggest
-        # colour, which the gradient on that run mixes with.
-        whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
-        if not whole.get("empty") and whole["sat"] > 0:
-            c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
     neutral = neutral_cover(palette)
     if rank == 1 and not neutral:
-        # Table front washes over the glow under the desk: it takes that glow's own colour, and
-        # is off when the glow there is two or more colours (it would drown them).
-        hues = under_hues(states, desk)
-        if len(hues) >= 2:
-            return {"off": f"the glow under the desk is {len(hues)} colours"}
-        if hues:
-            # The front floods the floor: only with a main colour of the cover, never an accent
-            # the glow under the desk happens to show (a small red title on a cream cover).
-            share = sum(c["weight"] for c in palette if c["sat"] > 0 and hue_apart(c["hue"], hues[0][0]) < UNDER_DISTINCT)
-            if share < FRONT_MIN_SHARE:
-                # A mostly white cover (Some Girls): a soft white instead, lower.
-                white = sum(1 for _x, _y, _h, s_, v in pixels if s_ < 0.15 and v > 0.7) / max(len(pixels), 1) if pixels else 0
-                if white >= FRONT_WHITE_SHARE:
-                    return {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}
-                return {"off": "the glow under the desk is an accent of the cover"}
-        if hues and hue_apart(c["hue"], hues[0][0]) >= 40:
-            c = {"hue": hues[0][0], "sat": hues[0][1]}
+        decided, c = _front_light(c, palette, pixels, states, desk, level)
+        if decided:
+            return decided
     if neutral:
         # A black-and-white cover: soft white, and the floor dark when its bottom is.
         c = {"hue": 0, "sat": 0}
     if band and band[0] >= 0.6 and pixels:
-        # The floor light (Footwell): a layer under the legs and the glow under the desk, the
-        # cover's bottom across its width; off where the cover's bottom is dark.
-        bottom = map_colour(pixels, palette, 0.0, 1.0001, band[0], 1.0001)
-        if bottom.get("v", 100) < FLOOR_DARK:
-            return {"off": "the cover's bottom is dark"}
-        coloured = [p for p in palette if p["sat"] > 0]
-        if not neutral and len(coloured) == 1:
-            # A one-colour cover: the floor is not more of it. Its white (a logo, a title) as a
-            # dim white when it has some; otherwise the floor is off.
-            white = sum(1 for _x, _y, _h, s_, v in pixels if s_ < 0.15 and v > 0.7) / max(len(pixels), 1)
-            if white < FLOOR_WHITE_SHARE:
-                return {"off": "a one-colour cover"}
-            c = {"hue": 0, "sat": 0}
-            level = level * FLOOR_WHITE_LEVEL
-            neutral = True
-        front = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
-        other = floor_colour(bottom, front, palette)
-        if neutral:
-            pass
-        elif other:
-            c = other
-        else:
-            whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
-            if not whole.get("empty") and whole["sat"] > 0:
-                c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
+        off, c, level = _floor_light(c, palette, pixels, band, level, neutral)
+        if off:
+            return off
     # Each light at its "level" of full brightness (table front full, Footwell lower).
     hue = light_hue(c["hue"], translator)
     return {"hue": hue, "sat": c["sat"],
             "brightness": round(100 * level * (NEUTRAL_LEVEL if c["sat"] == 0 else 1))}
+
+
+def _white_share(pixels: list) -> float:
+    """How much of the cover is white (bright and nearly unsaturated)."""
+    return sum(1 for _x, _y, _h, s_, v in pixels if s_ < 0.15 and v > 0.7) / max(len(pixels), 1)
+
+
+def _front_light(c: dict, palette: list, pixels, states: list, desk: dict, level: float):
+    """The front light (a cover that is not black and white): (its final answer or None, its
+    colour so far). It lights the floor under the desk with the run there, so it takes the cover's
+    biggest colour (which the gradient on that run mixes with), or that glow's own colour; it is
+    off when the glow there is two or more colours (it would drown them)."""
+    if pixels:
+        whole = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+        if not whole.get("empty") and whole["sat"] > 0:
+            c = {"hue": whole["hue"], "sat": max(whole["sat"], 70)}
+    hues = under_hues(states, desk)
+    if len(hues) >= 2:
+        return {"off": f"the glow under the desk is {len(hues)} colours"}, c
+    if hues:
+        # The front floods the floor: only with a main colour of the cover, never an accent the
+        # glow under the desk happens to show (a small red title on a cream cover).
+        share = sum(p["weight"] for p in palette if p["sat"] > 0 and hue_apart(p["hue"], hues[0][0]) < UNDER_DISTINCT)
+        if share < FRONT_MIN_SHARE:
+            # A mostly white cover (Some Girls): a soft white instead, lower.
+            if pixels and _white_share(pixels) >= FRONT_WHITE_SHARE:
+                return {"hue": 0, "sat": 0, "brightness": round(100 * level * FRONT_WHITE_LEVEL)}, c
+            return {"off": "the glow under the desk is an accent of the cover"}, c
+        if hue_apart(c["hue"], hues[0][0]) >= 40:
+            c = {"hue": hues[0][0], "sat": hues[0][1]}
+    return None, c
+
+
+def _floor_light(c: dict, palette: list, pixels: list, band, level: float, neutral: bool):
+    """The floor light (Footwell): a layer under the legs and the glow under the desk, the
+    cover's bottom across its width; off where the cover's bottom is dark. (off answer or None,
+    colour, level)."""
+    bottom = map_colour(pixels, palette, 0.0, 1.0001, band[0], 1.0001)
+    if bottom.get("v", 100) < FLOOR_DARK:
+        return {"off": "the cover's bottom is dark"}, c, level
+    coloured = [p for p in palette if p["sat"] > 0]
+    if not neutral and len(coloured) == 1:
+        # A one-colour cover: the floor is not more of it. Its white (a logo, a title) as a dim
+        # white when it has some; otherwise the floor is off.
+        if _white_share(pixels) < FLOOR_WHITE_SHARE:
+            return {"off": "a one-colour cover"}, c, level
+        return None, {"hue": 0, "sat": 0}, level * FLOOR_WHITE_LEVEL
+    if neutral:
+        return None, c, level
+    front = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
+    other = floor_colour(bottom, front, palette)
+    if other:
+        return None, other, level
+    if not front.get("empty") and front["sat"] > 0:
+        c = {"hue": front["hue"], "sat": max(front["sat"], 70)}
+    return None, c, level
 
 
 DARK_COVER_SHARE = 0.9  # a cover this dark (share of black pixels) shows only spots ..
@@ -2037,8 +2052,6 @@ DARK_SPOT_LINE = 0.15  # a lower area's pixels this close below the middle line 
 def dark_spots(palette: list, field: dict, desk: dict):
     """A nearly black cover with its colour in a few places (Metallica's black album): those
     places as single segments, the rest of the strip off. (states, pinned) or None."""
-    import math
-
     pixels = (field or {}).get("pixels") or []
     positions, upper, heights, landmarks = desk["positions"], desk["upper"], desk["heights"], desk["landmarks"]
     coloured = [c for c in palette if c["sat"] > 0]
@@ -2049,6 +2062,8 @@ def dark_spots(palette: list, field: dict, desk: dict):
     lit = [(x, y, h, s_) for x, y, h, s_, v in pixels if v >= DARK_SPOT_LIT]
     if not lit:
         return None
+    # The lit pixels by area: the cover in three columns (left, middle, right: the Stream Deck,
+    # the IR blaster, the phone stand) and two rows (behind the monitor, under the desk).
     areas = {}
     heights_of = {}
     for x, y, h, s_ in lit:
@@ -2056,22 +2071,11 @@ def dark_spots(palette: list, field: dict, desk: dict):
         areas.setdefault(key, []).append((h, s_))
         heights_of.setdefault(key, []).append(y)
     under = [seg for seg in positions if seg not in upper and seg not in heights]
-    main = max(coloured, key=lambda c: c["weight"])
     states = [[0, 0, 0, 0] for _ in range(STRIP_SEGMENTS)]
     pinned = []
     for (col, row), members in sorted(areas.items()):
-        if len(members) < 3 or len(members) < DARK_SPOT_MIN * len(lit):
+        if not _own_spot(areas, heights_of, col, row, len(lit)):
             continue
-        # One shape across an area's edge (a snake reaching into the middle third): the smaller
-        # part beside a much bigger one in the same row belongs to it.
-        if any(len(areas.get((col + d, row), [])) >= 2 * len(members) for d in (-1, 1)):
-            continue
-        # One shape across the middle line (an eye in the centre): behind the monitor only, its
-        # lower part (just below the line, no bigger than the upper) is the same shape.
-        if row == 1:
-            near_line = sum(1 for y in heights_of[(col, row)] if y < 0.5 + DARK_SPOT_LINE)
-            if near_line >= 0.6 * len(members) and len(areas.get((col, 0), [])) >= 0.8 * near_line:
-                continue
         place = DARK_SPOT_PLACES[col]
         top = landmarks.get(place)
         if top is None or top not in positions:
@@ -2082,19 +2086,44 @@ def dark_spots(palette: list, field: dict, desk: dict):
             if not under:
                 continue
             seg = min(under, key=lambda g: abs(positions[g] - positions[top]))
-        # The area's own colour when the cover has more than one, else the cover's colour.
-        colour = main
-        tinted = [(h, s_) for h, s_ in members if s_ >= 0.05]
-        if len(coloured) > 1 and tinted:
-            hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in tinted),
-                                          sum(math.cos(math.radians(h)) * s_ for h, s_ in tinted))) % 360
-            colour = min(coloured, key=lambda c: hue_apart(c["hue"], hue))
+        colour = _area_colour(members, coloured)
         if seg < STRIP_SEGMENTS:
             states[seg] = [strip_translate(colour["hue"]), colour["sat"], STRIP_LEVEL, 0]
             pinned.append({"place": place + ("" if row == 0 else " (under)"), "hue": colour["hue"]})
     if not pinned:
         return None
     return states, pinned
+
+
+def _own_spot(areas: dict, heights_of: dict, col: int, row: int, lit: int) -> bool:
+    """Whether an area's lit pixels are a spot of their own (big enough, and not part of a shape
+    whose bigger part is in the area beside or above it)."""
+    members = areas[(col, row)]
+    if len(members) < 3 or len(members) < DARK_SPOT_MIN * lit:
+        return False
+    # One shape across an area's edge (a snake reaching into the middle third): the smaller part
+    # beside a much bigger one in the same row belongs to it.
+    if any(len(areas.get((col + d, row), [])) >= 2 * len(members) for d in (-1, 1)):
+        return False
+    # One shape across the middle line (an eye in the centre): behind the monitor only, its lower
+    # part (just below the line, no bigger than the upper) is the same shape.
+    if row == 1:
+        near_line = sum(1 for y in heights_of[(col, row)] if y < 0.5 + DARK_SPOT_LINE)
+        if near_line >= 0.6 * len(members) and len(areas.get((col, 0), [])) >= 0.8 * near_line:
+            return False
+    return True
+
+
+def _area_colour(members: list, coloured: list) -> dict:
+    """An area's own colour (the cover's nearest to its pixels' hue) when the cover has more than
+    one, else the cover's colour."""
+    main = max(coloured, key=lambda c: c["weight"])
+    tinted = [(h, s_) for h, s_ in members if s_ >= 0.05]
+    if len(coloured) <= 1 or not tinted:
+        return main
+    hue = math.degrees(math.atan2(sum(math.sin(math.radians(h)) * s_ for h, s_ in tinted),
+                                  sum(math.cos(math.radians(h)) * s_ for h, s_ in tinted))) % 360
+    return min(coloured, key=lambda c: hue_apart(c["hue"], hue))
 
 
 GAP_DARK_SHARE = 0.75   # a cover this dark (share of black pixels) ..
@@ -2113,62 +2142,22 @@ def dark_gaps(states: list, field: dict, desk: dict, palette: list):
         return None
     if sum(1 for *_, v in pixels if v < MAP_DARK) < GAP_DARK_SHARE * len(pixels):
         return None
-
-    def coloured(p):
-        return p[4] >= 0.35 and p[3] >= 0.25
-
-    if sum(1 for p in pixels if coloured(p)) >= GAP_COLOUR_SHARE * len(pixels):
+    if sum(1 for p in pixels if _gap_coloured(p)) >= GAP_COLOUR_SHARE * len(pixels):
         return None
     out = [list(st) for st in states]
     lit = 0
     for seg, x in positions.items():
         if seg >= len(out):
             continue
-        if seg in heights:
-            y = 0.15 + 0.85 * heights[seg]
-            reach = LEG_EDGE + LEG_FLARE * heights[seg]
-            x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
-            y0, y1 = y - 0.08, y + 0.08
-        elif seg in upper:
-            x0, x1, y0, y1 = x - GAP_WINDOW, x + GAP_WINDOW, 0.0, BACK_DEPTH
-        else:
-            x0, x1, y0, y1 = x - GAP_WINDOW, x + GAP_WINDOW, 0.35, 1.0001
+        x0, x1, y0, y1 = _gap_window(seg, x, upper, heights)
         part = [p for p in pixels if x0 <= p[0] < x1 and y0 <= p[1] < y1]
-        if part and sum(1 for p in part if coloured(p)) >= GAP_MIN * len(part):
+        if part and sum(1 for p in part if _gap_coloured(p)) >= GAP_MIN * len(part):
             lit += 1
         else:
             out[seg] = [0, 0, 0, 0]
     if not lit:
         return None
-    # The IR blaster is the centre: a run with one lit patch has it centred there (behind the
-    # monitor on the blaster, under the desk on the segment below it), as wide on both sides.
-    centre = (desk.get("landmarks") or {}).get("irblaster")
-    if centre is not None and centre in positions:
-        under = [g for g in positions if g not in upper and g not in heights]
-        below = min(under, key=lambda g: abs(positions[g] - positions[centre])) if under else None
-        for run, mid in ((sorted(g for g in upper if g in positions), centre), (sorted(under), below)):
-            if mid is None:
-                continue
-            lit_run = [g for g in run if g < len(out) and out[g][2]]
-            patches = []
-            for g in lit_run:
-                if patches and run.index(g) == run.index(patches[-1][-1]) + 1:
-                    patches[-1].append(g)
-                else:
-                    patches.append([g])
-            if len(patches) != 1:
-                continue
-            patch = patches[0]
-            colour = list(out[patch[len(patch) // 2]])
-            i = run.index(mid)
-            # As wide each side as it was: two lit become three (the blaster and one each side);
-            # one beside the blaster lights the other side too.
-            reach = max(abs(run.index(g) - i) for g in patch)
-            half = max(len(patch) // 2, reach if reach <= 1 + len(patch) // 2 else 0)
-            for g in patch:
-                out[g] = [0, 0, 0, 0]
-            for g in run[max(0, i - half):i + half + 1]:
-                out[g] = list(colour)
+    _centre_single_patches(out, desk)
     # A one-colour cover: every lit segment its colour, full (no paler shades between).
     coloured_palette = [c for c in palette if c["sat"] > 0]
     if len(coloured_palette) == 1:
@@ -2177,6 +2166,57 @@ def dark_gaps(states: list, field: dict, desk: dict, palette: list):
             if st[2]:
                 out[g] = [strip_translate(c["hue"]), c["sat"], STRIP_LEVEL, 0]
     return out
+
+
+def _gap_coloured(p) -> bool:
+    """A cover pixel with colour enough to light its segment on a dark cover."""
+    return p[4] >= 0.35 and p[3] >= 0.25
+
+
+def _gap_window(seg: int, x: float, upper: set, heights: dict) -> tuple:
+    """(x0, x1, y0, y1): the part of the cover a segment shows on a dark cover."""
+    if seg in heights:
+        y = 0.15 + 0.85 * heights[seg]
+        reach = LEG_EDGE + LEG_FLARE * heights[seg]
+        x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
+        return x0, x1, y - 0.08, y + 0.08
+    if seg in upper:
+        return x - GAP_WINDOW, x + GAP_WINDOW, 0.0, BACK_DEPTH
+    return x - GAP_WINDOW, x + GAP_WINDOW, 0.35, 1.0001
+
+
+def _centre_single_patches(out: list, desk: dict) -> None:
+    """The IR blaster is the centre: a run with one lit patch has it centred there (behind the
+    monitor on the blaster, under the desk on the segment below it), as wide on both sides."""
+    positions, upper, heights = desk["positions"], desk["upper"], desk["heights"]
+    centre = (desk.get("landmarks") or {}).get("irblaster")
+    if centre is None or centre not in positions:
+        return
+    under = [g for g in positions if g not in upper and g not in heights]
+    below = min(under, key=lambda g: abs(positions[g] - positions[centre])) if under else None
+    for run, mid in ((sorted(g for g in upper if g in positions), centre), (sorted(under), below)):
+        if mid is None:
+            continue
+        lit_run = [g for g in run if g < len(out) and out[g][2]]
+        patches = []
+        for g in lit_run:
+            if patches and run.index(g) == run.index(patches[-1][-1]) + 1:
+                patches[-1].append(g)
+            else:
+                patches.append([g])
+        if len(patches) != 1:
+            continue
+        patch = patches[0]
+        colour = list(out[patch[len(patch) // 2]])
+        i = run.index(mid)
+        # As wide each side as it was: two lit become three (the blaster and one each side); one
+        # beside the blaster lights the other side too.
+        reach = max(abs(run.index(g) - i) for g in patch)
+        half = max(len(patch) // 2, reach if reach <= 1 + len(patch) // 2 else 0)
+        for g in patch:
+            out[g] = [0, 0, 0, 0]
+        for g in run[max(0, i - half):i + half + 1]:
+            out[g] = list(colour)
 
 
 SPECTRUM_FAMILIES = 6     # a dark cover's colours in at least this many hue families (30 degrees) ..
