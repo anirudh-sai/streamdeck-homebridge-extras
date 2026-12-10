@@ -115,7 +115,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.69.2"
+HELPER_VERSION = "1.69.3"
 
 # The Apple TV -----------------------------------------------------------------
 

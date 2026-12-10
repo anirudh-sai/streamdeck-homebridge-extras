@@ -33,7 +33,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-ENGINE_VERSION = "1.13.3"
+ENGINE_VERSION = "1.13.4"
 
 LOG = logging.getLogger("glow")
 
