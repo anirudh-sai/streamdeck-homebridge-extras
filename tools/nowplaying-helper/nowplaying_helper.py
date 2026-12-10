@@ -732,6 +732,8 @@ class TableAuto:
             await self.spot.step(plug_session, self)
 
     async def _poll_scene(self, session, plug_session) -> None:
+        """One read of the scene switches: the album glow's gate, and the scene's look on the
+        light once the scene is completely set."""
         light = self.setup.get("light")
         if not light:
             return
@@ -740,15 +742,34 @@ class TableAuto:
             return
         self.light_hb = self._light_from_bridges(bridges)
         on = lambda ref: self._active(bridges, ref)
-        scenes = self.setup.get("scenes", [])
-        scenes_on = [s for s in scenes if on(s["ref"]) is True]
+        scenes_on = [s for s in self.setup.get("scenes", []) if on(s["ref"]) is True]
         scene = scenes_on[0]["look"] if len(scenes_on) == 1 else ""
-
         now = time.monotonic()
-        lock = self.setup.get("executing")
-        locked = on(lock) is True
+        locked = on(self.setup.get("executing")) is True
         is_set = on(self.setup.get("set")) is not False
         self.supply_on = on(self.setup.get("supply"))
+        self._follow_scene_logic(locked, is_set, now)
+        # Album colours: under the same conditions as the scene's look, once it is set (a
+        # scene on and settled, power on, every "must be on / off" switch as it should be).
+        self.album_scene = scene
+        self._follow_album_switch(on)
+        self._update_gate(bridges, on, scene, scenes_on, locked, is_set)
+        self._follow_scene(scene, scenes_on, locked, is_set, now)
+        if self.handled:
+            return
+        self.album_gate = False  # the scene's own look first
+        if now - self.since > TABLE_WINDOW_SECONDS:
+            self.handled = True
+            LOG.info("Table light: %s not set: %s", scenes_on[0].get("name") or scene if scenes_on else scene,
+                     self.why or "the scene did not finish setting")
+            return
+        if not self._scene_settled(locked, is_set, now) or self._conditions_unmet(on):
+            return
+        self.handled = True
+        await self._set_look(plug_session, light, scene, scenes_on[0].get("name") or scene)
+
+    def _follow_scene_logic(self, locked: bool, is_set: bool, now) -> None:
+        """The scene logic running (its lock on, or "scene is set" off) and done, logged once each."""
         if locked or not is_set:
             self.quiet_from = None
         elif self.quiet_from is None:
@@ -765,9 +786,8 @@ class TableAuto:
                 self.album.paused_song = None
                 self.album.applied = None
         self.scene_busy = locked or not is_set
-        # Album colours: under the same conditions as the scene's look, once it is set (a
-        # scene on and settled, power on, every "must be on / off" switch as it should be).
-        self.album_scene = scene
+
+    def _follow_album_switch(self, on) -> None:
         # The album colours' switch turned on: a pause after an outside change ends with it.
         album_on = on(self.setup.get("album"))
         if album_on is True and getattr(self, "album_switch_was", None) is False and self.album is not None:
@@ -777,6 +797,9 @@ class TableAuto:
             self.album.applied = None
             LOG.info("Table light: album colours switched on: applying now")
         self.album_switch_was = album_on
+
+    def _update_gate(self, bridges, on, scene, scenes_on, locked: bool, is_set: bool) -> None:
+        """Whether the album glow may show (album_gate), and what holds it back (gate_why)."""
         self.album_gate = bool(
             scene
             and not locked
@@ -806,63 +829,59 @@ class TableAuto:
             ("a must-be-on switch off", not all(on(ref) is True for ref in self.setup.get("needOn", []))),
             ("a must-be-off switch on", not all(on(ref) is False for ref in self.setup.get("needOff", []))),
         ) if bad)
+
+    def _follow_scene(self, scene, scenes_on, locked: bool, is_set: bool, now) -> None:
+        """A new scene (or the same one set again) starts its window for the look."""
         if scene != self.seen:
             # The scene already on when the helper starts is left alone.
             self.handled = scene == "" or self.seen is None
             self.seen = scene
-            self.since = now
-            self.ran = False
-            self.quiet_since = None
-            self.why = ""
+            self._start_window(now)
         elif self.handled and scene and (locked or not is_set):
             # The same scene set again (a reset): its lights are set again, so the look too.
             LOG.info("Table light: %s set again", scenes_on[0].get("name") or scene)
             self.handled = False
-            self.since = now
-            self.ran = False
-            self.quiet_since = None
-            self.why = ""
-        if self.handled:
-            return
-        self.album_gate = False  # the scene's own look first
-        if now - self.since > TABLE_WINDOW_SECONDS:
-            self.handled = True
-            LOG.info("Table light: %s not set: %s", scenes_on[0].get("name") or scene if scenes_on else scene,
-                     self.why or "the scene did not finish setting")
-            return
+            self._start_window(now)
 
-        # The look goes on only once the scene is completely set: the scene logic has run (its
-        # lock on, or "scene is set" off) and finished (lock off, "scene is set" on), plus a
-        # moment, so the scene's own lights do not overwrite it.
+    def _start_window(self, now) -> None:
+        self.since = now
+        self.ran = False
+        self.quiet_since = None
+        self.why = ""
+
+    def _scene_settled(self, locked: bool, is_set: bool, now) -> bool:
+        """The look goes on only once the scene is completely set: the scene logic has run (its
+        lock on, or "scene is set" off) and finished (lock off, "scene is set" on), plus a
+        moment, so the scene's own lights do not overwrite it."""
         if locked or not is_set:
             self.ran = True
             self.quiet_since = None
-            return
+            return False
         if self.quiet_since is None:
             self.quiet_since = now
         if self.ran:
             if now - self.quiet_since < TABLE_SETTLE_SECONDS:
-                return
-        elif now - self.since < (TABLE_NO_LOCK_SECONDS if lock else TABLE_SETTLE_SECONDS):
-            return
-        if self.quiet():
-            return  # the light just went on / off: the scene may still be setting it
-        set_scene = scene
+                return False
+        elif now - self.since < (TABLE_NO_LOCK_SECONDS if self.setup.get("executing") else TABLE_SETTLE_SECONDS):
+            return False
+        return not self.quiet()  # the light just went on / off: the scene may still be setting it
 
+    def _conditions_unmet(self, on) -> bool:
+        """Power off, or a "must be on / off" switch not as it should be (the reason kept for the
+        log at the window's end)."""
         if on(self.setup.get("supply")) is False:
             self.why = "power cut"
-            return
-        need_on = self.setup.get("needOn", [])
-        need_off = self.setup.get("needOff", [])
-        not_on = sum(1 for ref in need_on if on(ref) is not True)
-        not_off = sum(1 for ref in need_off if on(ref) is not False)
+            return True
+        not_on = sum(1 for ref in self.setup.get("needOn", []) if on(ref) is not True)
+        not_off = sum(1 for ref in self.setup.get("needOff", []) if on(ref) is not False)
         if not_on or not_off:
             self.why = f"{not_on} of the switches that must be on are not, {not_off} that must be off are not"
-            return
-        self.handled = True
-        name = scenes_on[0].get("name") or set_scene
+            return True
+        return False
+
+    async def _set_look(self, plug_session, light, look, name) -> None:
         try:
-            done = await self.plugs.apply_look(plug_session, light, set_scene)
+            done = await self.plugs.apply_look(plug_session, light, look)
             self.look_set_at = time.monotonic()
             LOG.info("Table light: %s", f"set to {name}" if done else f"off, {name} not set")
         except KeyError:
