@@ -110,7 +110,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.69.0"
+HELPER_VERSION = "1.69.2"
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
@@ -1068,8 +1068,10 @@ class SupplySpot:
             one = [int(base.get("hue") or 0), int(base.get("saturation") or 0), 100, 0]
         return [list(one) for _ in range(total)]
 
-    def _rule(self, base, states) -> dict:
-        rule = dict((base or {}).get("segment_effect") or {})
+    def _rule(self, base, states, light: str = "") -> dict:
+        # Built on a saved segment effect (the L930 refuses a rule without its effect id: -1008)
+        # when the look before has none (the light was off, or is command-only and not read).
+        rule = dict((base or {}).get("segment_effect") or self.plugs.segment_template(light, "") or {})
         bright = rule.get("brightness") or (base or {}).get("brightness") or 100
         return {**rule, "name": "Power", "custom": 1, "enable": 1, "brightness": int(bright),
                 "type": "none", "speed": 0, "carousel": 0,
@@ -1085,7 +1087,12 @@ class SupplySpot:
         states[seg] = list(colour)
         if self.base is None:
             await self.plugs.set_light_on(plug_session, light, True)
-        return await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states))
+        done = await self.plugs.apply_segments(plug_session, light, self._rule(self.base, states, light),
+                                               switched_on=self.base is None)
+        if not done and not getattr(self, "not_shown_logged", False):
+            LOG.info("Table light: power spot not shown (the light reads as off)")
+        self.not_shown_logged = not done
+        return done
 
     async def _restore(self, plug_session, light, table) -> None:
         if table.album_scene and (table.look_set_at > self.green_from_look or (self.base or {}).get("commandOnly")):
@@ -2947,9 +2954,11 @@ class PowerDevices:
                 return rule
         return {}
 
-    async def apply_segments(self, session, light_id: str, rule: dict) -> bool:
+    async def apply_segments(self, session, light_id: str, rule: dict, switched_on: bool = False) -> bool:
+        """switched_on: the caller has just turned the light on itself (its stand-in may still be
+        off, as in a power cut that turned the desk's lights off): sent without the on check."""
         if light_id in self.no_read:
-            if not self.no_read_on(light_id):
+            if not switched_on and not self.no_read_on(light_id):
                 return False
             await self._light(light_id)["plug"].call(session, "apply_segment_effect_rule", {**rule, "enable": 1})
             return True
