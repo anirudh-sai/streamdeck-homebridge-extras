@@ -13,6 +13,7 @@ so a change to the glow needs no restart of anything.
 
 import argparse
 import asyncio
+import colorsys
 import hashlib
 import json
 import logging
@@ -20,7 +21,9 @@ import math
 import os
 import py_compile
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from aiohttp import web
@@ -43,9 +46,6 @@ def _cover_pixels_xy(data: bytes):
 def _raw_cover_pixels(data: bytes, size: int = None):
     """The cover as [(x 0-1, y 0-1 top to bottom, r, g, b)], through macOS sips (-> small BMP)."""
     size = size or ALBUM_SIZE
-    import subprocess
-    import tempfile
-
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "cover"
         out = Path(tmp) / "cover.bmp"
@@ -94,7 +94,6 @@ def pastel_lift(pixels: list) -> list:
     """A pale cover (a cream sleeve with pastel shapes): its colours are measured against the
     background, not against grey, so a mint or a lavender a little more coloured than the cream
     counts as the colour it is, and the cream itself as white."""
-    import colorsys
     if not pastel_cover(pixels):
         return pixels
     hsv = [_hsv(r, g, b) for _, _, r, g, b in pixels]
@@ -137,8 +136,6 @@ def _lab(r, g, b):
 
 
 def _hsv(r, g, b):
-    import colorsys
-
     h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
     return h * 360, s, v
 
@@ -456,8 +453,6 @@ def map_colour(pixels: list, palette: list, x0: float, x1: float, y0: float, y1:
     """The colour of one window of the cover, from its own pixels: the strongest hue there (by
     how many pixels and how vivid), at the saturation it has there; a window that is mostly white
     or grey is a soft neutral; black dims it."""
-    import math
-
     bins = [0.0] * 12
     members = [[] for _ in range(12)]
     dark = grey = total = 0.0
@@ -547,8 +542,6 @@ def companion_colour(palette: list):
 def cover_tint(pixels: list):
     """The tint of a mostly colourless cover (a sepia photo's brown), or None for true black
     and white: the hue its faintly coloured pixels share, if most of them share one."""
-    import math
-
     xs = ys = n = 0.0
     for _, _, h, s_, v in pixels:
         if v >= 0.25 and 0.12 <= s_:
@@ -734,8 +727,6 @@ def shade_gradient(by_segment: dict, pixels: list, positions: dict, upper: set, 
     """A one-colour cover (a sky blue) still makes a gradient: the cover's own shades of that
     colour, from its lightest to its deepest hue, across the run behind the monitor (lighter
     in the middle, deeper at the ends, symmetrical) and the other way round under the desk."""
-    import math
-
     for run, middle_light in ((sorted((g for g in positions if g in upper and g not in heights), key=lambda g: positions[g]), True),
                               (sorted((g for g in positions if g not in upper and g not in heights), key=lambda g: positions[g]), False)):
         coloured = [g for g in run if by_segment[g]["sat"] > 0]
@@ -1008,8 +999,6 @@ def blend_back(by_segment: dict, positions: dict, upper: set, heights: dict) -> 
     """The run behind the monitor as a gradient: each segment mixed with its neighbours (by colour
     on the colour wheel), so the cover's colours flow into each other instead of sitting in
     blocks. White and grey take no part (a colour never fades to white)."""
-    import math
-
     back = sorted((seg for seg in positions if seg in upper and seg not in heights), key=lambda seg: positions[seg])
     src = {seg: dict(by_segment[seg]) for seg in back}
     for i, seg in enumerate(back):
@@ -1116,8 +1105,6 @@ FIGURE_MIN_SAT = 0.35  # a figure's pixels at least this vivid
 def figure_row(pixels: list):
     """For a cover that is mostly plain (white, grey or black) with three or more coloured
     shapes across it: x -> the colour of the nearest shape, so each keeps its own place and hue."""
-    import math
-
     coloured = [(x, h) for x, y, h, s_, v in pixels if s_ >= FIGURE_MIN_SAT and v >= 0.15]
     if not pixels or len(coloured) > 0.4 * len(pixels) or len(coloured) < 12:
         return None
@@ -1401,9 +1388,6 @@ def blob_colour(palette: list, x: float, y: float, angle: float = 0.0) -> dict:
     """The colour at a place on the desk (x 0 left - 1 right, y 0 top - 1 floor) when the cover's
     colours sit there as large soft glows, each at its place on the cover (turned by angle around
     the centre): mostly the nearest colour, blended smoothly where two meet."""
-    import colorsys
-    import math
-
     if not palette:
         return {"hue": 0, "sat": 0}
     if palette and all(c.get("anchor") is not None for c in palette):
@@ -1493,8 +1477,6 @@ def anchor_palette(palette: list, places: list) -> list:
     """The cover's colours pinned to the desk's places: biggest colour first, each to the free place
     nearest where it is on the cover; places left over take the nearest colour, so every place,
     and so every segment, has a colour, and the borders between colours fall between the places."""
-    import math
-
     if not palette or not places:
         return []
     colours = sorted(palette, key=lambda c: -c["weight"])[: len(places)]
@@ -1601,8 +1583,6 @@ SPOT_WIDTH = 1  # an accent's spot: its place's segment and this many either sid
 def accent_places(accents: list, positions: dict, heights: dict, upper: set, landmarks: dict) -> list:
     """Each accent at the saved place (Stream Deck, IR blaster, phone stand, charger ..) nearest
     where it sits on the cover, biggest first, one accent a place."""
-    import math
-
     places = []
     for name, seg in (landmarks or {}).items():
         if seg in positions and seg not in heights:
@@ -2444,8 +2424,6 @@ def pc_hue(hue: float) -> int:
 
 def pc_places(layout: dict) -> list:
     """[(zone, LED index, x, y)] for every LED the layout places."""
-    import math
-
     out = []
     for zone, parts in (layout or {}).items():
         for part in parts or []:
@@ -2469,13 +2447,10 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None, da
     """{zone: {LED index: [r, g, b]}}: each LED the cover's colour at its place (the cover's own
     hue, no LED correction). A black place takes the nearest lit LED's colour (on a dark cover,
     whose colour is only where it is, it stays off); a white place is white."""
-    import colorsys
-
     pixels = (field or {}).get("pixels") or []
     places = pc_places(layout)
     if not pixels or not places:
         return {}
-    w = PC_WINDOW
     got, dark = {}, []
     for zone, i, x, y in places:
         w = PC_FAN_WINDOW if zone in PC_FANS else PC_WINDOW  # a fan's LEDs read finer (dots show)
@@ -2502,34 +2477,43 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None, da
         if c.get("empty") or not c.get("sat"):
             rgb = [255, 255, 255]  # a white part of the cover
         else:
-            # Full colour: the fans' white diffusers wash a pale colour out to white (only a
-            # white or grey place is white).
-            # The strip's own values for this colour (its translator): the PC's LEDs then show
-            # the colour the desk does.
-            # The cover's own hue at this place. The fans keep its saturation too (an orange
-            # glow fading to white stays a gradient) and show no pink a cover does not have (a
-            # deep crimson is red); the AIO its hue at full colour.
-            hue = deep_blue(c) % 360
-            # No pink a cover does not have (a deep crimson is red), on the fans and the AIO.
-            if PC_PINK_FROM <= hue < 360 and not any(
-                    p["sat"] > 0 and PC_PINK_FROM - 10 <= p["hue"] < 350 for p in palette):
-                hue = 0
-            # A cover with a pink and no red: its pink's warm end (and skin tones) as the pink.
-            pinks = [p for p in palette if p["sat"] > 0 and STRIP_RED_PINK[0] <= p["hue"] < STRIP_RED_PINK[1]]
-            if pinks and (hue >= 345 or hue < 25) and not any(
-                    p["sat"] > 0 and (p["hue"] >= 350 or p["hue"] < 30) for p in palette):
-                hue = max(pinks, key=lambda p: p["weight"])["hue"]
-            # The fans full colour (their white blades wash a paler one out); the AIO keeps some
-            # of the cover's paleness, as the desk's segments do (a pure mint reads dark on it).
-            sat = 1.0 if zone in PC_FANS or zone == "Motherboard" else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
-            # The LEDs' hue correction (the other lights' measured one): a teal reads blue on
-            # them unless drawn toward green, a sky blue cyan unless drawn deeper.
-            r, g, b = colorsys.hsv_to_rgb(pc_hue(hue) / 360, sat, 1.0)
-            rgb = [round(r * 255), round(g * 255), round(b * 255)]
+            rgb = _pc_led_rgb(c, zone, palette)
         got[(zone, i)] = (x, y, rgb)
-    main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
     if dark_out is not None:
         dark_out.update((zone, i) for zone, i, _x, _y in dark)
+    _pc_fill_dark(got, dark, palette, dark_cover)
+    out = {}
+    for (zone, i), (_x, _y, rgb) in got.items():
+        out.setdefault(zone, {})[i] = rgb
+    return out
+
+
+def _pc_led_rgb(c: dict, zone: str, palette: list) -> list:
+    """A lit PC LED's [r, g, b] for the cover colour at its place: the cover's own hue there (no
+    pink the cover does not have, a deep crimson is red; on a cover with a pink and no red, its
+    pink's warm end and skin tones are the pink), through the PC's hue correction."""
+    hue = deep_blue(c) % 360
+    if PC_PINK_FROM <= hue < 360 and not any(
+            p["sat"] > 0 and PC_PINK_FROM - 10 <= p["hue"] < 350 for p in palette):
+        hue = 0
+    pinks = [p for p in palette if p["sat"] > 0 and STRIP_RED_PINK[0] <= p["hue"] < STRIP_RED_PINK[1]]
+    if pinks and (hue >= 345 or hue < 25) and not any(
+            p["sat"] > 0 and (p["hue"] >= 350 or p["hue"] < 30) for p in palette):
+        hue = max(pinks, key=lambda p: p["weight"])["hue"]
+    # The fans and the motherboard full colour (the fans' white blades wash a paler one out); the
+    # AIO keeps some of the cover's paleness, as the desk's segments do (a pure mint reads dark
+    # on it).
+    sat = 1.0 if zone in PC_FANS or zone == "Motherboard" else max(PC_AIO_MIN_SAT, min(100, c["sat"])) / 100
+    # The LEDs' hue correction: a teal reads blue on them unless drawn toward green, a sky blue
+    # cyan unless drawn deeper.
+    r, g, b = colorsys.hsv_to_rgb(pc_hue(hue) / 360, sat, 1.0)
+    return [round(r * 255), round(g * 255), round(b * 255)]
+
+
+def _pc_fill_dark(got: dict, dark: list, palette: list, dark_cover: bool) -> None:
+    """The LEDs over a black place: off on a dark cover (its colour only where it is), else the
+    nearest lit LED's colour, else the cover's main colour, else white."""
+    main = next((c for c in sorted(palette, key=lambda c: -c["weight"]) if c["sat"] > 0), None)
     for zone, i, x, y in dark:
         if dark_cover:
             got[(zone, i)] = (x, y, [0, 0, 0])
@@ -2541,10 +2525,6 @@ def pc_leds(field, palette: list, layout: dict, dark_cover: bool, shown=None, da
             got[(zone, i)] = (x, y, [round(r * 255), round(g * 255), round(b * 255)])
         else:
             got[(zone, i)] = (x, y, [255, 255, 255])
-    out = {}
-    for (zone, i), (_x, _y, rgb) in got.items():
-        out.setdefault(zone, {})[i] = rgb
-    return out
 
 
 def pc_dots(leds: dict, layout: dict, dark: set, dotted: bool = False) -> None:
@@ -2596,9 +2576,6 @@ def pc_rainbow(leds: dict, layout: dict, hues: list) -> None:
     """A rainbow cover (a prism's spectrum): the AIO and every fan the cover lights show its
     rainbow around their ring, red at the top and on round clockwise as seen (like the desk's
     between the TV's legs, left to right); a fan the cover leaves dark stays off."""
-    import colorsys
-    import math
-
     if not hues:
         return
     hues = [h % 360 for h in hues]
