@@ -180,8 +180,14 @@ let model
                 let shut = doors.Length - openDoors.Length
                 let motions = chosen |> Array.filter(fun s -> s.Kind = "motion")
 
-                // An open door is the news on every panel but the motion and climate ones.
-                if openDoors.Length > 0 && panel <> "motion" && panel <> "climate" then
+                // An open door is the news on every panel but the motion, climate and humidity
+                // ones.
+                if
+                    openDoors.Length > 0
+                    && panel <> "motion"
+                    && panel <> "climate"
+                    && panel <> "humidity"
+                then
                     let pages, page, shown = page openDoors
 
                     box {|
@@ -272,6 +278,8 @@ let model
 
                     box {|
                         mode = "climate"
+                        // "humidity": a key showing the humidity as its big value.
+                        focus = (if panel = "humidity" then "humidity" else "")
                         title = title
                         message = ""
                         rows = shown |> Array.map row

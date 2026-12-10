@@ -4,6 +4,7 @@
 
 - Purifier dial: no page dots; PM2.5 and PM10 side by side and larger; the Night and Monitor chips larger, easier to read at a glance
 - Smart Panels: no PM10 key beside the purifier dial (the dial shows PM10 now); the key goes to another reading
+- Smart Panels: a humidity key (the room's humidity as its value) fills a spare key before the scene key, so the scene no longer shows twice beside the scene dial
 
 ## [1.50.11.0] - 2026-12-10
 

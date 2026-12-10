@@ -369,6 +369,31 @@ function keyDots(ctx, model) {
     }
 }
 
+/** The humidity as the key's value: the room, the humidity large with its bar, or a row per
+ * sensor (two at most, the rest paged). */
+function humidityKey(canvas, ctx, model, rows) {
+    ctx.textAlign = "center";
+    if (rows.length === 1) {
+        const r = rows[0];
+        const stale = r.stale || !r.humidity;
+        fittedText(ctx, r.name, 72, 34, "600", 17, 10, 124, r.low ? ALERT : GREY);
+        fittedText(ctx, stale ? "--" : r.humidity, 72, 90, "bold", 46, 24, 124, stale ? OFFLINE : HUMID);
+        bar(ctx, 24, 104, 96, 6, stale ? 0 : r.humidityPct / 100, HUMID);
+        fittedText(ctx, "Humidity", 72, 128, "600", 14, 9, 124, "#cfcfcf");
+        return canvas.toDataURL("image/png");
+    }
+    rows.slice(0, 2).forEach((r, i) => {
+        const y = 48 + i * 54;
+        fittedText(ctx, r.name, 72, y, "600", 13, 9, 120, r.low ? ALERT : GREY);
+        const stale = r.stale || !r.humidity;
+        fittedText(ctx, stale ? "--" : r.humidity, 72, y + 28, "bold", 26, 14, 120, stale ? OFFLINE : HUMID);
+    });
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.fillRect(24, 74, 96, 1);
+    keyDots(ctx, model);
+    return canvas.toDataURL("image/png");
+}
+
 export function renderKey(model) {
     const [canvas, ctx] = newCanvas(144, 144);
     ctx.textAlign = "center";
@@ -423,6 +448,7 @@ export function renderKey(model) {
 
     const rows = model.rows;
     keyTile(ctx, false, ACCENT);
+    if (model.focus === "humidity") return humidityKey(canvas, ctx, model, rows);
     if (rows.length === 1) {
         const r = rows[0];
         fittedText(ctx, r.name, 72, 34, "600", 17, 10, 124, r.low ? ALERT : GREY);

@@ -3230,7 +3230,7 @@ let private sensorStart = System.Collections.Generic.Dictionary<string, string>(
 
 let private sensorNoteFixed (context: string) (setting: Domain.ActionSetting) =
     match setting.Control with
-    | Some("main" | "motion" | "scene" | "doors" | "supply" as panel) -> sensorFixed[context] <- panel
+    | Some("main" | "motion" | "scene" | "doors" | "supply" | "humidity" as panel) -> sensorFixed[context] <- panel
     | _ -> sensorFixed.Remove context |> ignore
 
     let start = setting.Control |> Option.defaultValue ""
@@ -3567,6 +3567,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
                                  | "motion" -> "motion"
                                  | "doors" -> "doors"
                                  | "climate" -> "climate"
+                                 | "humidity" -> "humidity"
                                  | _ -> "main")
                                 title
                                 picked
@@ -4793,7 +4794,12 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
 
         found
         |> Option.map(fun (action, settings) -> action, assignObj settings (box {| Control = "page:1"; AcKey = null |}))
-    elif kind = "motion" || kind = "doors" || kind = "supply" then
+    elif
+        kind = "motion"
+        || kind = "doors"
+        || kind = "supply"
+        || kind = "humidity"
+    then
         let found =
             match smartSources.TryGetValue("sensors:" + (if isEncoder then "Encoder" else "Keypad")) with
             | true, v -> Some v
@@ -5590,6 +5596,9 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             "aqi:1"
             "aqi:2"
             "aqi:3"
+            // The humidity as a key of its own: a reading for a spare key, before the scene
+            // key (the scene shown twice) or a plug that is off.
+            "humidity"
         ]
 
         // The door status (all closed, or which are open) when there is nothing else.
@@ -6102,6 +6111,8 @@ let private smartAssign(state: PluginInnerState) =
         elif kind = "supply" then
             3
         elif kind = "sensors" then
+            10
+        elif kind = "humidity" then
             10
         elif kind = "scenepanel" then
             11
