@@ -171,8 +171,37 @@ def cover_palette(data: bytes, most: int = 8) -> list:
     (fewer only when the cover has fewer), x being where the colour sits across the cover."""
     pixels_xy = _cover_pixels_xy(data)
     pixels = [(x, r, g, b) for x, _, r, g, b in pixels_xy]
+    clusters = _colour_clusters(pixels_xy)
+    shadowed = sum(1 for _, _, r, g, b in pixels_xy
+                   if _hsv(r, g, b)[2] < 0.18 or shadow(*_hsv(r, g, b)[1:])) >= SHADOW_COVER * len(pixels_xy)
+    vivid = _light_clusters(clusters, shadowed)
+    vivid, tinted_cover = _with_cast(clusters, vivid)
+    strong_all = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
+    if not tinted_cover:
+        _add_accents(vivid, strong_all, len(pixels))
+    if not vivid and shadowed:
+        vivid += _figure_colours(strong_all, len(pixels))
+    if not vivid:
+        # A dark cover: its colours even when dark (the light shows them bright).
+        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03
+                 and not (shadowed and shadow(c["s"], c["v"]))]
+    if not vivid:
+        # Only black, white and grey on the cover: its biggest tones, soft.
+        vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
+    grouped = _merge_shades(_merge_twins(vivid))
+    grouped = _fold_shaded_gold(grouped)
+    merged = sorted(grouped, key=lambda c: -c["weight"])[:min(most, 5)]
+    LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
+    total = sum(c["weight"] for c in merged) or 1
+    # How much of the cover is lit (not near black): a mostly dark cover glows dimmer.
+    lit = sum(1 for _, r, g, b in pixels if max(r, g, b) >= 0.3 * 255) / max(len(pixels), 1)
+    return [_palette_entry(c, total, lit) for c in merged]
+
+
+def _colour_clusters(pixels_xy: list) -> list:
+    """The cover's pixels in 10 colour groups (k-means in Lab, started from spread-out pixels:
+    deterministic, the same cover gives the same colours), each {lab, hue, s, v, weight, x, y}."""
     points = [(_lab(r, g, b), x, (r, g, b), y) for x, y, r, g, b in pixels_xy]
-    # k-means in Lab, started from spread-out pixels (deterministic: the same cover, the same colours).
     k = 10
     centres = [points[0][0]]
     while len(centres) < k:
@@ -200,9 +229,12 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "weight": len(grp) / len(points),
             **dict(zip(("x", "y"), _hotspot([(p[1], p[3]) for p in grp]))),
         })
-    # Colours that work as light: no near-black or grey; a cover mostly white keeps white.
-    shadowed = sum(1 for _, _, r, g, b in pixels_xy
-                   if _hsv(r, g, b)[2] < 0.18 or shadow(*_hsv(r, g, b)[1:])) >= SHADOW_COVER * len(pixels_xy)
+    return clusters
+
+
+def _light_clusters(clusters: list, shadowed: bool) -> list:
+    """The clusters that work as light: no near-black or grey; a cover mostly white keeps white
+    (one entry for all its whites)."""
     vivid = [c for c in clusters if c["v"] >= 0.2 and c["s"] >= 0.25 and c["weight"] >= 0.03
              and not (shadowed and shadow(c["s"], c["v"]))]
     light = sum(c["weight"] for c in clusters if c["s"] < 0.25 and c["v"] >= 0.55)
@@ -213,158 +245,165 @@ def cover_palette(data: bytes, most: int = 8) -> list:
             "x": sum(c["x"] * c["weight"] for c in whites) / light,
             "y": sum(c["y"] * c["weight"] for c in whites) / light,
         })
-    # A muted tint over much of the cover (a blue-toned photo): its colour, though no part of it
-    # is vivid, when it is one coherent hue and outweighs the vivid colours (as Apple's own
-    # background shows it).
-    import math as _m
+    return vivid
 
+
+def _with_cast(clusters: list, vivid: list):
+    """A muted tint over much of the cover (a blue-toned photo) is its colour, though no part of
+    it is vivid, when it is one coherent hue and outweighs the vivid colours (as Apple's own
+    background shows it). Only beside vivid colours: a black or grey cover with a faint cast
+    stays neutral. (vivid, whether the cover is tinted)."""
     muted = [c for c in clusters if CAST_MIN_S <= c["s"] < 0.25 and c["v"] >= 0.12]
     cast_w = sum(c["weight"] for c in muted)
-    tinted_cover = False
     vivid_w = sum(c["weight"] for c in vivid if not c.get("white"))
-    # (Only beside vivid colours: a black or grey cover with a faint cast stays neutral.)
-    if muted and vivid_w > 0 and cast_w >= CAST_SHARE and cast_w >= 1.3 * vivid_w:
-        vx = sum(_m.cos(_m.radians(c["hue"])) * c["weight"] for c in muted)
-        vy = sum(_m.sin(_m.radians(c["hue"])) * c["weight"] for c in muted)
-        cast_hue = _m.degrees(_m.atan2(vy, vx)) % 360
-        new_hue = all(min(abs(c["hue"] - cast_hue), 360 - abs(c["hue"] - cast_hue)) >= 40 for c in vivid if not c.get("white"))
-        if _m.hypot(vx, vy) / cast_w >= 0.8 and new_hue:
-            # Beside it only the cover's truly vivid colours, and no accents (its soft skin tones
-            # would show as red).
-            vivid = [c for c in vivid if c.get("white") or c["s"] >= 0.45]
-            tinted_cover = True
-            vivid.append({
-                "lab": (60, 0, 0), "hue": cast_hue, "s": 0.6, "v": 1.0,
-                "weight": cast_w, "cast": True,
-                "x": sum(c["x"] * c["weight"] for c in muted) / cast_w,
-                "y": sum(c["y"] * c["weight"] for c in muted) / cast_w,
-            })
-    # Small but strong accents (a sunset, a logo, a title): kept, as the cover's eye-catchers.
-    # Each hue on its own (a big blue sky must not hide a small orange sunset): the strongest
-    # pixels grouped by hue, up to two accents the colours above do not already have.
-    import math
+    if not (muted and vivid_w > 0 and cast_w >= CAST_SHARE and cast_w >= 1.3 * vivid_w):
+        return vivid, False
+    vx = sum(math.cos(math.radians(c["hue"])) * c["weight"] for c in muted)
+    vy = sum(math.sin(math.radians(c["hue"])) * c["weight"] for c in muted)
+    cast_hue = math.degrees(math.atan2(vy, vx)) % 360
+    new_hue = all(hue_apart(c["hue"], cast_hue) >= 40 for c in vivid if not c.get("white"))
+    if not (math.hypot(vx, vy) / cast_w >= 0.8 and new_hue):
+        return vivid, False
+    # Beside it only the cover's truly vivid colours, and no accents (its soft skin tones would
+    # show as red).
+    vivid = [c for c in vivid if c.get("white") or c["s"] >= 0.45]
+    vivid.append({
+        "lab": (60, 0, 0), "hue": cast_hue, "s": 0.6, "v": 1.0,
+        "weight": cast_w, "cast": True,
+        "x": sum(c["x"] * c["weight"] for c in muted) / cast_w,
+        "y": sum(c["y"] * c["weight"] for c in muted) / cast_w,
+    })
+    return vivid, True
 
-    strong_all = [(x, r, g, b, y, _hsv(r, g, b)) for x, y, r, g, b in pixels_xy]
+
+def _group_colour(group: list) -> tuple:
+    """A group of (x, r, g, b, y, hsv) pixels: its mean hue (on the wheel) and mean (r, g, b)."""
+    ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
+    r = sum(p[1] for p in group) / len(group)
+    g = sum(p[2] for p in group) / len(group)
+    b = sum(p[3] for p in group) / len(group)
+    return math.degrees(ang) % 360, (r, g, b)
+
+
+def _add_accents(vivid: list, strong_all: list, count: int) -> None:
+    """Small but strong accents (a sunset, a logo, a title), kept as the cover's eye-catchers.
+    Each hue on its own (a big blue sky must not hide a small orange sunset): the strongest
+    pixels grouped by hue, up to three accents the colours already found do not have."""
     strong = [p for p in strong_all if p[5][1] >= 0.45 and p[5][2] >= 0.4]
     # On a dark cover a small spot of colour (a red drop) is an accent from a few pixels.
-    dark_cover = sum(1 for p in strong_all if p[5][2] < 0.18) >= DARK_COVER_SHARE * len(pixels)
-    accent_least = min(ACCENT_SHARE * len(pixels), ACCENT_DARK_PIXELS) if dark_cover else ACCENT_SHARE * len(pixels)
+    dark_cover = sum(1 for p in strong_all if p[5][2] < 0.18) >= DARK_COVER_SHARE * count
+    accent_least = min(ACCENT_SHARE * count, ACCENT_DARK_PIXELS) if dark_cover else ACCENT_SHARE * count
     bins = {}
     for p in strong:
         bins.setdefault(int(p[5][0] // ACCENT_HUE_STEP) % (360 // ACCENT_HUE_STEP), []).append(p)
     added = 0
     for group in sorted(bins.values(), key=len, reverse=True):
-        if tinted_cover or added >= 3 or len(group) < accent_least:
+        if added >= 3 or len(group) < accent_least:
             break
-        ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
-        hue = math.degrees(ang) % 360
-        if any(c.get("s", 0) >= 0.25 and min(abs(c["hue"] - hue), 360 - abs(c["hue"] - hue)) < 30 for c in vivid):
+        hue, rgb = _group_colour(group)
+        if any(c.get("s", 0) >= 0.25 and hue_apart(c["hue"], hue) < 30 for c in vivid):
             continue
-        r = sum(p[1] for p in group) / len(group)
-        g = sum(p[2] for p in group) / len(group)
-        b = sum(p[3] for p in group) / len(group)
         vivid.append({
-            "lab": _lab(r, g, b), "hue": hue, "s": 1.0, "v": 1.0,
-            "weight": max(0.12, len(group) / len(pixels)), "accent": True, "share": len(group) / len(pixels),
+            "lab": _lab(*rgb), "hue": hue, "s": 1.0, "v": 1.0,
+            "weight": max(0.12, len(group) / count), "accent": True, "share": len(group) / count,
             **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
         })
         added += 1
-    if not vivid and shadowed:
-        # A black (or shadow-toned) cover with a small coloured figure: the figure's colours, by
-        # hue, even when each is only a few pixels.
-        figure = {}
-        for p in strong_all:
-            if p[5][1] >= 0.3 and p[5][2] >= 0.3:
-                figure.setdefault(int(((p[5][0] + 15) % 360) // 30), []).append(p)
-        for group in sorted(figure.values(), key=len, reverse=True)[:3]:
-            if len(group) < 4:
-                break
-            ang = math.atan2(sum(math.sin(math.radians(p[5][0])) for p in group), sum(math.cos(math.radians(p[5][0])) for p in group))
-            r = sum(p[1] for p in group) / len(group)
-            g = sum(p[2] for p in group) / len(group)
-            b = sum(p[3] for p in group) / len(group)
-            vivid.append({
-                "lab": _lab(r, g, b), "hue": math.degrees(ang) % 360, "s": 1.0, "v": 1.0,
-                "weight": len(group) / len(pixels), "accent": True, "share": len(group) / len(pixels),
-                **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
-            })
-    if not vivid:
-        # A dark cover: its colours even when dark (the light shows them bright).
-        vivid = [c for c in clusters if c["v"] >= 0.06 and c["s"] >= 0.25 and c["weight"] >= 0.03
-                 and not (shadowed and shadow(c["s"], c["v"]))]
-    if not vivid:
-        # Only black, white and grey on the cover: its biggest tones, soft.
-        vivid = sorted(clusters, key=lambda c: -c["weight"])[:3]
-    # Near-identical colours become one.
+
+
+def _figure_colours(strong_all: list, count: int) -> list:
+    """A black (or shadow-toned) cover with a small coloured figure: the figure's colours, by
+    hue, even when each is only a few pixels."""
+    figure = {}
+    for p in strong_all:
+        if p[5][1] >= 0.3 and p[5][2] >= 0.3:
+            figure.setdefault(int(((p[5][0] + 15) % 360) // 30), []).append(p)
+    out = []
+    for group in sorted(figure.values(), key=len, reverse=True)[:3]:
+        if len(group) < 4:
+            break
+        hue, rgb = _group_colour(group)
+        out.append({
+            "lab": _lab(*rgb), "hue": hue, "s": 1.0, "v": 1.0,
+            "weight": len(group) / count, "accent": True, "share": len(group) / count,
+            **dict(zip(("x", "y"), _hotspot([(p[0], p[4]) for p in group]))),
+        })
+    return out
+
+
+def _fold_into(twin: dict, c: dict) -> None:
+    """Adds colour c's weight to twin, moving twin's place toward c's by their weights."""
+    total = twin["weight"] + c["weight"]
+    for key in ("x", "y"):
+        twin[key] = (twin[key] * twin["weight"] + c[key] * c["weight"]) / total
+    twin["weight"] = total
+
+
+def _merge_twins(vivid: list) -> list:
+    """Near-identical colours (within 15 in Lab) become one, biggest first."""
     merged = []
     for c in sorted(vivid, key=lambda c: -c["weight"]):
         twin = next((m for m in merged if sum((a - b) ** 2 for a, b in zip(m["lab"], c["lab"])) < 15 ** 2), None)
         if twin:
-            total = twin["weight"] + c["weight"]
-            twin["x"] = (twin["x"] * twin["weight"] + c["x"] * c["weight"]) / total
-            twin["y"] = (twin["y"] * twin["weight"] + c["y"] * c["weight"]) / total
-            twin["weight"] = total
+            _fold_into(twin, c)
         else:
             merged.append(dict(c))
-    # Shades of one hue become one colour too (a big glow each, as Apple's backgrounds have).
+    return merged
+
+
+def _merge_shades(merged: list) -> list:
+    """Shades of one hue become one colour too (a big glow each, as Apple's backgrounds have)."""
     def same_hue(a, b):
         if a.get("white") or b.get("white") or min(a["s"], b["s"]) < 0.25:
             return False
-        return min(abs(a["hue"] - b["hue"]), 360 - abs(a["hue"] - b["hue"])) < 25
+        return hue_apart(a["hue"], b["hue"]) < 25
 
     grouped = []
     for c in merged:
         twin = next((m for m in grouped if same_hue(m, c)), None)
         if twin:
-            total = twin["weight"] + c["weight"]
-            for key in ("x", "y"):
-                twin[key] = (twin[key] * twin["weight"] + c[key] * c["weight"]) / total
-            twin["weight"] = total
+            _fold_into(twin, c)
         else:
             grouped.append(dict(c))
-    # A warm colour in shadow (brick, wood, a brown: hue below gold, dark) beside the cover's
-    # bright gold is that gold in shade: as light it would be a strong orange the cover lacks.
+    return grouped
+
+
+def _fold_shaded_gold(grouped: list) -> list:
+    """A warm colour in shadow (brick, wood, a brown: hue below gold, dark) beside the cover's
+    bright gold is that gold in shade: as light it would be a strong orange the cover lacks."""
     golds = [c for c in grouped if not c.get("white") and GOLD_FROM <= c["hue"] <= GOLD_TO
              and c["s"] >= 0.25 and c.get("v", 1.0) >= BROWN_V + 0.15]
-    if golds:
-        kept = []
-        for c in grouped:
-            hue = c["hue"] % 360
-            if (not c.get("white") and not c.get("accent") and (hue < GOLD_FROM or hue >= 350)
-                    and c.get("v", 1.0) < BROWN_V and c["s"] >= 0.25):
-                gold = max(golds, key=lambda m: m["weight"])
-                total = gold["weight"] + c["weight"]
-                for key in ("x", "y"):
-                    gold[key] = (gold[key] * gold["weight"] + c[key] * c["weight"]) / total
-                gold["weight"] = total
-            else:
-                kept.append(c)
-        grouped = kept
-    merged = sorted(grouped, key=lambda c: -c["weight"])[:min(most, 5)]
-    LOG.debug("Cover clusters: %s", ", ".join(f"h{round(c['hue'])} s{c['s']:.2f} v{c['v']:.2f} {c['weight']:.0%}" for c in clusters))
-    total = sum(c["weight"] for c in merged) or 1
-    # How much of the cover is lit (not near black): a mostly dark cover glows dimmer.
-    lit = sum(1 for _, r, g, b in pixels if max(r, g, b) >= 0.3 * 255) / max(len(pixels), 1)
-    return [
-        {
-            "hue": round(c["hue"]) % 360,
-            # A little more saturation reads better as light; greys stay soft.
-            # Below full saturation the strip mixes in its white LEDs and colours wash out (a
-            # green turns mint): real colours at full saturation, softer ones toward it, greys soft.
-            # Muted colours stay muted (a sage or silver-green is not gold): only strong ones go
-            # to full saturation.
-            # A near-grey (a black cover's faint cast) is no colour: shown would be a pink or a tan.
-            "sat": 0 if c.get("white") or light_sat(c["s"], c.get("v", 1.0)) < PALETTE_MIN_SAT else light_sat(c["s"], c.get("v", 1.0)),
-            "weight": c["weight"] / total,
-            "x": c["x"],
-            "y": c["y"],
-            "lit": round(lit, 3),
-            "accent": bool(c.get("accent")),
-            "cast": bool(c.get("cast")),
-            "share": round(c.get("share", c["weight"]), 4),
-        }
-        for c in merged
-    ]
+    if not golds:
+        return grouped
+    kept = []
+    for c in grouped:
+        hue = c["hue"] % 360
+        if (not c.get("white") and not c.get("accent") and (hue < GOLD_FROM or hue >= 350)
+                and c.get("v", 1.0) < BROWN_V and c["s"] >= 0.25):
+            _fold_into(max(golds, key=lambda m: m["weight"]), c)
+        else:
+            kept.append(c)
+    return kept
+
+
+def _palette_entry(c: dict, total: float, lit: float) -> dict:
+    """One palette colour as the rest of the glow uses it."""
+    # Below full saturation the strip mixes in its white LEDs and colours wash out (a green
+    # turns mint): strong colours at full saturation, muted ones stay muted (a sage or
+    # silver-green is not gold). A near-grey (a black cover's faint cast) is no colour: shown,
+    # it would be a pink or a tan.
+    sat = light_sat(c["s"], c.get("v", 1.0))
+    return {
+        "hue": round(c["hue"]) % 360,
+        "sat": 0 if c.get("white") or sat < PALETTE_MIN_SAT else sat,
+        "weight": c["weight"] / total,
+        "x": c["x"],
+        "y": c["y"],
+        "lit": round(lit, 3),
+        "accent": bool(c.get("accent")),
+        "cast": bool(c.get("cast")),
+        "share": round(c.get("share", c["weight"]), 4),
+    }
 
 
 SHADOW_V = 0.3   # a colour this dark ..
@@ -1154,13 +1193,43 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
     """The desk as the cover enlarged, left to right as on the cover and top to bottom: the run
     behind the monitor reads its upper half, the run under the desk its lower middle, each leg its
     edge from the top down. Accents are spots at the saved places; a slow sway moves it all."""
-    import math
-
     pixels = (field or {}).get("pixels")
     if not palette or not pixels or not positions:
         return [], []
-    # Near-black pixels count as a colour (a deep navy) only beside a colour the cover visibly
-    # has: a black background's faint cast (magenta in a black JPEG) is black, not a new colour.
+    pixels = _drop_black_casts(pixels)
+    palette = _centre_middle_colours(palette, pixels)
+    cast = next((c for c in palette if c.get("cast")), None)
+    if cast:
+        pixels = _tint_cast_pixels(pixels, cast)
+    sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
+    by_segment, leg_dark = _read_desk(pixels, palette, positions, heights, upper, sway)
+    _fill_dark_legs(by_segment, leg_dark, positions, heights, upper)
+    quads = quadrant_colours(pixels, palette)
+    row = None if quads else figure_row(pixels)
+    if row:
+        # A plain (white / black) cover with figures across it in their own colours: the whole
+        # desk is that row, left to right (each leg its side's figure).
+        for seg, x in positions.items():
+            if seg in heights:
+                x = 0.0 if x < 0.5 else 1.0
+            by_segment[seg] = row(x)
+    elif quads:
+        _four_corners(by_segment, quads, positions, heights, upper, landmarks)
+    else:
+        _arrange(by_segment, palette, pixels, positions, heights, upper, landmarks, spans, cast)
+    snap_minor(by_segment, palette, pixels)
+    states = [
+        # Every segment at full brightness: the strip renders colours true only at 100%.
+        [strip_translate(deep_blue(c)), c["sat"], STRIP_LEVEL, 0]
+        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
+    ]
+    shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
+    return states, shown
+
+
+def _drop_black_casts(pixels: list) -> list:
+    """Near-black pixels count as a colour (a deep navy) only beside a colour the cover visibly
+    has: a black background's faint cast (magenta in a black JPEG) is black, not a new colour."""
     seen = {}
     for x, y, h, s_, v in pixels:
         if v >= MAP_DARK and s_ >= 0.25:
@@ -1179,14 +1248,17 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
         reach = DEEP_NEAR_MAGENTA if DEEP_CAST_HUES[0] <= h <= DEEP_CAST_HUES[1] else DEEP_NEAR
         return any(hue_apart(h, k) <= reach for k in shown)
 
-    pixels = [
+    return [
         (x, y, h, 0.0, v) if v < MAP_DARK and s_ >= DEEP_SAT and not deep_kept(h)
         else (x, y, h, s_, v)
         for x, y, h, s_, v in pixels
     ]
-    # Where each colour goes across the desk: decided from the whole cover. A colour whose pixels
-    # sit about its middle (a pool across the cover's centre) goes in the middle, wherever its
-    # densest part is; one off to a side keeps its place there.
+
+
+def _centre_middle_colours(palette: list, pixels: list) -> list:
+    """Where each colour goes across the desk is decided from the whole cover: a colour whose
+    pixels sit about its middle (a pool across the cover's centre) goes in the middle, wherever
+    its densest part is; one off to a side keeps its place there."""
     placed = []
     for c in palette:
         if c["sat"] > 0:
@@ -1194,79 +1266,69 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
             if where is not None and abs(where - 0.5) <= CENTRED_REACH:
                 c = {**c, "x": 0.5}
         placed.append(c)
-    palette = placed
-    cast = next((c for c in palette if c.get("cast")), None)
-    if cast:
-        # The cover's muted tint is its colour: its pixels read as that colour, not grey.
-        def tinted(h):
-            return min(abs(h - cast["hue"]), 360 - abs(h - cast["hue"])) < 40
+    return placed
 
-        pixels = [
-            (x, y, h, 0.6, max(v, 0.3)) if CAST_MIN_S <= s_ < 0.25 and v >= 0.12 and tinted(h) else (x, y, h, s_, v)
-            for x, y, h, s_, v in pixels
-        ]
-    sway = (angle / BLOB_SWIRL if BLOB_SWIRL else 0.0) * MAP_SWAY
+
+def _tint_cast_pixels(pixels: list, cast: dict) -> list:
+    """A tinted cover's muted pixels read as its tint (its colour), not as grey."""
+    def tinted(h):
+        return min(abs(h - cast["hue"]), 360 - abs(h - cast["hue"])) < 40
+
+    return [
+        (x, y, h, 0.6, max(v, 0.3)) if CAST_MIN_S <= s_ < 0.25 and v >= 0.12 and tinted(h) else (x, y, h, s_, v)
+        for x, y, h, s_, v in pixels
+    ]
+
+
+def _read_desk(pixels: list, palette: list, positions: dict, heights: dict, upper: set, sway: float):
+    """Each segment's colour read from its part of the cover: (by segment, legs left dark).
+    The run under the desk is a soft gradient of the cover's lower part, left to right (wide
+    windows, so neighbouring colours blend); the run behind the monitor the cover's upper part
+    at that place across it (where its picture mostly is); each leg its edge of the cover, top
+    to bottom (a stripe down the cover's side shows on that leg)."""
     by_segment = {}
     leg_dark = []
-    # The run under the desk is seen only as a wash of light: one colour, the cover's biggest.
-    # The cover's detail goes where it is seen: the run behind the monitor (left to right) and the
-    # legs, lighting the wall at the desk's sides (each its edge of the cover, top to bottom).
-    wash = map_colour(pixels, palette, 0.0, 1.0001, 0.0, 1.0001, narrow=True)
-    if wash.get("empty"):
-        wash = {"hue": 0, "sat": 0, "v": wash.get("v", 100)}
-    else:
-        wash = {"hue": wash["hue"], "sat": max(wash["sat"], 70), "v": 100}
     main = max((c for c in palette if c["sat"] > 0), key=lambda c: c["weight"], default=None)
     main_hue = main["hue"] if main else None
     for seg, x in positions.items():
         cx = min(max(x + sway, 0.0), 1.0)
-        if seg not in upper and seg not in heights:
-            # Under the desk: a soft gradient of the cover's lower part, left to right (wide
-            # windows, so neighbouring colours blend); table front adds the biggest colour over it.
-            c = map_colour(pixels, palette, cx - UNDER_WINDOW, cx + UNDER_WINDOW, 0.35, 1.0001)
-            by_segment[seg] = c
-            continue
         if seg in heights:
-            y = 0.15 + 0.85 * heights[seg]
-            # The cover's very edge (a stripe down its side shows on that leg).
-            # Lower down, the leg reads further in (as the cover's bottom spreads to the floor).
-            reach = LEG_EDGE + LEG_FLARE * heights[seg]
-            ex = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
-            edge = map_colour(pixels, palette, *ex, y - 0.12, y + 0.12)
-            if not leg_lit(pixels, *ex, y - 0.12, y + 0.12):
-                edge = {"empty": True}
-            if not edge.get("empty") and edge["sat"] > 0 and main_hue is not None and hue_apart(edge["hue"], main_hue) >= 40:
-                # A stripe of its own down the cover's side (not its main colour): the leg is it.
-                by_segment[seg] = edge
-                continue
-            x0, x1 = (0.0, reach) if x < 0.5 else (1.0 - reach, 1.0001)
-            # The leg is its edge of the cover (left edge, left leg), top to bottom.
-            x0, x1 = ex
-            c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
-            if not leg_lit(pixels, x0, x1, y - 0.12, y + 0.12):
-                # The edge black or only dim shadow there: no colour of its own (the leg carries
-                # its colour from further along, below).
-                c = {"empty": True}
-            elif c.get("empty"):
-                # A white or grey edge (a white sleeve): the leg white there.
-                part = [p for p in pixels if x0 <= p[0] < x1 and y - 0.12 <= p[1] < y + 0.12]
-                if part and sum(1 for p in part if p[4] >= 0.6 and p[3] < MAP_GREY) >= 0.5 * len(part):
-                    c = {"hue": 0, "sat": 0, "v": 100}
-            if c.get("empty"):
+            c = _leg_colour(pixels, palette, x, heights[seg], main_hue)
+            if c is None:
                 leg_dark.append(seg)
                 continue
         elif seg in upper:
-            # The cover's upper part at that place across it (where its picture mostly is).
             c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.0, BACK_DEPTH)
         else:
-            c = map_colour(pixels, palette, cx - MAP_WINDOW, cx + MAP_WINDOW, 0.4, 0.9)
-            # A slow wave of brightness along the run under the desk.
-            if ALBUM_MOTION:
-                wave = 0.5 + 0.5 * math.cos(2 * math.pi * (x - sway * 4) / UNDER_WAVE_LENGTH)
-                c["v"] = round(c.get("v", 100) * (1 - UNDER_WAVE_DEPTH * wave))
+            c = map_colour(pixels, palette, cx - UNDER_WINDOW, cx + UNDER_WINDOW, 0.35, 1.0001)
         by_segment[seg] = c
-    # Legs: where its edge has no colour, a leg carries the colour of the nearest part of the same
-    # leg that has one; a leg whose whole edge is black reads inwards at each height instead.
+    return by_segment, leg_dark
+
+
+def _leg_colour(pixels: list, palette: list, x: float, height: float, main_hue):
+    """A leg segment's colour: its edge of the cover (left edge, left leg) at its height, or None
+    where the edge is black or only dim shadow (the leg then carries its colour from further
+    along). A stripe of its own colour down that side (not the cover's main colour) is the leg."""
+    y = 0.15 + 0.85 * height
+    x0, x1 = (0.0, LEG_EDGE) if x < 0.5 else (1.0 - LEG_EDGE, 1.0001)
+    c = map_colour(pixels, palette, x0, x1, y - 0.12, y + 0.12)
+    if not leg_lit(pixels, x0, x1, y - 0.12, y + 0.12):
+        return None
+    if not c.get("empty") and c["sat"] > 0 and main_hue is not None and hue_apart(c["hue"], main_hue) >= 40:
+        return c
+    if c.get("empty"):
+        # A white or grey edge (a white sleeve): the leg white there.
+        part = [p for p in pixels if x0 <= p[0] < x1 and y - 0.12 <= p[1] < y + 0.12]
+        if part and sum(1 for p in part if p[4] >= 0.6 and p[3] < MAP_GREY) >= 0.5 * len(part):
+            return {"hue": 0, "sat": 0, "v": 100}
+        return None
+    return c
+
+
+def _fill_dark_legs(by_segment: dict, leg_dark: list, positions: dict, heights: dict, upper: set) -> None:
+    """Where its edge has no colour, a leg carries the colour of the nearest part of the same leg
+    that has one; a leg whose whole edge is black takes the colour of the run it meets at the
+    desk's top (the end of the run behind the monitor on its side): no new colour."""
     for left in (True, False):
         leg = [g for g in heights if (positions[g] < 0.5) == left]
         dark = [g for g in leg if g in leg_dark]
@@ -1276,71 +1338,54 @@ def map_states(palette: list, field: dict, positions: dict, heights: dict, upper
                 near = min(shown, key=lambda o: (abs(heights[o] - heights[g]), o))
                 by_segment[g] = dict(by_segment[near])
                 continue
-            # A whole edge black: the leg the colour of the run it meets at the desk's top
-            # (the end of the run behind the monitor on its side), no new colour.
             back = [o for o in positions if o in upper and o not in heights and o in by_segment]
             if back:
                 end = min(back, key=lambda o: positions[o]) if left else max(back, key=lambda o: positions[o])
                 by_segment[g] = dict(by_segment[end])
-    quads = quadrant_colours(pixels, palette)
-    row = None if quads else figure_row(pixels)
-    if row:
-        # A plain (white / black) cover with figures across it in their own colours: the whole
-        # desk is that row, left to right (each leg its side's figure).
-        for seg, x in positions.items():
-            if seg in heights:
-                x = 0.0 if x < 0.5 else 1.0
-            by_segment[seg] = row(x)
-    elif quads:
-        # Four distinct corners: the desk in four quarters, as the cover's (the run behind the
-        # monitor its top half, the run under the desk its bottom half, each leg its side's top
-        # corner above and bottom corner below), split at the desk's middle.
-        centre = (landmarks or {}).get("irblaster")
-        for seg, x in positions.items():
-            left = x < 0.5
-            if seg in heights:
-                top = heights[seg] < 0.5
-            else:
-                top = seg in upper
-            by_segment[seg] = dict(quads[(top, left)])
-        if centre in by_segment and centre in upper:
-            # Behind the TV the split is at its centre (the IR blaster): that segment shades
-            # between the two top corners, so neither side reaches past the middle.
-            import math as _m
-            a, b = quads[(True, True)], quads[(True, False)]
-            hx = _m.cos(_m.radians(a["hue"])) + _m.cos(_m.radians(b["hue"]))
-            hy = _m.sin(_m.radians(a["hue"])) + _m.sin(_m.radians(b["hue"]))
-            by_segment[centre] = {"hue": round(_m.degrees(_m.atan2(hy, hx))) % 360, "sat": 100, "v": 100}
-        LOG.debug("Table light: four corners %s", {k: v["hue"] for k, v in quads.items()})
-    else:
-        fill_empty(by_segment, palette, pixels)
-        ensure_colours(by_segment, palette, positions, upper, heights, pixels, landmarks, spans)
-        companion_share(by_segment, palette, positions, upper, heights)
-        share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
-        share_under(by_segment, palette, pixels, positions, upper, heights)
-        if cast:
-            # A tinted cover shows only its palette (not the faces' soft orange at its edges).
-            for seg, c in by_segment.items():
-                if c["sat"] > 0 and all(p["sat"] <= 0 or min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])) >= 40 for p in palette):
-                    near = min((p for p in palette if p["sat"] > 0), key=lambda p: min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])))
-                    by_segment[seg] = {"hue": near["hue"], "sat": near["sat"], "v": 100}
-        blend_back(by_segment, positions, upper, heights)
-        # (Legs are their edges of the cover: no second colour added to a plain leg.)
-        widen_leg_spots(by_segment, heights)
-        shade_gradient(by_segment, pixels, positions, upper, heights)
-        centre_back_patch(by_segment, positions, upper, landmarks)
-        highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
-        for seg, c in accent_map(highlights, pixels, positions, upper, landmarks, palette).items():
-            by_segment[seg] = c
-    snap_minor(by_segment, palette, pixels)
-    level = cover_level(palette)
-    states = [
-        # Every segment at full brightness: the strip renders colours true only at 100%.
-        [strip_translate(deep_blue(c)), c["sat"], STRIP_LEVEL, 0]
-        for c in (by_segment.get(seg) or by_segment[min(by_segment, key=lambda v: abs(v - seg))] for seg in range(total))
-    ]
-    shown = [{"place": name, "hue": states[seg][0], "sat": states[seg][1]} for name, seg in sorted((landmarks or {}).items(), key=lambda kv: positions.get(kv[1], 0)) if seg < total]
-    return states, shown
+
+
+def _four_corners(by_segment: dict, quads: dict, positions: dict, heights: dict, upper: set, landmarks: dict) -> None:
+    """Four distinct corners: the desk in four quarters, as the cover's (the run behind the
+    monitor its top half, the run under the desk its bottom half, each leg its side's top corner
+    above and bottom corner below), split at the desk's middle."""
+    centre = (landmarks or {}).get("irblaster")
+    for seg, x in positions.items():
+        left = x < 0.5
+        top = heights[seg] < 0.5 if seg in heights else seg in upper
+        by_segment[seg] = dict(quads[(top, left)])
+    if centre in by_segment and centre in upper:
+        # Behind the TV the split is at its centre (the IR blaster): that segment shades between
+        # the two top corners, so neither side reaches past the middle.
+        a, b = quads[(True, True)], quads[(True, False)]
+        hx = math.cos(math.radians(a["hue"])) + math.cos(math.radians(b["hue"]))
+        hy = math.sin(math.radians(a["hue"])) + math.sin(math.radians(b["hue"]))
+        by_segment[centre] = {"hue": round(math.degrees(math.atan2(hy, hx))) % 360, "sat": 100, "v": 100}
+    LOG.debug("Table light: four corners %s", {k: v["hue"] for k, v in quads.items()})
+
+
+def _arrange(by_segment: dict, palette: list, pixels: list, positions: dict, heights: dict, upper: set,
+             landmarks: dict, spans: dict, cast) -> None:
+    """The usual cover: the colours read from it, then filled, shared and blended across the
+    desk so each of the cover's colours shows where it is seen, and accents at their places."""
+    fill_empty(by_segment, palette, pixels)
+    ensure_colours(by_segment, palette, positions, upper, heights, pixels, landmarks, spans)
+    companion_share(by_segment, palette, positions, upper, heights)
+    share_back(by_segment, palette, positions, upper, {**(landmarks or {}), "_spans": spans or {}})
+    share_under(by_segment, palette, pixels, positions, upper, heights)
+    if cast:
+        # A tinted cover shows only its palette (not the faces' soft orange at its edges).
+        for seg, c in by_segment.items():
+            if c["sat"] > 0 and all(p["sat"] <= 0 or min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])) >= 40 for p in palette):
+                near = min((p for p in palette if p["sat"] > 0), key=lambda p: min(abs(c["hue"] - p["hue"]), 360 - abs(c["hue"] - p["hue"])))
+                by_segment[seg] = {"hue": near["hue"], "sat": near["sat"], "v": 100}
+    blend_back(by_segment, positions, upper, heights)
+    # (Legs are their edges of the cover: no second colour added to a plain leg.)
+    widen_leg_spots(by_segment, heights)
+    shade_gradient(by_segment, pixels, positions, upper, heights)
+    centre_back_patch(by_segment, positions, upper, landmarks)
+    highlights = [c for c in palette if c.get("accent") and c["sat"] > 0]
+    for seg, c in accent_map(highlights, pixels, positions, upper, landmarks, palette).items():
+        by_segment[seg] = c
 
 
 MAP_SWAY = 0.015
