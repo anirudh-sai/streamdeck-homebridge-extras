@@ -1825,6 +1825,7 @@ class AlbumLight:
         self.engine_stamp = stamp or self.engine_stamp
 
     async def step(self, plug_session, table) -> None:
+        """One pass: the glow follows the cover playing, or hands the lights back."""
         self.plug_session = plug_session
         light = table.setup.get("light")
         if not light:
@@ -1836,75 +1837,18 @@ class AlbumLight:
         if st.app_id is None and st.playing:
             # Just connected: the Apple TV names the app after its first update, not in it.
             st._refresh_app()
-        music = _is_apple_music(st.app_id)
-        playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
-        paused_song = getattr(self, "paused_song", None)
-        if paused_song is not None:
-            song = self._song()
-            if song and song != paused_song:
-                self.paused_song = None
-                LOG.info("Table light: album colours back (next song)")
-            else:
-                return
-        held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
-                else "light off" if table.light_on is False else "not playing" if not playing else None)
-        if held != self.held_logged:
-            self.held_logged = held
-            if held:
-                LOG.info("Table light: album colours held (%s; app %s)", held, st.app_id)
-        if not table.album_gate and getattr(table, "album_switch_was", None) is not False:
-            # The look's conditions not met (or the FP2 off state on): nothing at all for the
-            # glow, not even putting lights back (whatever holds the scene sets them).
-            if self.active:
-                self.pause("conditions not met: " + (getattr(table, "gate_why", "") or "the scene look first"))
+        if self._paused_until_next_song():
             return
-        if not table.album_gate or not music or table.light_on is False:
-            self.paused_since = None
-            await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
-            return
-        if not playing:
-            if self.active:
-                if self.paused_since is None:
-                    self.paused_since = now
-                elif now - self.paused_since > ALBUM_HOLD_SECONDS:
-                    self.paused_since = None
-                    await self._hand_back(plug_session, table, "paused")
-            return
-        self.paused_since = None
-        waiting = ("no cover yet" if not st.artwork or not st.artwork_id
-                   else f"light is {table.light_on}" if table.light_on is not True else None)
-        if waiting != self.waiting_logged:
-            self.waiting_logged = waiting
-            if waiting:
-                LOG.info("Table light: album colours waiting (%s)", waiting)
-        if waiting:
+        if not await self._may_glow(plug_session, table, now):
             return
         cover = st.artwork_id
-        if cover != self.cover_seen:
-            self.cover_seen, self.cover_since = cover, now
-        if cover == self.applied and self.active:
-            await self._check_engine(now)
-            await self.pc.watch()
+        if not await self._cover_due(cover, light, now):
             return
-        if now - self.cover_since < ALBUM_SETTLE_SECONDS:
-            self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
-            return
-        if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
-            self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
-            return
-        if light not in self.plugs.lights:
-            return  # just started: the lights not found yet (all of them go together once they are)
         out = await self._render(cover, st.artwork[0], now)
         if out is None:
             return
+        self._log_pinned(out)
         states = out.get("states") or []
-        palette = out.get("palette") or []
-        pinned = out.get("pinned") or []
-        if pinned and pinned != self.pinned_logged:
-            self.pinned_logged = pinned
-            under = out.get("under") or ["?", "?"]
-            LOG.info("Table light: at %s; under the desk h%s s%s",
-                     ", ".join(f"{c['place']} h{c['hue']}" + (f" s{c['sat']}" if "sat" in c else "") for c in pinned), under[0], under[1])
         self.sent_states = states
         if not states:
             self.applied = cover
@@ -1912,81 +1856,184 @@ class AlbumLight:
         self.last_change = now
         extras = self._extras()
         if not self.active:
-            # What every light looks like now, to put back afterwards.
-            self.active_scene = table.album_scene
-            self.saved = {}
-            ids = [light] + [e[0] for e in extras]
-            looks = await asyncio.gather(*(self.plugs.snapshot(plug_session, i) for i in ids), return_exceptions=True)
-            for light_id, look in zip(ids, looks):
-                if isinstance(look, Exception):
-                    LOG.info("Table light: %s look not read: %s", light_id, look)
-                else:
-                    self.saved[light_id] = look
-                if self.saved.get(light_id) is None and light_id in self.kept_dark:
-                    # Off only because the glow turned it off (before a restart): its look then.
-                    self.saved[light_id] = self.kept_dark[light_id]
-                    self.darkened.add(light_id)
-                    self._keep_dark()
-            self.kept_dark = {}
+            await self._save_all_looks(plug_session, table, light, extras)
         else:
-            # A light off when the glow started (or added to the list since), switched on
-            # later: its look now, so the glow takes it in and puts it back afterwards.
-            for light_id in [e[0] for e in extras]:
-                if self.saved.get(light_id) is None and light_id not in self.darkened:
-                    try:
-                        self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
-                    except Exception as exc:
-                        LOG.info("Table light: %s look not read: %s", light_id, exc)
-        decisions = out.get("lights") or {}
+            await self._save_new_looks(plug_session, extras)
+        await self._send(plug_session, table, light, cover, out, extras)
 
-        # Every light at once (the strip and the other lights together), not one after another.
-        async def extra(light_id):
-            name = self.plugs.lights.get(light_id, {}).get("name", light_id)
-            if self.saved.get(light_id) is None:
-                LOG.info("Table light: %s left alone (it was off)", name)
-                return  # it was off: left alone
-            d = decisions.get(str(name).lower())
-            if not d:
-                return
-            if "off" in d:
-                if light_id not in self.darkened:
-                    try:
-                        await self.plugs.set_light_on(plug_session, light_id, False)
-                        self.darkened.add(light_id)
-                        self._keep_dark()
-                        LOG.info("Table light: %s off (%s)", name, d["off"])
-                    except Exception as exc:
-                        LOG.info("Table light: %s not turned off: %s", name, exc)
-                return
-            try:
-                if light_id in self.darkened:
-                    await self.plugs.set_light_on(plug_session, light_id, True)
-                    self.darkened.discard(light_id)
-                    self._keep_dark()
-                done = await self.plugs.set_colour(plug_session, light_id, int(d["hue"]), int(d["sat"]), int(d["brightness"]))
-                LOG.info("Table light: %s %s", name, f"h{d['hue']} s{d['sat']}" if done else "off, not set")
-            except Exception as exc:
-                LOG.info("Table light: %s colour not set: %s", name, exc)
+    def _paused_until_next_song(self) -> bool:
+        """Switched off from outside: the glow waits for the next song."""
+        paused_song = getattr(self, "paused_song", None)
+        if paused_song is None:
+            return False
+        song = self._song()
+        if song and song != paused_song:
+            self.paused_song = None
+            LOG.info("Table light: album colours back (next song)")
+            return False
+        return True
+
+    async def _may_glow(self, plug_session, table, now) -> bool:
+        """Whether the glow may show this cover now; when not, the lights handed back (or the
+        glow paused) as the reason calls for."""
+        st = self.np
+        music = _is_apple_music(st.app_id)
+        playing = bool(st.playing and st.playing.device_state == DeviceState.Playing)
+        self._log_held(table, music, playing)
+        if not table.album_gate and getattr(table, "album_switch_was", None) is not False:
+            # The look's conditions not met (or the FP2 off state on): nothing at all for the
+            # glow, not even putting lights back (whatever holds the scene sets them).
+            if self.active:
+                self.pause("conditions not met: " + (getattr(table, "gate_why", "") or "the scene look first"))
+            return False
+        if not table.album_gate or not music or table.light_on is False:
+            self.paused_since = None
+            await self._hand_back(plug_session, table, "conditions" if not table.album_gate else "not Apple Music" if not music else "light off")
+            return False
+        if not playing:
+            await self._paused_hold(plug_session, table, now)
+            return False
+        self.paused_since = None
+        return not self._waiting(table)
+
+    def _log_held(self, table, music: bool, playing: bool) -> None:
+        held = ((f"conditions: {getattr(table, 'gate_why', '') or 'the scene look first'}") if not table.album_gate else "not Apple Music" if not music
+                else "light off" if table.light_on is False else "not playing" if not playing else None)
+        if held != self.held_logged:
+            self.held_logged = held
+            if held:
+                LOG.info("Table light: album colours held (%s; app %s)", held, self.np.app_id)
+
+    async def _paused_hold(self, plug_session, table, now) -> None:
+        """Paused: the album colours stay a while, then the scene's look."""
+        if self.active:
+            if self.paused_since is None:
+                self.paused_since = now
+            elif now - self.paused_since > ALBUM_HOLD_SECONDS:
+                self.paused_since = None
+                await self._hand_back(plug_session, table, "paused")
+
+    def _waiting(self, table):
+        """What the glow waits for (a cover, the light's state), logged once; None: nothing."""
+        st = self.np
+        waiting = ("no cover yet" if not st.artwork or not st.artwork_id
+                   else f"light is {table.light_on}" if table.light_on is not True else None)
+        if waiting != self.waiting_logged:
+            self.waiting_logged = waiting
+            if waiting:
+                LOG.info("Table light: album colours waiting (%s)", waiting)
+        return waiting
+
+    async def _cover_due(self, cover, light, now) -> bool:
+        """Whether to draw this cover now: a new one that has stayed a moment, not too soon after
+        the last change. The cover already showing: the engine and the PC watched instead."""
+        if cover != self.cover_seen:
+            self.cover_seen, self.cover_since = cover, now
+        if cover == self.applied and self.active:
+            await self._check_engine(now)
+            await self.pc.watch()
+            return False
+        if now - self.cover_since < ALBUM_SETTLE_SECONDS:
+            self.wake_at = self.cover_since + ALBUM_SETTLE_SECONDS
+            return False
+        if now - self.last_change < ALBUM_MIN_GAP_SECONDS:
+            self.wake_at = self.last_change + ALBUM_MIN_GAP_SECONDS
+            return False
+        return light in self.plugs.lights  # just started: the lights not found yet (all of them go together once they are)
+
+    def _log_pinned(self, out) -> None:
+        pinned = out.get("pinned") or []
+        if pinned and pinned != self.pinned_logged:
+            self.pinned_logged = pinned
+            under = out.get("under") or ["?", "?"]
+            LOG.info("Table light: at %s; under the desk h%s s%s",
+                     ", ".join(f"{c['place']} h{c['hue']}" + (f" s{c['sat']}" if "sat" in c else "") for c in pinned), under[0], under[1])
+
+    async def _save_all_looks(self, plug_session, table, light, extras) -> None:
+        """The glow starting: what every light looks like now, to put back afterwards."""
+        self.active_scene = table.album_scene
+        self.saved = {}
+        ids = [light] + [e[0] for e in extras]
+        looks = await asyncio.gather(*(self.plugs.snapshot(plug_session, i) for i in ids), return_exceptions=True)
+        for light_id, look in zip(ids, looks):
+            if isinstance(look, Exception):
+                LOG.info("Table light: %s look not read: %s", light_id, look)
+            else:
+                self.saved[light_id] = look
+            if self.saved.get(light_id) is None and light_id in self.kept_dark:
+                # Off only because the glow turned it off (before a restart): its look then.
+                self.saved[light_id] = self.kept_dark[light_id]
+                self.darkened.add(light_id)
+                self._keep_dark()
+        self.kept_dark = {}
+
+    async def _save_new_looks(self, plug_session, extras) -> None:
+        """A light off when the glow started (or added to the list since), switched on later:
+        its look now, so the glow takes it in and puts it back afterwards."""
+        for light_id in [e[0] for e in extras]:
+            if self.saved.get(light_id) is None and light_id not in self.darkened:
+                try:
+                    self.saved[light_id] = await self.plugs.snapshot(plug_session, light_id)
+                except Exception as exc:
+                    LOG.info("Table light: %s look not read: %s", light_id, exc)
+
+    async def _send(self, plug_session, table, light, cover, out, extras) -> None:
+        """Every light at once (the strip, the PC and the other lights together), not one after
+        another."""
+        decisions = out.get("lights") or {}
 
         async def pc():
             await self.pc.show(decisions.get(self.pc.name()), out.get("pc"))
 
-        async def strip():
-            try:
-                if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
-                    self.active = True
-                    self.applied = cover
-                    LOG.info(
-                        "Table light: album glow, %d colours across the strip; cover colours %s",
-                        len({(st_[0], st_[1]) for st_ in states}),
-                        ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
-                    )
-            except Exception as exc:
-                LOG.warning("Table light: album colours failed: %s", exc)
-
         started = time.monotonic()
-        await asyncio.gather(strip(), pc(), *(extra(e[0]) for e in extras))
+        await asyncio.gather(self._glow_strip(plug_session, table, light, cover, out), pc(),
+                             *(self._glow_extra(plug_session, e[0], decisions) for e in extras))
         LOG.info("Table light: glow sent to %d lights in %.1f s", 1 + len(extras), time.monotonic() - started)
+
+    async def _glow_strip(self, plug_session, table, light, cover, out) -> None:
+        states = out.get("states") or []
+        palette = out.get("palette") or []
+        try:
+            if await self.plugs.apply_segments(plug_session, light, self._rule(light, table.album_scene, states, "Album")):
+                self.active = True
+                self.applied = cover
+                LOG.info(
+                    "Table light: album glow, %d colours across the strip; cover colours %s",
+                    len({(st_[0], st_[1]) for st_ in states}),
+                    ", ".join(f"h{c['hue']} s{c['sat']} {round(c['weight'] * 100)}%" for c in sorted(palette, key=lambda c: c["x"])),
+                )
+        except Exception as exc:
+            LOG.warning("Table light: album colours failed: %s", exc)
+
+    async def _glow_extra(self, plug_session, light_id, decisions) -> None:
+        """One of the other lights: the engine's colour for it, off for a dark cover, or left
+        alone (it was off when the glow started)."""
+        name = self.plugs.lights.get(light_id, {}).get("name", light_id)
+        if self.saved.get(light_id) is None:
+            LOG.info("Table light: %s left alone (it was off)", name)
+            return  # it was off: left alone
+        d = decisions.get(str(name).lower())
+        if not d:
+            return
+        if "off" in d:
+            if light_id not in self.darkened:
+                try:
+                    await self.plugs.set_light_on(plug_session, light_id, False)
+                    self.darkened.add(light_id)
+                    self._keep_dark()
+                    LOG.info("Table light: %s off (%s)", name, d["off"])
+                except Exception as exc:
+                    LOG.info("Table light: %s not turned off: %s", name, exc)
+            return
+        try:
+            if light_id in self.darkened:
+                await self.plugs.set_light_on(plug_session, light_id, True)
+                self.darkened.discard(light_id)
+                self._keep_dark()
+            done = await self.plugs.set_colour(plug_session, light_id, int(d["hue"]), int(d["sat"]), int(d["brightness"]))
+            LOG.info("Table light: %s %s", name, f"h{d['hue']} s{d['sat']}" if done else "off, not set")
+        except Exception as exc:
+            LOG.info("Table light: %s colour not set: %s", name, exc)
 
 
 # Direct plug readings --------------------------------------------------------
