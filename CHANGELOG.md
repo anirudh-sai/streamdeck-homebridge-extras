@@ -3,6 +3,7 @@
 ## [1.50.12.0] - 2026-12-10
 
 - Purifier dial: no page dots; PM2.5 and PM10 side by side and larger; the Night and Monitor chips larger, easier to read at a glance
+- Smart Panels: no PM10 key beside the purifier dial (the dial shows PM10 now); the key goes to another reading
 
 ## [1.50.11.0] - 2026-12-10
 
