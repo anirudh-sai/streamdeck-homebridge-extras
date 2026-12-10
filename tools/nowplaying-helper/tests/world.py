@@ -257,6 +257,7 @@ class World:
         self.tmp = tempfile.TemporaryDirectory()
         self.folder = Path(self.tmp.name)
         self.down_bridges = set()
+        self.unreadable = set()  # lights whose look cannot be read (snapshot fails)
         self.hap = FakeHap(self)
         self.session = FakeSession(self)
         self.np = FakeNowPlaying()
@@ -357,6 +358,15 @@ class World:
         for key, fake in self.lights.items():
             self.plugs.lights[key] = {"name": fake.name, "model": fake.model, "plug": fake}
         self.plugs.devices["tapo:pc"] = {"name": "PC main", "kind": "Tapo", "model": "P110", "plug": self.pc_plug}
+        snapshot = self.plugs.snapshot
+
+        async def snapshot_or_fail(session, light_id):
+            if light_id in self.unreadable:
+                self.trace.add("snapshot-fails", light_id)
+                raise nph.PlugError("look not readable")
+            return await snapshot(session, light_id)
+
+        self.plugs.snapshot = snapshot_or_fail
         self.table = nph.TableAuto(args, self.hap, self.plugs)
         self.album = nph.AlbumLight(args, self.plugs, self.np)
         self.table.album = self.album

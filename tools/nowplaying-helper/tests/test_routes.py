@@ -59,6 +59,8 @@ class FakePlugs:
 
     async def scan(self, session):
         self.scans += 1
+        if getattr(self, "scan_fails", False):
+            raise OSError("network down")
 
     async def scan_loop(self, session):
         await asyncio.Event().wait()
@@ -70,6 +72,8 @@ class FakePlugs:
         return {"lights": [{"id": "tapo:l", "name": "Lamp", "model": "L530"}], "looks": {"tapo:l": ["warm"]}}
 
     async def sensors(self, session, fresh):
+        if getattr(self, "sensors_crash", False):
+            raise RuntimeError("hub crashed")
         if fresh:
             raise nph.PlugError("Tapo hub unreachable")
         return {"sensors": [], "hubs": 1, "scannedAt": self.scanned_at}
@@ -86,11 +90,17 @@ class FakePlugs:
             raise KeyError(light_id)
         if light_id == "off":
             raise nph.PlugError("the light is off: turn it on with the look first")
+        if light_id == "broken":
+            raise OSError("timeout")
         return {}
 
     async def apply_look(self, session, light_id, look):
         if look == "missing":
             raise KeyError(look)
+        if light_id == "refused":
+            raise nph.PlugError("light refused the rule")
+        if light_id == "broken":
+            raise OSError("timeout")
         return light_id != "off"
 
 
@@ -127,9 +137,15 @@ class FakeTv:
     async def switch_input(self, value):
         if value == "bad":
             raise nph.PlugError("No such input on the TV")
+        if value == "crash":
+            raise OSError("socket closed")
         self.calls.append(["input", value])
 
     async def set_volume(self, level):
+        if level == 99:
+            raise OSError("socket closed")
+        if level == 98:
+            raise nph.PlugError("TV off or not connected")
         self.calls.append(["volume", level])
 
     async def run(self, session):
@@ -141,13 +157,14 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {}
         self.tv = FakeTv()
+        self.tvs = [self.tv]
 
         async def never(*a, **k):
             await asyncio.Event().wait()
 
         for name, value in (("HapReader", FakeHapReader), ("PowerDevices", FakePlugs), ("TableAuto", FakeTable),
                             ("AlbumLight", lambda *a: None), ("SupplySpot", lambda *a: None),
-                            ("lg_tvs", lambda args: [self.tv]), ("connect_loop", never)):
+                            ("lg_tvs", lambda args: list(self.tvs)), ("connect_loop", never)):
             self.saved[name] = getattr(nph, name)
             setattr(nph, name, value)
         self.calls = []
@@ -326,6 +343,46 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.client = await self.start(self.args)
         body = await (await self.client.post("/smart/sync", json={})).json()
         self.assertEqual(body["times"]["supply"]["since"], 61000)
+
+
+    async def test_failures(self):
+        FakePlugs.instance.scan_fails = True
+        resp = await self.client.get("/power/devices?rescan=1")
+        self.assertEqual(resp.status, 200)  # the last listing, the scan failure logged
+        FakePlugs.instance.sensors_crash = True
+        resp = await self.client.get("/sensors")
+        self.assertEqual((resp.status, await resp.text()), (502, "Hub unreachable"))
+        for path, status, text in (("/lights/learn?light=broken&look=x", 502, "Light unreachable"),
+                                   ("/lights/apply?light=refused&look=x", 502, "light refused the rule"),
+                                   ("/lights/apply?light=broken&look=x", 502, "Light unreachable"),
+                                   ("/tv/input?tv=tv1&input=crash", 502, "TV did not take the command"),
+                                   ("/tv/volume?tv=tv1&level=99", 502, "TV did not take the command"),
+                                   ("/tv/volume?tv=tv1&level=98", 409, "TV off or not connected")):
+            resp = await self.client.post(path)
+            self.assertEqual((resp.status, await resp.text()), (status, text), path)
+
+    async def test_no_tv(self):
+        await self.client.close()
+        self.tvs = []
+        self.client = await self.start(self.args)
+        for path in ("/tv/input?input=HDMI_1", "/tv/volume?level=3"):
+            resp = await self.client.post(path)
+            self.assertEqual((resp.status, await resp.text()), (404, "No LG TV"), path)
+        self.assertEqual((await (await self.client.get("/tv")).json())["tvs"], [])
+        body = await (await self.client.get("/nowplaying")).json()
+        self.assertEqual(body, {"connected": False, "helperVersion": nph.HELPER_VERSION})
+
+    async def test_light_auto_from_another_mac_ignored(self):
+        saved = nph.ipaddress
+        nph.ipaddress = types.SimpleNamespace(ip_address=lambda remote: types.SimpleNamespace(is_loopback=False))
+        try:
+            for _ in range(2):
+                resp = await self.client.post("/lights/auto", json={"light": "tapo:other"})
+                self.assertEqual(resp.status, 204)
+        finally:
+            nph.ipaddress = saved
+        self.assertEqual(FakeTable.instance.configured, [])
+        self.assertEqual(len(FakeTable.instance.ignored), 1)
 
 
 class QuietLog(unittest.TestCase):

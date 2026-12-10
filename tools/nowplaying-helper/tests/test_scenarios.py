@@ -13,6 +13,11 @@ import unittest
 from pathlib import Path
 
 import world as w
+from _load import nph
+
+
+def nph_error(text):
+    return nph.PlugError(text)
 
 GOLDEN = Path(__file__).resolve().parent / "golden"
 RECORD = os.environ.get("NPH_RECORD") == "1"
@@ -21,8 +26,10 @@ RECORD = os.environ.get("NPH_RECORD") == "1"
 class Scenario(unittest.IsolatedAsyncioTestCase):
     maxDiff = None
 
-    async def run_world(self, name: str, script, **options):
+    async def run_world(self, name: str, script, prepare=None, **options):
         world = w.World(**options)
+        if prepare:
+            prepare(world)  # before the helper's objects start (files they read at start)
         await world.start()
         try:
             await script(world)
@@ -120,6 +127,49 @@ class Scenario(unittest.IsolatedAsyncioTestCase):
             await x.ticks(4, label="next song: glow back")
 
         await self.run_world("glow_outside_switch_off", script)
+
+    async def test_glow_lights_off_unreadable_and_failing(self):
+        async def script(x):
+            x.glow("cover-a", 200)
+            x.glow("cover-b", 20)
+            x.glow("cover-c", 120)
+            x.light_switched("wall unit", False)
+            x.np.play("Song A", "cover-a")
+            await x.ticks(3, label="glow starts with the wall unit off: left alone")
+            x.light_switched("wall unit", True)
+            x.unreadable.add(w.WALL)
+            x.np.play("Song B", "cover-b")
+            await x.ticks(3, label="wall unit on, its look not readable: still left alone")
+            x.unreadable.clear()
+            x.np.play("Song C", "cover-c")
+            await x.ticks(3, label="look readable: taken in")
+            x.np.play("Song A", "cover-a")
+            await x.tick(0.5, label="quick skips: settle and gap")
+            x.np.play("Song B", "cover-b")
+            await x.ticks(5, seconds=0.5)
+            x.lights[w.TABLE].fail = nph_error("strip not answering")
+            x.np.play("Song C", "cover-c")
+            await x.ticks(3, label="the strip fails once")
+            await x.ticks(2, label="tried again")
+
+        await self.run_world("glow_lights_off_unreadable_failing", script)
+
+    async def test_glow_dark_kept_over_restart(self):
+        def prepare(x):
+            look = {"hap": {"hue": 30, "sat": 80, "bri": 100}}
+            (x.folder / "album-darkened.json").write_text(json.dumps({"looks": {w.FOOT: look, w.WALL: look}}))
+            x.light_switched("smart light strip", False)
+            x.light_switched("wall unit", False)
+
+        async def script(x):
+            x.glow("bright", 120)
+            x.np.play("Green", "bright")
+            await x.ticks(3, label="restarted mid dark cover: lights put on with the glow")
+            x.trace.add("file", (x.folder / "album-darkened.json").exists())
+            x.np.pause()
+            await x.ticks(5, seconds=10, label="paused: looks from before")
+
+        await self.run_world("glow_dark_kept_over_restart", script, prepare=prepare)
 
     async def test_test_pattern(self):
         async def script(x):

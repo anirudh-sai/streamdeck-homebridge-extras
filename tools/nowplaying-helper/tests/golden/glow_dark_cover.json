@@ -608,6 +608,13 @@
   "file",
   {
    "looks": {
+    "tapo:foot": {
+     "hap": {
+      "hue": 30,
+      "sat": 80,
+      "bri": 100
+     }
+    },
     "tapo:wall": {
      "hap": {
       "hue": 30,
@@ -616,13 +623,6 @@
      }
     },
     "tapo:front": {
-     "hap": {
-      "hue": 30,
-      "sat": 80,
-      "bri": 100
-     }
-    },
-    "tapo:foot": {
      "hap": {
       "hue": 30,
       "sat": 80,
