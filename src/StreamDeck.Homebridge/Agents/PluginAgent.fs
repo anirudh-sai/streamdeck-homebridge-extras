@@ -4614,7 +4614,7 @@ let private outageWatch(state: PluginInnerState) =
         let plugStates() =
             let one(id, name) =
                 let _, kind, took, _ = readOf id
-                $"{name} {kind} {took:F1}s"
+                $"{name} {kind} {round(took * 10.0) / 10.0}s"
 
             let p = power |> Array.map one |> String.concat ", "
             let i = inverter |> Array.map one |> String.concat ", "
