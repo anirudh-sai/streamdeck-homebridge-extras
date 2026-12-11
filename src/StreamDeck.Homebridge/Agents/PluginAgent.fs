@@ -4578,16 +4578,9 @@ let private outageWatch(state: PluginInnerState) =
                 started, (if took >= outageSlowSeconds then "hung" else "waiting"), took, now
             | true, started ->
                 match energyResults.TryGetValue key with
-                // The helper starting up (or not reached) says nothing about the plug.
+                // The helper starting up (still looking for plugs) or not reached says nothing about the plug; a plug it cannot find counts as not answering.
                 | true, (Energy.HelperOffline e, finished) when
-                    [
-                        "still looking"
-                        "not found by the helper"
-                        "Helper offline"
-                        "login"
-                        "too old"
-                        "helper URL"
-                    ]
+                    [ "still looking"; "Helper offline"; "login"; "too old"; "helper URL" ]
                     |> List.exists(fun t -> e.Contains t)
                     ->
                     started, "unknown", (finished - started).TotalSeconds, finished
