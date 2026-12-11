@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.14.0] - 2026-12-11
+
+- Outage watch: a helper that stalls for a moment (every plug read slow) no longer turns Power off; an Inverter Circuit plug must answer quickly while the Power Circuit plugs do not
+
 ## [1.50.13.0] - 2026-12-11
 
 - Smart Panels: a motion or an opened door shows on one dial only; the scene dial stays on the scene while a sensors dial is on the strip

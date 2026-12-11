@@ -4606,7 +4606,36 @@ let private outageWatch(state: PluginInnerState) =
 
         let downs = power |> Array.filter(fst >> down)
         let answered = power |> Array.filter(fst >> answering)
-        let inverterUp = inverter |> Array.exists(fst >> answering)
+
+        // Since when the plugs not answering have been asked (their reads' start).
+        let downSince =
+            downs
+            |> Array.choose(fun (id, _) ->
+                match energyStarted.TryGetValue(keyOf id) with
+                | true, at -> Some at
+                | _ -> None)
+            |> Array.fold max DateTime.MinValue
+
+        // An Inverter Circuit plug answered quickly (within outageSlowSeconds) in a read that
+        // finished after those reads started: the helper and the Wi-Fi are fine, so the Power
+        // Circuit plugs are really gone. A helper that stalls slows every read, inverter ones too.
+        let inverterUp =
+            inverter
+            |> Array.exists(fun (id, _) ->
+                let key = keyOf id
+
+                not(energyInFlight.Contains key)
+                && (match energyResults.TryGetValue key, energyStarted.TryGetValue key with
+                    | (true, ((Energy.Readings _ | Energy.NoReadings), finished)), (true, started) ->
+                        finished > downSince
+                        && (finished - started).TotalSeconds < outageSlowSeconds
+                    | _ -> false))
+
+        // Waiting for such an answer: looked at again soon.
+        if downs.Length >= 2 && not inverterUp && not outageCheckPending then
+            outageCheckPending <- true
+            scheduleTimer.Value "" "outage" 500
+
         let enabled = SceneStatus.isOn state.characteristics cfg.OutageWatchId <> Some false
         let supply = SceneStatus.isOn state.characteristics cfg.SupplyId
 
@@ -4632,7 +4661,7 @@ let private outageWatch(state: PluginInnerState) =
 
             if downs.Length >= 2 && not inverterUp then
                 log
-                    $"Outage watch: {names downs} and the Inverter Circuit plugs not answering (Wi-Fi?) -> Power left on"
+                    $"Outage watch: {names downs} not answering, no quick answer from an Inverter Circuit plug yet (helper or Wi-Fi slow?) -> Power left on"
             else
                 log
                     $"Outage watch: watching {power.Length} Power Circuit plugs ({names power}), {inverter.Length} on the Inverter Circuit"
