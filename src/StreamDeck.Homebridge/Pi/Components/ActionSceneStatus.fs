@@ -408,8 +408,10 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
 
     switchSelect all "Power" cfg.SupplyId (fun id -> change { cfg with SupplyId = id })
     switchSelect all "Bedroom off" cfg.BedroomOffId (fun id -> change { cfg with BedroomOffId = id })
+    switchSelect all "Outage watch" cfg.OutageWatchId (fun id -> change { cfg with OutageWatchId = id })
 
-    hint "Power: on with mains power, off during a power cut. Bedroom off: on while the bedroom lights are off."
+    hint
+        "Power: on with mains power, off during a power cut. Bedroom off: on while the bedroom lights are off. Outage watch (temporary): the Stream Deck on the Homebridge Mac turns Power off when 2 or more Power Circuit plugs stop answering (an Inverter Circuit plug still answering), and back on once they answer again for 18 s; off stops it, none picked: on."
 
     heading "Sleep and wake-up"
 

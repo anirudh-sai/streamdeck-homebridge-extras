@@ -2307,6 +2307,10 @@ let private energyResults =
 
 let private energyInFlight = System.Collections.Generic.HashSet<string>()
 
+/// When each read in energyInFlight started (the outage watch counts a slow one as no answer).
+let private energyStarted =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
 // Sensors (Tapo hub): the helper's /sensors answer per helper URL, fetched the same way.
 /// Sensors actions showing the motion panel (a tap switches).
 let private sensorMotionPanel = System.Collections.Generic.HashSet<string>()
@@ -3479,6 +3483,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
                     if stale && not(energyInFlight.Contains key) then
                         energyInFlight.Add key |> ignore
+                        energyStarted[key] <- DateTime.Now
 
                         let query = if fresh.Contains context then query + "&fresh=1" else query
 
@@ -3551,6 +3556,7 @@ let renderEnergyWith (fresh: Set<string>) (state: PluginInnerState) =
 
                         if stale && url <> "" && not(energyInFlight.Contains key) then
                             energyInFlight.Add key |> ignore
+                            energyStarted[key] <- DateTime.Now
                             let wantFresh = fresh.Contains context
 
                             async {
@@ -4479,6 +4485,190 @@ let private smartTotalsPlugs() =
     |> Seq.distinct
     |> Array.ofSeq
 
+// Outage watch (temporary, in place of the phone's automation) -------------------------------
+// On the Homebridge Mac only: Power goes off once 2 or more Power Circuit plugs stop answering
+// (with an Inverter Circuit plug still answering, so a Wi-Fi fault is not a power cut), and back
+// on once they answer again for outageBackSeconds, if the watch turned it off. Uses the plug
+// reads that show the watts (every poll interval); a read with no answer after
+// outageSlowSeconds counts as not answering. The Scene Controller's "Outage watch" switch off
+// stops it (none picked: on).
+
+let private outageSlowSeconds = 2.0
+let private outageBackSeconds = 18.0
+let private outageKey = "streamdeck-homebridge.outageOff"
+
+[<Emit("(function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } })($0)")>]
+let private outageLoad(key: string) : string = jsNative
+
+[<Emit("(function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} })($0, $1)")>]
+let private outageSave (key: string) (value: string) : unit = jsNative
+
+/// Power turned off by the watch (kept over a restart): only then does it turn it back on.
+let mutable private outageOff = outageLoad outageKey = "1"
+/// Since when the Power Circuit plugs answer again (the watch's Power off).
+let mutable private outageBackSince: DateTime option = None
+let mutable private outageNote = ""
+let mutable private outageCheckPending = false
+
+/// The plugs in the circuit total of this kind ("power" or "inverter").
+let private circuitPlugs(kind: string) =
+    smartSources
+    |> Seq.filter(fun (KeyValue(key, _)) -> key.StartsWith(kind + ":"))
+    |> Seq.collect(fun (KeyValue(_, (_, settings))) ->
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.bind(fun s -> s.PowerDeviceList)
+        |> Option.defaultValue [||])
+    |> Seq.map(fun plug -> plug.Id, plug.Name)
+    |> Seq.distinctBy fst
+    |> Array.ofSeq
+
+/// The helper on this Mac (the plugin on the Homebridge Mac reaches it at 127.0.0.1).
+let private outageHelperLocal(url: string) =
+    let u = url.ToLower()
+    u.Contains "127.0.0.1" || u.Contains "localhost"
+
+/// One look: starts the circuit plug reads that are due, then turns Power off or back on.
+let private outageWatch(state: PluginInnerState) =
+    let meterUrl = Domain.helperBase state.globals Domain.emptyActionSetting
+
+    match sharedScene state with
+    | Some cfg when meterUrl <> "" && outageHelperLocal meterUrl && cfg.SupplyId.IsSome ->
+        let now = DateTime.Now
+        let power = circuitPlugs "power"
+        let inverter = circuitPlugs "inverter"
+        let all = Array.append power inverter
+
+        let queryOf id =
+            $"device={Uri.EscapeDataString id}"
+
+        let keyOf id =
+            $"{meterUrl}|{queryOf id}"
+
+        let maxAge = max 1.0 (float state.updateInterval - 0.5)
+
+        // The reads due (the Smart Panel's and the Energy keys' reads land in the same place).
+        for id, _ in all do
+            let key = keyOf id
+
+            let stale =
+                match energyResults.TryGetValue key with
+                | true, (_, at) -> (now - at).TotalSeconds >= maxAge
+                | _ -> true
+
+            if stale && not(energyInFlight.Contains key) then
+                energyInFlight.Add key |> ignore
+                energyStarted[key] <- now
+
+                async {
+                    let! result = Energy.fetchPower meterUrl (queryOf id)
+                    energyResults[key] <- (result, DateTime.Now)
+                    energyInFlight.Remove key |> ignore
+                }
+                |> Async.StartImmediate
+
+        let slow key =
+            energyInFlight.Contains key
+            && (match energyStarted.TryGetValue key with
+                | true, at -> (now - at).TotalSeconds >= outageSlowSeconds
+                | _ -> false)
+
+        let down id =
+            let key = keyOf id
+
+            slow key
+            || (match energyResults.TryGetValue key with
+                | true, (Energy.HelperOffline _, _) -> true
+                | _ -> false)
+
+        let answering id =
+            let key = keyOf id
+
+            not(slow key)
+            && (match energyResults.TryGetValue key with
+                | true, ((Energy.Readings _ | Energy.NoReadings), _) -> true
+                | _ -> false)
+
+        // A read still waiting: looked at again once it counts as slow.
+        if
+            not outageCheckPending
+            && all |> Array.exists(fun (id, _) -> energyInFlight.Contains(keyOf id))
+        then
+            outageCheckPending <- true
+            scheduleTimer.Value "" "outage" (int(outageSlowSeconds * 1000.0) + 100)
+
+        let log(text: string) =
+            if text <> outageNote then
+                outageNote <- text
+                state.replyAgent.Post <| PluginCommand.LogMessage text
+
+        let names(plugs: (string * string)[]) =
+            plugs |> Array.map snd |> String.concat ", "
+
+        let downs = power |> Array.filter(fst >> down)
+        let answered = power |> Array.filter(fst >> answering)
+        let inverterUp = inverter |> Array.exists(fst >> answering)
+        let enabled = SceneStatus.isOn state.characteristics cfg.OutageWatchId <> Some false
+        let supply = SceneStatus.isOn state.characteristics cfg.SupplyId
+
+        if not enabled then
+            outageBackSince <- None
+            log "Outage watch: off (its switch is off)"
+            state
+        elif supply = Some true && downs.Length >= 2 && inverterUp then
+            outageOff <- true
+            outageSave outageKey "1"
+            outageBackSince <- None
+
+            log
+                $"Outage watch: {downs.Length}/{power.Length} Power Circuit plugs not answering ({names downs}) -> Power off"
+
+            writeAc state "" cfg.SupplyId.Value "On" 0.0
+        elif supply = Some true then
+            if outageOff then
+                outageOff <- false
+                outageSave outageKey ""
+
+            outageBackSince <- None
+
+            if downs.Length >= 2 && not inverterUp then
+                log
+                    $"Outage watch: {names downs} and the Inverter Circuit plugs not answering (Wi-Fi?) -> Power left on"
+            else
+                log
+                    $"Outage watch: watching {power.Length} Power Circuit plugs ({names power}), {inverter.Length} on the Inverter Circuit"
+
+            state
+        elif supply = Some false && outageOff then
+            if downs.Length < 2 && answered.Length >= power.Length - 1 then
+                match outageBackSince with
+                | None ->
+                    outageBackSince <- Some now
+                    log $"Outage watch: Power Circuit plugs answering again, Power back on in {int outageBackSeconds} s"
+                    state
+                | Some since when (now - since).TotalSeconds >= outageBackSeconds ->
+                    outageOff <- false
+                    outageSave outageKey ""
+                    outageBackSince <- None
+                    log "Outage watch: Power Circuit plugs answering -> Power on"
+                    writeAc state "" cfg.SupplyId.Value "On" 1.0
+                | Some _ ->
+                    // Checked again before the next poll if that comes later than the wait.
+                    if not outageCheckPending then
+                        outageCheckPending <- true
+                        scheduleTimer.Value "" "outage" 1000
+
+                    state
+            else
+                if outageBackSince.IsSome then
+                    log $"Outage watch: {names downs} not answering again, Power stays off"
+
+                outageBackSince <- None
+                state
+        else
+            outageBackSince <- None
+            state
+    | _ -> state
+
 /// The total shown on keys: the Inverter Circuit, unless the Power Circuit draws more.
 let mutable private smartTotalKind = "inverter"
 
@@ -5239,6 +5429,7 @@ let private smartLive(state: PluginInnerState) =
 
                 if stale && not(energyInFlight.Contains key) then
                     energyInFlight.Add key |> ignore
+                    energyStarted[key] <- DateTime.Now
 
                     async {
                         let! result = Sensors.fetch url false
@@ -5355,6 +5546,7 @@ let private smartLive(state: PluginInnerState) =
 
             if stale && not(energyInFlight.Contains key) then
                 energyInFlight.Add key |> ignore
+                energyStarted[key] <- DateTime.Now
 
                 async {
                     let! result = Energy.fetchPower meterUrl query
@@ -5429,6 +5621,7 @@ let private smartLive(state: PluginInnerState) =
 
                 if url <> "" && stale && not(energyInFlight.Contains key) then
                     energyInFlight.Add key |> ignore
+                    energyStarted[key] <- DateTime.Now
 
                     async {
                         let! result = Energy.fetchPower url $"device={Uri.EscapeDataString device}"
@@ -8123,6 +8316,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         // Fake action triggered by timer to update buttons state
                         let t0 = DateTime.Now
                         let! state = updateActions(checkTickDelay state)
+                        let state = outageWatch state
                         let t1 = DateTime.Now
 
                         noteSupply state
@@ -8193,6 +8387,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         smartApply state agent.Value.Post
                         return! loop state
                     | PluginEvent.Timer(_, "smartnoop") -> return! loop state
+                    | PluginEvent.Timer(_, "outage") ->
+                        outageCheckPending <- false
+                        let state = outageWatch state
+                        noteSupply state
+                        return! loop state
                     | PluginEvent.WillAppear(event, payload) ->
                         if event.action = Domain.ActionName.SceneController then
                             sceneControllers.Add event.context |> ignore

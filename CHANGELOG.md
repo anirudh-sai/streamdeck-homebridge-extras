@@ -3,6 +3,7 @@
 ## [1.50.13.0] - 2026-12-11
 
 - Smart Panels: a motion or an opened door shows on one dial only; the scene dial stays on the scene while a sensors dial is on the strip
+- Outage watch (temporary, in place of a phone automation): the Stream Deck on the Homebridge Mac turns the Scene Controller's Power switch off once 2 or more Power Circuit plugs stop answering (no answer within 2 s, an Inverter Circuit plug still answering), and back on after they answer again for 18 s, if it turned it off. Uses the plug reads that show the watts; a new "Outage watch" switch in the Scene Controller turns it off (none picked: on)
 
 ## [1.50.12.0] - 2026-12-10
 

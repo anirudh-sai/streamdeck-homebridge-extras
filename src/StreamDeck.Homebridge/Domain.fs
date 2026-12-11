@@ -166,6 +166,8 @@ and SceneConfig = {
     AlbumLightId: string option
     /// Reset with Sleep on: the delay switch turned on first (e.g. Delay1Min).
     DelayId: string option
+    /// Outage watch (temporary): off stops the plugin switching Power from the plugs; none: on.
+    OutageWatchId: string option
 }
 
 let emptyActionSetting = {
@@ -229,6 +231,7 @@ let emptySceneConfig = {
     BlackoutId = None
     DelayId = None
     AlbumLightId = None
+    OutageWatchId = None
 }
 
 module ActionName =
