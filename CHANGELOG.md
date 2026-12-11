@@ -3,6 +3,7 @@
 ## [1.50.14.0] - 2026-12-11
 
 - Outage watch: Power goes off only once every Power Circuit plug stops answering (a failed read, not found by the helper, or no answer for 5 s), with one Inverter Circuit plug still answering; a slow helper or Wi-Fi (healthy plugs sometimes take over 4 s) or one plug failing now and then no longer turns it off. Back on once a Power Circuit plug answers again for 18 s. Each decision logs every circuit plug's latest read
+- Outage watch: the wait before Power goes back on no longer restarts each time a plug read is still on its way, so Power returns 18 s after the plugs do (it took minutes)
 
 ## [1.50.13.0] - 2026-12-11
 

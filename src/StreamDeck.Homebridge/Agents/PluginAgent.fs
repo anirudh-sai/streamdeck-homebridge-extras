@@ -4668,7 +4668,8 @@ let private outageWatch(state: PluginInnerState) =
 
             state
         elif supply = Some false && outageOff then
-            if anyAnswering then
+            // The wait starts once a plug answers and restarts only if every Power Circuit plug goes silent again (a read still in flight is not silence).
+            if anyAnswering || (outageBackSince.IsSome && not allDown) then
                 match outageBackSince with
                 | None ->
                     outageBackSince <- Some now
