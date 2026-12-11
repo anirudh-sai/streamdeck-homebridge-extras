@@ -3315,6 +3315,17 @@ let private sensorWatch
         // Motion: the sensors detecting now, and the latest last motion.
         let motions = mine |> Array.filter(fun s -> s.Kind = "motion")
 
+        // A dial resting on its scene page (the Smart Panel's scene dial) leaves motion and door
+        // news to another Sensors dial on the strip, so it shows once.
+        let otherSensorsDial =
+            sensorChosenPanel context = "scene"
+            && state.energyActions
+               |> Map.exists(fun c a ->
+                   c <> context
+                   && a.IsEncoder
+                   && a.Setting.SensorList.IsSome
+                   && sensorChosenPanel c <> "scene")
+
         if motions.Length > 0 then
             let active =
                 motions
@@ -3337,8 +3348,9 @@ let private sensorWatch
 
                 let wasActive = activeOf before |> set
 
-                (activeOf now |> Array.exists(fun a -> not(wasActive.Contains a)))
-                || latestOf now > latestOf before)
+                not otherSensorsDial
+                && ((activeOf now |> Array.exists(fun a -> not(wasActive.Contains a)))
+                    || latestOf now > latestOf before))
 
         // Doors: the ones open.
         let doors = mine |> Array.filter(fun s -> s.Kind = "contact")
@@ -3359,7 +3371,9 @@ let private sensorWatch
 
             sensorNews context "main" "door" (String.Join(",", opened)) (fun before now ->
                 let was = before.Split ',' |> set
-                now.Split ',' |> Array.exists(fun d -> d <> "" && not(was.Contains d)))
+
+                not otherSensorsDial
+                && now.Split ',' |> Array.exists(fun d -> d <> "" && not(was.Contains d)))
     | None -> ()
 
     // Scene: any switch of the shared setup (scenes, Movie Mode, scene is set, executing,

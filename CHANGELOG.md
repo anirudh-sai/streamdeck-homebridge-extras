@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.13.0] - 2026-12-11
+
+- Smart Panels: a motion or an opened door shows on one dial only; the scene dial stays on the scene while a sensors dial is on the strip
+
 ## [1.50.12.0] - 2026-12-10
 
 - Purifier dial: no page dots; PM2.5 and PM10 side by side and larger; the Night and Monitor chips larger, easier to read at a glance
