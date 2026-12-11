@@ -4616,20 +4616,49 @@ let private outageWatch(state: PluginInnerState) =
                 | _ -> None)
             |> Array.fold max DateTime.MinValue
 
-        // An Inverter Circuit plug answered quickly (within outageSlowSeconds) in a read that
-        // finished after those reads started: the helper and the Wi-Fi are fine, so the Power
-        // Circuit plugs are really gone. A helper that stalls slows every read, inverter ones too.
-        let inverterUp =
-            inverter
-            |> Array.exists(fun (id, _) ->
-                let key = keyOf id
+        // How each plug's latest read went: "fast" (answered within outageSlowSeconds), "slow"
+        // (answered later, or still waiting that long), "waiting" (still waiting, not long yet)
+        // or "failed", and the seconds it took (or has been waiting).
+        let readOf id =
+            let key = keyOf id
 
-                not(energyInFlight.Contains key)
-                && (match energyResults.TryGetValue key, energyStarted.TryGetValue key with
-                    | (true, ((Energy.Readings _ | Energy.NoReadings), finished)), (true, started) ->
-                        finished > downSince
-                        && (finished - started).TotalSeconds < outageSlowSeconds
-                    | _ -> false))
+            match energyStarted.TryGetValue key with
+            | true, started when energyInFlight.Contains key ->
+                let took = (now - started).TotalSeconds
+                started, (if took >= outageSlowSeconds then "slow" else "waiting"), took
+            | true, started ->
+                match energyResults.TryGetValue key with
+                | true, (Energy.HelperOffline _, finished) -> started, "failed", (finished - started).TotalSeconds
+                | true, (_, finished) ->
+                    let took = (finished - started).TotalSeconds
+                    started, (if took < outageSlowSeconds then "fast" else "slow"), took
+                | _ -> started, "waiting", 0.0
+            | _ -> DateTime.MinValue, "none", 0.0
+
+        // The Inverter Circuit plugs asked since the Power Circuit plugs went quiet: in a power cut
+        // they answer quickly (at most one slow), while a helper or Wi-Fi stall slows them all
+        // (each false alarm had 4 or more slow).
+        let inverterReads =
+            inverter
+            |> Array.map(fun (id, name) -> name, readOf id)
+            |> Array.filter(fun (_, (started, _, _)) -> started >= downSince.AddSeconds -0.5)
+
+        let count kind =
+            inverterReads
+            |> Array.filter(fun (_, (_, k, _)) -> k = kind)
+            |> Array.length
+
+        let inverterUp = count "fast" >= 3 && count "slow" + count "failed" <= 1
+
+        // Every circuit plug's latest read, for the log.
+        let plugStates() =
+            let one(id, name) =
+                let _, kind, took = readOf id
+                $"{name} {kind} {took:F1}s"
+
+            let p = power |> Array.map one |> String.concat ", "
+            let i = inverter |> Array.map one |> String.concat ", "
+            $"Power Circuit: {p} | Inverter Circuit: {i}"
 
         // Waiting for such an answer: looked at again soon.
         if downs.Length >= 2 && not inverterUp && not outageCheckPending then
@@ -4649,7 +4678,7 @@ let private outageWatch(state: PluginInnerState) =
             outageBackSince <- None
 
             log
-                $"Outage watch: {downs.Length}/{power.Length} Power Circuit plugs not answering ({names downs}) -> Power off"
+                $"Outage watch: {downs.Length}/{power.Length} Power Circuit plugs not answering ({names downs}) -> Power off. {plugStates()}"
 
             writeAc state "" cfg.SupplyId.Value "On" 0.0
         elif supply = Some true then
@@ -4659,9 +4688,13 @@ let private outageWatch(state: PluginInnerState) =
 
             outageBackSince <- None
 
-            if downs.Length >= 2 && not inverterUp then
+            if
+                downs.Length >= 2
+                && not inverterUp
+                && count "slow" + count "failed" > 1
+            then
                 log
-                    $"Outage watch: {names downs} not answering, no quick answer from an Inverter Circuit plug yet (helper or Wi-Fi slow?) -> Power left on"
+                    $"Outage watch: {names downs} slow, but the Inverter Circuit plugs too (helper or Wi-Fi stall) -> Power left on. {plugStates()}"
             else
                 log
                     $"Outage watch: watching {power.Length} Power Circuit plugs ({names power}), {inverter.Length} on the Inverter Circuit"

@@ -2,7 +2,7 @@
 
 ## [1.50.14.0] - 2026-12-11
 
-- Outage watch: a helper that stalls for a moment (every plug read slow) no longer turns Power off; an Inverter Circuit plug must answer quickly while the Power Circuit plugs do not
+- Outage watch: a helper or Wi-Fi stall (every plug slow for a moment) no longer turns Power off; the Inverter Circuit plugs asked since the Power Circuit plugs went quiet must answer quickly (3 or more, at most one slow). Each decision logs every circuit plug's latest read
 
 ## [1.50.13.0] - 2026-12-11
 
