@@ -4486,14 +4486,15 @@ let private smartTotalsPlugs() =
     |> Array.ofSeq
 
 // Outage watch (temporary, in place of the phone's automation) -------------------------------
-// On the Homebridge Mac only: Power goes off once 2 or more Power Circuit plugs stop answering
-// (with an Inverter Circuit plug still answering, so a Wi-Fi fault is not a power cut), and back
-// on once they answer again for outageBackSeconds, if the watch turned it off. Uses the plug
-// reads that show the watts (every poll interval); a read with no answer after
-// outageSlowSeconds counts as not answering. The Scene Controller's "Outage watch" switch off
-// stops it (none picked: on).
+// On the Homebridge Mac only: Power goes off once every Power Circuit plug stops answering (its
+// read failed, or no answer after outageSlowSeconds) while an Inverter Circuit plug still answers
+// (so a Wi-Fi or helper fault is not a power cut), and back on once a Power Circuit plug answers
+// again for outageBackSeconds, if the watch turned it off. Uses the plug reads that show the
+// watts (every poll interval). Healthy plugs sometimes take up to ~4.5 s, and single reads fail
+// now and then, so neither alone counts. The Scene Controller's "Outage watch" switch off stops it
+// (none picked: on).
 
-let private outageSlowSeconds = 2.0
+let private outageSlowSeconds = 5.0
 let private outageBackSeconds = 18.0
 let private outageKey = "streamdeck-homebridge.outageOff"
 
@@ -4566,104 +4567,84 @@ let private outageWatch(state: PluginInnerState) =
                 }
                 |> Async.StartImmediate
 
-        let slow key =
-            energyInFlight.Contains key
-            && (match energyStarted.TryGetValue key with
-                | true, at -> (now - at).TotalSeconds >= outageSlowSeconds
-                | _ -> false)
-
-        let down id =
-            let key = keyOf id
-
-            slow key
-            || (match energyResults.TryGetValue key with
-                | true, (Energy.HelperOffline _, _) -> true
-                | _ -> false)
-
-        let answering id =
-            let key = keyOf id
-
-            not(slow key)
-            && (match energyResults.TryGetValue key with
-                | true, ((Energy.Readings _ | Energy.NoReadings), _) -> true
-                | _ -> false)
-
-        // A read still waiting: looked at again once it counts as slow.
-        if
-            not outageCheckPending
-            && all |> Array.exists(fun (id, _) -> energyInFlight.Contains(keyOf id))
-        then
-            outageCheckPending <- true
-            scheduleTimer.Value "" "outage" (int(outageSlowSeconds * 1000.0) + 100)
-
-        let log(text: string) =
-            if text <> outageNote then
-                outageNote <- text
-                state.replyAgent.Post <| PluginCommand.LogMessage text
-
-        let names(plugs: (string * string)[]) =
-            plugs |> Array.map snd |> String.concat ", "
-
-        let downs = power |> Array.filter(fst >> down)
-        let answered = power |> Array.filter(fst >> answering)
-
-        // Since when the plugs not answering have been asked (their reads' start).
-        let downSince =
-            downs
-            |> Array.choose(fun (id, _) ->
-                match energyStarted.TryGetValue(keyOf id) with
-                | true, at -> Some at
-                | _ -> None)
-            |> Array.fold max DateTime.MinValue
-
-        // How each plug's latest read went: "fast" (answered within outageSlowSeconds), "slow"
-        // (answered later, or still waiting that long), "waiting" (still waiting, not long yet)
-        // or "failed", and the seconds it took (or has been waiting).
+        // Each plug's latest read: (started, "ok" / "failed" / "hung" / "waiting" / "none", seconds,
+        // finished).
         let readOf id =
             let key = keyOf id
 
             match energyStarted.TryGetValue key with
             | true, started when energyInFlight.Contains key ->
                 let took = (now - started).TotalSeconds
-                started, (if took >= outageSlowSeconds then "slow" else "waiting"), took
+                started, (if took >= outageSlowSeconds then "hung" else "waiting"), took, now
             | true, started ->
                 match energyResults.TryGetValue key with
-                | true, (Energy.HelperOffline _, finished) -> started, "failed", (finished - started).TotalSeconds
-                | true, (_, finished) ->
-                    let took = (finished - started).TotalSeconds
-                    started, (if took < outageSlowSeconds then "fast" else "slow"), took
-                | _ -> started, "waiting", 0.0
-            | _ -> DateTime.MinValue, "none", 0.0
+                // The helper starting up (or not reached) says nothing about the plug.
+                | true, (Energy.HelperOffline e, finished) when
+                    [
+                        "still looking"
+                        "not found by the helper"
+                        "Helper offline"
+                        "login"
+                        "too old"
+                        "helper URL"
+                    ]
+                    |> List.exists(fun t -> e.Contains t)
+                    ->
+                    started, "unknown", (finished - started).TotalSeconds, finished
+                | true, (Energy.HelperOffline _, finished) ->
+                    started, "failed", (finished - started).TotalSeconds, finished
+                | true, (_, finished) -> started, "ok", (finished - started).TotalSeconds, finished
+                | _ -> started, "none", 0.0, now
+            | _ -> DateTime.MinValue, "none", 0.0, now
 
-        // The Inverter Circuit plugs asked since the Power Circuit plugs went quiet: in a power cut
-        // they answer quickly (at most one slow), while a helper or Wi-Fi stall slows them all
-        // (each false alarm had 4 or more slow).
-        let inverterReads =
-            inverter
-            |> Array.map(fun (id, name) -> name, readOf id)
-            |> Array.filter(fun (_, (started, _, _)) -> started >= downSince.AddSeconds -0.5)
+        let kindOf id =
+            let _, kind, _, _ = readOf id
+            kind
 
-        let count kind =
-            inverterReads
-            |> Array.filter(fun (_, (_, k, _)) -> k = kind)
-            |> Array.length
+        let down id =
+            let k = kindOf id
+            k = "failed" || k = "hung"
 
-        let inverterUp = count "fast" >= 3 && count "slow" + count "failed" <= 1
+        // A read still waiting: looked at again once it would count as hung.
+        if
+            not outageCheckPending
+            && all |> Array.exists(fun (id, _) -> energyInFlight.Contains(keyOf id))
+        then
+            outageCheckPending <- true
+            scheduleTimer.Value "" "outage" 1000
 
-        // Every circuit plug's latest read, for the log.
+        let log(text: string) =
+            if text <> outageNote then
+                outageNote <- text
+                state.replyAgent.Post <| PluginCommand.LogMessage text
+
         let plugStates() =
             let one(id, name) =
-                let _, kind, took = readOf id
+                let _, kind, took, _ = readOf id
                 $"{name} {kind} {took:F1}s"
 
             let p = power |> Array.map one |> String.concat ", "
             let i = inverter |> Array.map one |> String.concat ", "
             $"Power Circuit: {p} | Inverter Circuit: {i}"
 
-        // Waiting for such an answer: looked at again soon.
-        if downs.Length >= 2 && not inverterUp && not outageCheckPending then
-            outageCheckPending <- true
-            scheduleTimer.Value "" "outage" 500
+        let allDown = power.Length > 0 && power |> Array.forall(fst >> down)
+        let anyAnswering = power |> Array.exists(fun (id, _) -> kindOf id = "ok")
+
+        // Since when every Power Circuit plug has been silent (the latest of their reads' start).
+        let downSince =
+            power
+            |> Array.map(fun (id, _) ->
+                let started, _, _, _ = readOf id
+                started)
+            |> Array.fold max DateTime.MinValue
+
+        // One Inverter Circuit plug answering in a read that finished after that: the helper and
+        // the Wi-Fi are fine.
+        let inverterUp =
+            inverter
+            |> Array.exists(fun (id, _) ->
+                let _, kind, _, finished = readOf id
+                kind = "ok" && finished > downSince)
 
         let enabled = SceneStatus.isOn state.characteristics cfg.OutageWatchId <> Some false
         let supply = SceneStatus.isOn state.characteristics cfg.SupplyId
@@ -4672,14 +4653,11 @@ let private outageWatch(state: PluginInnerState) =
             outageBackSince <- None
             log "Outage watch: off (its switch is off)"
             state
-        elif supply = Some true && downs.Length >= 2 && inverterUp then
+        elif supply = Some true && allDown && inverterUp then
             outageOff <- true
             outageSave outageKey "1"
             outageBackSince <- None
-
-            log
-                $"Outage watch: {downs.Length}/{power.Length} Power Circuit plugs not answering ({names downs}) -> Power off. {plugStates()}"
-
+            log $"Outage watch: every Power Circuit plug not answering -> Power off. {plugStates()}"
             writeAc state "" cfg.SupplyId.Value "On" 0.0
         elif supply = Some true then
             if outageOff then
@@ -4688,30 +4666,29 @@ let private outageWatch(state: PluginInnerState) =
 
             outageBackSince <- None
 
-            if
-                downs.Length >= 2
-                && not inverterUp
-                && count "slow" + count "failed" > 1
-            then
+            if allDown then
                 log
-                    $"Outage watch: {names downs} slow, but the Inverter Circuit plugs too (helper or Wi-Fi stall) -> Power left on. {plugStates()}"
+                    $"Outage watch: every Power Circuit plug not answering, but no Inverter Circuit plug either (helper or Wi-Fi?) -> Power left on. {plugStates()}"
             else
                 log
-                    $"Outage watch: watching {power.Length} Power Circuit plugs ({names power}), {inverter.Length} on the Inverter Circuit"
+                    $"Outage watch: watching {power.Length} Power Circuit plugs, {inverter.Length} on the Inverter Circuit"
 
             state
         elif supply = Some false && outageOff then
-            if downs.Length < 2 && answered.Length >= power.Length - 1 then
+            if anyAnswering then
                 match outageBackSince with
                 | None ->
                     outageBackSince <- Some now
-                    log $"Outage watch: Power Circuit plugs answering again, Power back on in {int outageBackSeconds} s"
+
+                    log
+                        $"Outage watch: a Power Circuit plug answers again, Power back on in {int outageBackSeconds} s. {plugStates()}"
+
                     state
                 | Some since when (now - since).TotalSeconds >= outageBackSeconds ->
                     outageOff <- false
                     outageSave outageKey ""
                     outageBackSince <- None
-                    log "Outage watch: Power Circuit plugs answering -> Power on"
+                    log $"Outage watch: Power Circuit plugs answering -> Power on. {plugStates()}"
                     writeAc state "" cfg.SupplyId.Value "On" 1.0
                 | Some _ ->
                     // Checked again before the next poll if that comes later than the wait.
@@ -4722,7 +4699,7 @@ let private outageWatch(state: PluginInnerState) =
                     state
             else
                 if outageBackSince.IsSome then
-                    log $"Outage watch: {names downs} not answering again, Power stays off"
+                    log "Outage watch: the Power Circuit plugs silent again, Power stays off"
 
                 outageBackSince <- None
                 state
