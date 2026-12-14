@@ -5860,7 +5860,7 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
                | None -> [])
 
         // The scene status on a dial (or a scene status key): the scene key and Movie Mode only
-        // where space is left. No scene status on the dials: the scene key first, so the scene
+        // where space is left (the scene key never beside a scene dial, see smartAssign). No scene status on the dials: the scene key first, so the scene
         // is always on the page.
         if smartSceneOnDial || smartSceneShown then
             readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes @ controls
@@ -5964,7 +5964,7 @@ let private smartAssign(state: PluginInnerState) =
         // The scene status: the Sensors scene panel, the scene key; the scene dial at rest
         // shows the sensor status.
         | "scenepanel" -> [ "scenestatus" ]
-        // The scene key may sit beside the scene dial (where space is left).
+        // The scene key: never beside the scene dial (see available).
         | "scenekey" -> [ "scenekey"; "scenestatuskey" ]
         | "scene" when isEncoder -> [ "scene"; "scenestatus" ]
         | "scene" -> [ "scenestatus" ]
@@ -6007,6 +6007,8 @@ let private smartAssign(state: PluginInnerState) =
         not(showsOf p.IsEncoder kind |> List.exists shows.Contains)
         && not(deadInCut kind)
         && not(sceneButton kind && noSceneButtons())
+        // The scene key: never beside a scene dial (the strip shows the scene already).
+        && not(kind = "scenekey" && not p.IsEncoder && shows.Contains "scene")
         // The humidity key: not beside a sensors dial, which shows it already (dials are
         // given first, so the dial wins); a plug drawing power takes the key instead.
         && not(kind = "humidity" && shows.Contains "sensorsdial")
