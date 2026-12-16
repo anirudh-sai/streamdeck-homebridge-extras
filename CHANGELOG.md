@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.16.0] - 2026-12-16
+
+- TV Status, Now Playing and Smart Panels: the volume from a picked fan (the Apple TV's volume) no longer drops to 50%. The Apple TV sometimes reports 50 on an app or playback change while the volume heard stays the same; a jump straight to 50 is now ignored, and the strip and the next turn keep the last level until a real change arrives
+
 ## [1.50.15.0] - 2026-12-14
 
 - Smart Panels: no scene key while a dial on the strip shows the scene; the key goes to another reading or control

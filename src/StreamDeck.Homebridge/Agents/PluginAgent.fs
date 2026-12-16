@@ -378,6 +378,35 @@ let mutable private hbPending: Result<StreamDeck.Homebridge.Client.AccessoryDeta
 
 let private postHomebridgeData = ref(fun () -> ())
 
+/// The fans used as a volume ("Volume from" in TV Status and Now Playing: the Apple TV's volume
+/// as a fan), as the readers of the volume note them.
+let private volumeFanIds = System.Collections.Generic.HashSet<string>()
+
+/// Notes a fan as a volume (see keepVolume).
+let private noteVolumeFan(id: string option) =
+    id |> Option.iter(volumeFanIds.Add >> ignore)
+
+/// The Apple TV now and then reports its volume as 50 (on an app or playback change) while the
+/// volume heard has not changed, and reports the real one again at the next press. For a volume
+/// fan a jump straight to 50 from a level more than 3 away is that report: keep the last level,
+/// so the strip and the next turn start from the volume heard.
+let private keepVolume
+    (key: string * string)
+    (incoming: Client.AccessoryServiceCharacteristic)
+    (cached: Client.AccessoryServiceCharacteristic option)
+    =
+    let level(ch: Client.AccessoryServiceCharacteristic) =
+        match ch.value with
+        | Some(:? float as f) -> Some f
+        | _ -> None
+
+    match key, cached with
+    | (id, "RotationSpeed"), Some cached when volumeFanIds.Contains id ->
+        match level incoming, level cached with
+        | Some 50.0, Some last when abs(last - 50.0) > 3.0 -> cached
+        | _ -> incoming
+    | _ -> incoming
+
 let updateAccessories(state: PluginInnerState) =
     async {
         let now = DateTime.Now
@@ -440,7 +469,7 @@ let updateAccessories(state: PluginInnerState) =
                             // A dial was just turned: keep its value until Homebridge reports it.
                             match optimisticUntil.ContainsKey key, state.characteristics |> Map.tryFind key with
                             | true, Some cached -> key, cached
-                            | _ -> key, characteristic))
+                            | _, cached -> key, keepVolume key characteristic cached))
                     |> Map.ofArray
 
                 let serviceNames =
@@ -872,6 +901,8 @@ let renderNowPlayingWith (cached: bool) (state: PluginInnerState) =
             // The volume: a Homebridge fan's rotation speed when one is picked (e.g. the HomePod
             // volume exposed as a fan) and the sound is not on the TV speakers; else the TV's
             // (helper), with a dial turn's estimate for a while.
+            noteVolumeFan action.Setting.AccessoryId
+
             let homebridgeVolume =
                 if tvSpeakers then
                     None
@@ -3997,6 +4028,8 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
 
         // Volume from the Homebridge fan picked for it (RotationSpeed, as Now Playing uses);
         // the TV's own while the sound is on its speakers (eARC off).
+        noteVolumeFan setting.StatusVolumeId
+
         let volume =
             match tv with
             | Some tv when setting.StatusVolumeId.IsSome && TvStatus.onTvSpeakers tv ->
@@ -5221,10 +5254,15 @@ let private smartLive(state: PluginInnerState) =
                 text t.ToneMapping
                 // Last, mute and the volume (Now Playing shows both). With eARC on the TV's volume stays put: the volume fan picked in TV Status
                 // (its rotation speed; else Now Playing's) instead.
-                (let atvVolume =
+                (let volumeFan =
                     tvSetting.StatusVolumeId
                     |> Option.orElse (smartSetting "nowplaying").AccessoryId
-                    |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
+
+                 noteVolumeFan volumeFan
+
+                 let atvVolume =
+                     volumeFan
+                     |> Option.bind(fun id -> Climate.number state.characteristics id "RotationSpeed")
 
                  atvVolume |> Option.iter(fun v -> smartAtvVolume <- string(int v))
 
