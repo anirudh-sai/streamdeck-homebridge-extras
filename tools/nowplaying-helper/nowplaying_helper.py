@@ -101,6 +101,7 @@ import re
 import socket
 import struct
 import time
+import uuid
 import zlib
 from pathlib import Path
 
@@ -115,7 +116,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.69.3"
+HELPER_VERSION = "1.70.0"
 
 # The Apple TV -----------------------------------------------------------------
 
@@ -157,6 +158,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         # to the eARC device, not the TV, so the TV does not know).
         self.atv_volume = None
         self.last_app = None  # (name, bundle id): the last app the Apple TV reported
+        self.youtube = None  # YouTubeCovers: covers for YouTube, which sends none
 
     # Connection ------------------------------------------------------------
 
@@ -246,6 +248,8 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         if playstatus.hash != self.artwork_requested:
             self.artwork_requested = playstatus.hash
             asyncio.ensure_future(self._fetch_artwork(playstatus.hash))
+        elif self.youtube is not None:
+            self.youtube.fill()  # the title may have changed (an ad ending) with the same item
 
     def playstatus_error(self, updater, exception) -> None:
         LOG.warning("Push update error: %s", exception)
@@ -293,6 +297,8 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         else:
             self.artwork = None
             self.artwork_id = None
+            if self.youtube is not None:
+                self.youtube.fill()
 
     async def app_icon(self, session: ClientSession, bundle_id: str, countries):
         """App Store icon for a bundle id, or for the listing that stands in for it.
@@ -3700,6 +3706,321 @@ def lg_tvs(args) -> list:
     return tvs
 
 
+# YouTube covers ---------------------------------------------------------------
+#
+# The YouTube app sends the Apple TV no artwork and no video id. The video id comes from
+# YouTube's "Watch on TV" link (the lounge API, as the phone app and iSponsorBlockTV use it),
+# with a screen paired in iSponsorBlockTV; the cover is then the video's thumbnail. The helper
+# joins as its own remote (its own device id, never the screen's), only while YouTube is the
+# app playing, and never sends a goodbye: a goodbye, or a remote with the screen's id, drops
+# iSponsorBlockTV's link too (seen 2026-12-14).
+
+YOUTUBE_APP = "com.google.ios.youtube"
+LOUNGE_API = "https://www.youtube.com/api/lounge"
+YOUTUBE_REMOTE_NAME = "Stream Deck"
+YOUTUBE_LEAVE_AFTER = 120  # seconds with YouTube not playing before the link is let go
+YOUTUBE_RETRY = 30  # seconds between failed attempts
+YOUTUBE_THUMBNAILS = ("maxresdefault", "mqdefault")  # 1280 x 720, else 320 x 180 (both 16:9)
+YOUTUBE_KEPT = 30  # covers kept in memory
+VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+ISBTV_CONFIG = "~/Library/Application Support/iSponsorBlockTV/config.json"
+
+
+def youtube_screen(path: str, name):
+    """(name, screen id) of a YouTube screen paired in iSponsorBlockTV's config: the one named
+    `name`, or the only one. None (and a log line) otherwise."""
+    try:
+        devices = json.loads(Path(path).expanduser().read_text()).get("devices") or []
+    except FileNotFoundError:
+        LOG.info("YouTube covers off: no iSponsorBlockTV config at %s", path)
+        return None
+    except Exception as exc:
+        LOG.warning("YouTube covers off: %s unreadable: %s", path, exc)
+        return None
+    screens = [(d.get("name") or "", d.get("screen_id")) for d in devices if isinstance(d, dict) and d.get("screen_id")]
+    if name:
+        found = [s for s in screens if s[0] == name]
+        if not found:
+            LOG.warning("YouTube covers off: no screen named %r in %s (screens: %s)", name, path, ", ".join(n for n, _ in screens) or "none")
+        return found[0] if found else None
+    if len(screens) == 1:
+        return screens[0]
+    LOG.info("YouTube covers off: pick a screen with --youtube-screen (screens: %s)", ", ".join(n for n, _ in screens) or "none")
+    return None
+
+
+def same_title(lounge: str, atv: str) -> bool:
+    """The video's title (from YouTube) is what the Apple TV shows: the cover is for this video."""
+    def norm(t):
+        return " ".join((t or "").casefold().split())
+    a, b = norm(lounge), norm(atv)
+    if not a or not b:
+        return False
+    # The Apple TV may cut a long title short.
+    return a == b or (len(b) >= 20 and a.startswith(b))
+
+
+async def lounge_events(lines):
+    """Event batches from the lounge's stream: a length line, then a JSON array."""
+    buf = None
+    async for raw in lines:
+        if buf is None:
+            if raw.strip().isdigit():
+                buf = ""
+            continue
+        buf += raw
+        try:
+            events = json.loads(buf)
+        except ValueError:
+            continue
+        buf = None
+        if isinstance(events, list):
+            yield events
+
+
+async def _as_lines(text: str):
+    for line in text.splitlines(keepends=True):
+        yield line
+
+
+async def _stream_lines(content):
+    while True:
+        line = await content.readline()
+        if not line:
+            return
+        yield line.decode("utf-8", "replace")
+
+
+class YouTubeCovers:
+    """The cover for the YouTube video playing: its thumbnail, by the video id YouTube's TV link
+    reports. Shown only while the Apple TV's title is the video's title (not during an ad, nor
+    for another screen's video), and only when the app sends no artwork of its own."""
+
+    def __init__(self, np: "NowPlaying", screen_name: str, screen_id: str) -> None:
+        self.np = np
+        self.screen_name = screen_name
+        self.screen_id = screen_id
+        # Our own remote id, the same across restarts, never the screen's.
+        self.device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "streamdeck-nowplaying-helper:" + screen_id))
+        self.token = None
+        self.sid = None
+        self.gsession = None
+        self.aid = None
+        self.rid = 0
+        self.video_id = None
+        self.covers = {}  # video id -> (title, (bytes, mimetype)); None: none to be had
+        self.remotes = None  # names of the remotes linked to the screen, last seen
+
+    def youtube_playing(self) -> bool:
+        return self.np.atv is not None and self.np.app_id == YOUTUBE_APP
+
+    # The cover ------------------------------------------------------------------
+
+    def fill(self) -> None:
+        """Puts the video's cover up, or takes it down, as the Apple TV's state now calls for."""
+        st = self.np
+        mine = (st.artwork_id or "").startswith("yt-")
+        if st.artwork is not None and not mine:
+            return  # the app's own cover wins
+        want = None
+        playing = st.playing
+        if self.youtube_playing() and playing is not None:
+            cover = self.covers.get(self.video_id)
+            if cover and same_title(cover[0], playing.title):
+                want = cover[1]
+        new_id = f"yt-{self.video_id}" if want else None
+        if new_id == st.artwork_id:
+            return
+        if want:
+            st.artwork, st.artwork_id = want, new_id
+            st.cover_changed.set()
+            LOG.info("YouTube cover: %s", self.video_id)
+        elif mine:
+            st.artwork, st.artwork_id = None, None
+
+    async def _fetch_cover(self, session, video_id: str) -> None:
+        if video_id in self.covers:
+            return
+        title = image = None
+        try:
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            async with session.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"}) as resp:
+                if resp.status == 200:
+                    title = (await resp.json(content_type=None)).get("title")
+            for name in YOUTUBE_THUMBNAILS:
+                async with session.get(f"https://i.ytimg.com/vi/{video_id}/{name}.jpg") as resp:
+                    if resp.status == 200:
+                        data = await resp.read()
+                        if len(data) > 1000:
+                            image = (data, resp.content_type or "image/jpeg")
+                            break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.info("YouTube cover for %s not fetched: %s", video_id, exc)
+            return  # tried again on the next change
+        if len(self.covers) >= YOUTUBE_KEPT:
+            self.covers.pop(next(iter(self.covers)))
+        if title and image:
+            self.covers[video_id] = (title, image)
+        else:
+            self.covers[video_id] = None
+            LOG.info("YouTube cover for %s: none (%s)", video_id, "no title" if not title else "no thumbnail")
+
+    async def _video(self, session, video_id) -> None:
+        if not (isinstance(video_id, str) and VIDEO_ID.match(video_id)):
+            return
+        if video_id != self.video_id:
+            self.video_id = video_id
+            LOG.info("YouTube playing %s", video_id)
+        await self._fetch_cover(session, video_id)
+        self.fill()
+
+    # The link -------------------------------------------------------------------
+
+    async def _token(self, session) -> None:
+        async with session.post(f"{LOUNGE_API}/pairing/get_lounge_token_batch", data={"screen_ids": self.screen_id}) as resp:
+            resp.raise_for_status()
+            screens = (await resp.json(content_type=None)).get("screens") or []
+        self.token = screens[0].get("loungeToken") if screens else None
+        if not self.token:
+            raise RuntimeError("no lounge token (the screen's pairing may be gone: pair it again in iSponsorBlockTV)")
+
+    def _params(self) -> dict:
+        return {
+            "name": YOUTUBE_REMOTE_NAME,
+            "loungeIdToken": self.token,
+            "SID": self.sid,
+            "AID": self.aid,
+            "gsessionid": self.gsession,
+            "device": "REMOTE_CONTROL",
+            "app": "youtube-desktop",
+            "VER": "8",
+            "v": "2",
+        }
+
+    async def _events(self, session, events) -> None:
+        for event in events:
+            try:
+                event_id, (kind, *args) = event
+            except (TypeError, ValueError):
+                continue
+            self.aid = event_id
+            if kind == "c" and args:
+                self.sid = args[0]
+            elif kind == "S" and args:
+                self.gsession = args[0]
+            elif kind == "nowPlaying" and args and isinstance(args[0], dict):
+                await self._video(session, args[0].get("videoId"))
+            elif kind == "loungeStatus" and args and isinstance(args[0], dict):
+                try:
+                    devices = json.loads(args[0].get("devices") or "[]")
+                    remotes = sorted(d.get("name", "?") for d in devices if d.get("type") != "LOUNGE_SCREEN")
+                except Exception:
+                    remotes = None
+                if remotes != self.remotes:
+                    self.remotes = remotes
+                    LOG.info("YouTube remotes on %s: %s", self.screen_name, ", ".join(remotes or []) or "none")
+            elif kind == "loungeScreenDisconnected":
+                self.sid = None
+
+    async def _bind(self, session) -> bool:
+        body = {
+            "app": "web",
+            "mdx-version": "3",
+            "name": YOUTUBE_REMOTE_NAME,
+            "id": self.device_id,
+            "device": "REMOTE_CONTROL",
+            "capabilities": "que,dsdtr,atp,vsp",
+            "magnaKey": "cloudPairedDevice",
+            "ui": "false",
+            "theme": "cl",
+            "loungeIdToken": self.token,
+        }
+        self.sid = self.gsession = self.aid = None
+        self.rid = 1
+        url = f"{LOUNGE_API}/bc/bind?RID=1&VER=8&CVER=1&auth_failure_option=send_error"
+        async with session.post(url, data=body) as resp:
+            if resp.status == 401:
+                self.token = None
+                return False
+            resp.raise_for_status()
+            text = await resp.text()
+        async for events in lounge_events(_as_lines(text)):
+            await self._events(session, events)
+        return self.sid is not None
+
+    async def _ask_now_playing(self, session) -> None:
+        self.rid += 1
+        params = {k: v for k, v in {**self._params(), "RID": self.rid}.items() if v is not None}
+        async with session.post(f"{LOUNGE_API}/bc/bind", params=params, data={"count": 1, "ofs": self.rid - 1, "req0__sc": "getNowPlaying"}) as resp:
+            await resp.read()
+
+    async def _listen(self, session) -> None:
+        """One long poll of the screen's events, until it ends (YouTube ends it every few minutes)."""
+        params = {k: v for k, v in {**self._params(), "RID": "rpc", "CI": "0", "TYPE": "xmlhttp"}.items() if v is not None}
+        async with session.get(f"{LOUNGE_API}/bc/bind", params=params, timeout=ClientTimeout(total=None, sock_connect=10, sock_read=90)) as resp:
+            if resp.status in (400, 404, 410):
+                self.sid = None  # the session is gone: bind again
+                return
+            if resp.status == 401:
+                self.sid = self.token = None
+                return
+            resp.raise_for_status()
+            async for events in lounge_events(_stream_lines(resp.content)):
+                await self._events(session, events)
+                if self.sid is None:
+                    return
+
+    async def _linked(self, session) -> None:
+        """Linked to the screen while YouTube plays; let go (no goodbye) once it has not for a while."""
+        listen = None
+        gone_since = None
+        try:
+            while True:
+                if self.youtube_playing():
+                    gone_since = None
+                elif gone_since is None:
+                    gone_since = time.monotonic()
+                elif time.monotonic() - gone_since > YOUTUBE_LEAVE_AFTER:
+                    LOG.info("YouTube link to %s let go (YouTube not playing)", self.screen_name)
+                    return
+                if listen is None or listen.done():
+                    if listen is not None:
+                        listen.result()  # its error, if any, ends the link
+                    if self.sid is None:
+                        return
+                    listen = asyncio.create_task(self._listen(session))
+                await asyncio.sleep(2)
+        finally:
+            if listen is not None and not listen.done():
+                listen.cancel()
+            self.sid = None
+
+    async def run(self, session) -> None:
+        LOG.info("YouTube covers: screen %s (as remote %r)", self.screen_name, YOUTUBE_REMOTE_NAME)
+        while True:
+            if not self.youtube_playing():
+                await asyncio.sleep(2)
+                continue
+            try:
+                if self.token is None:
+                    await self._token(session)
+                if not await self._bind(session):
+                    if self.token is None:
+                        continue  # the token expired: a new one at once
+                    raise RuntimeError("the screen did not take the link")
+                LOG.info("YouTube linked to %s", self.screen_name)
+                await self._ask_now_playing(session)
+                await self._linked(session)
+                continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.info("YouTube link to %s: %s", self.screen_name, exc or type(exc).__name__)
+            await asyncio.sleep(YOUTUBE_RETRY)
+
+
 # The HTTP API -----------------------------------------------------------------
 
 
@@ -4099,6 +4420,12 @@ class HelperApi:
         # TVs: long-lived connections, so only connecting is timed (10 s), not the whole session.
         held["tv"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10))
         held["tvs"] = [asyncio.create_task(tv.run(held["tv"])) for tv in self.tvs]
+        # YouTube covers: the long poll has its own timeouts (see YouTubeCovers._listen).
+        config = None if getattr(self.args, "no_youtube", False) else getattr(self.args, "youtube_config", None)
+        screen = youtube_screen(config, getattr(self.args, "youtube_screen", None)) if config else None
+        if screen:
+            self.state.youtube = YouTubeCovers(self.state, *screen)
+            held["youtube"] = asyncio.create_task(self.state.youtube.run(held["session"]))
         if self.tvs:
             LOG.info("LG TVs: %s", ", ".join(f"{tv.name} ({tv.ip})" for tv in self.tvs))
 
@@ -4109,6 +4436,8 @@ class HelperApi:
         held["table"].cancel()
         for task in held.get("tvs", []):
             task.cancel()
+        if "youtube" in held:
+            held["youtube"].cancel()
         await held["session"].close()
         await held["plugs"].close()
         await held["tv"].close()
@@ -4224,6 +4553,9 @@ def main() -> None:
     parser.add_argument("--lgtv-ip", action="append", help="An LG webOS TV to read (repeatable; default: the TVs of Homebridge's webostv platform)")
     parser.add_argument("--lgtv-key-dir", default="~/.nowplaying-helper", help="Where the TV pairing keys are kept (default: ~/.nowplaying-helper)")
     parser.add_argument("--no-lgtv", action="store_true", help="Do not connect to LG TVs")
+    parser.add_argument("--youtube-screen", help="YouTube covers: the screen's name in iSponsorBlockTV's config (default: the only one there)")
+    parser.add_argument("--youtube-config", default=ISBTV_CONFIG, help=f"iSponsorBlockTV's config, for the YouTube screens (default: {ISBTV_CONFIG})")
+    parser.add_argument("--no-youtube", action="store_true", help="No YouTube covers")
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     args = parser.parse_args()
 

@@ -142,6 +142,32 @@ Without `-u` you should get `Helper login wrong`.
 It is plain HTTP, so the login keeps other people on your network out, but anyone
 who can watch the traffic can read it. Keep port 8765 off the internet either way.
 
+## YouTube covers
+
+The YouTube app sends the Apple TV no artwork, so its videos would show no cover. The helper
+gets the playing video from YouTube's "Watch on TV" link instead (the way the phone app and
+[iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV) see it) and serves the video's
+thumbnail as the cover, through `/artwork` like any other. The Stream Deck asks only the
+helper; the helper talks to YouTube (`youtube.com` for the link and the title,
+`i.ytimg.com` for the thumbnail, once per video).
+
+- **Needs a screen paired in iSponsorBlockTV** (its `config.json`, by default
+  `~/Library/Application Support/iSponsorBlockTV/config.json`; `--youtube-config` for another
+  path). With one screen there it is used; with several, name the Apple TV's with
+  `--youtube-screen "<name>"` (add both to `ProgramArguments` in the launch agent, then unload
+  and load it as in section 5). iSponsorBlockTV need not be running.
+- **Alongside iSponsorBlockTV**: the helper joins as its own remote ("Stream Deck"), never
+  with the screen's id, and never sends a goodbye, so iSponsorBlockTV stays linked. It links
+  only while YouTube is the app playing, and lets go 2 minutes after it stops. The log lists
+  the remotes linked to the screen (`YouTube remotes on …`).
+- **Only the right cover**: the cover shows while the Apple TV's title is the video's title
+  (from YouTube's oEmbed), so not during an ad or for another screen's video. A cover the app
+  sends itself always wins. Videos whose owner turned off embedding have no title there, and
+  show no cover.
+- The thumbnail is 16:9 (1280 × 720, else 320 × 180); the Stream Deck crops it to the middle.
+- `--no-youtube` turns it off. The log says `YouTube covers off: …` with the reason when no
+  screen is picked.
+
 ## Energy Meter (`/power`)
 
 The Stream Deck **Energy Meter** action uses the same helper, on the same URL
@@ -329,6 +355,8 @@ the helper keeps are written to a temporary folder.
   failure answers, with fakes behind them.
 - **Units** (`tests/test_units.py`): the plug scan, the hub sensors, saving and setting a
   light's looks, Tuya frames and the small helpers.
+- **YouTube covers** (`tests/test_youtube.py`): the screen picked from iSponsorBlockTV's config,
+  the link's event stream, the title check, and when the cover goes up or comes down.
 
 When a change to the behaviour is wanted, record the new traces and look at what changed
 before committing them:
