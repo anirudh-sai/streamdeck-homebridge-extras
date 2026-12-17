@@ -36,6 +36,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                                 Html.option [ prop.value Domain.ActionName.TvInput; prop.text "TV Input" ]
                                 Html.option [ prop.value Domain.ActionName.Ac; prop.text "AC" ]
                                 Html.option [ prop.value Domain.ActionName.Purifier; prop.text "Air Purifier" ]
+                                Html.option [ prop.value Domain.ActionName.Washer; prop.text "Washer" ]
                                 Html.option [ prop.value Domain.ActionName.Energy; prop.text "Energy Meter" ]
                                 Html.option [ prop.value Domain.ActionName.EnergyTotal; prop.text "Energy Total" ]
                                 Html.option [ prop.value Domain.ActionName.Sensors; prop.text "Sensors" ]
@@ -61,6 +62,7 @@ let render (model: PiModel) (dispatch: PiMsg -> unit) =
                     | Some Domain.ActionName.TvInput -> yield! PiActionTvInput.view model dispatch
                     | Some Domain.ActionName.Ac -> yield! PiActionAc.view model dispatch
                     | Some Domain.ActionName.Purifier -> yield! PiActionPurifier.view model dispatch
+                    | Some Domain.ActionName.Washer -> yield! PiActionWasher.view model dispatch
                     | Some Domain.ActionName.Energy -> yield! PiActionEnergy.view model dispatch
                     | Some Domain.ActionName.EnergyTotal -> yield! PiActionEnergy.totalView model dispatch
                     | Some Domain.ActionName.Sensors -> yield! PiActionSensors.view model dispatch

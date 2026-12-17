@@ -62,6 +62,7 @@ type PiMsg =
     | ChangeControl of control: string option
     | ChangeSlot of slot: int option
     | ChangeSmartAbove of watts: float option
+    | ChangeWasherUrl of url: string option
     | ChangeHelperUrl of url: string option
     | ChangeHelperLogin of user: string option * password: string option
     | SelectAcKey of acKey: string option

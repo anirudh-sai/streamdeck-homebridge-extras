@@ -386,6 +386,17 @@ let update (msg: PiMsg) (model: PiModel) =
 
         model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
         model', Cmd.none
+    | PiMsg.ChangeWasherUrl url ->
+        let model' = {
+            model with
+                ActionSetting = {
+                    model.ActionSetting with
+                        WasherUrl = url
+                }
+        }
+
+        model |> sdDispatch(PiCommand.SetSettings model'.ActionSetting)
+        model', Cmd.none
     | PiMsg.ChangeSmartAbove watts ->
         let model' = {
             model with

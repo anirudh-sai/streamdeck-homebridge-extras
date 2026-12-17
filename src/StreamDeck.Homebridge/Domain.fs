@@ -103,6 +103,8 @@ and ActionSetting = {
     /// TV Status only: the TV input the Apple TV is on (e.g. HDMI_2); its current app is shown
     /// instead of the input's name. None: the input named "Apple TV"; "none": never.
     StatusAtvInput: string option
+    /// Washer only: the washer plugin's status URL. None: the Homebridge host on port 8582.
+    WasherUrl: string option
 }
 
 /// Energy Total: one plug in the list, by the helper's id, with its name when it was picked.
@@ -206,6 +208,7 @@ let emptyActionSetting = {
     Control = None
     Slot = None
     StatusAtvInput = None
+    WasherUrl = None
 }
 
 let emptySceneConfig = {
@@ -293,6 +296,10 @@ module ActionName =
     /// shared Scene Status setup. A dial picks; a key does one thing (or picks, Dynamic).
     [<Literal>]
     let SceneController = "com.sergeytihon.homebridge.scenecontroller"
+
+    /// Washer (homebridge-samsung-washer-local): cycle, stage and time left; Drain/Spin.
+    [<Literal>]
+    let Washer = "com.sergeytihon.homebridge.washer"
 
     /// Smart Panel: shows whatever matters now (Now Playing, TV Status, the scene, the
     /// inverter during a power cut, air quality, sensors), drawn by the actions it borrows.

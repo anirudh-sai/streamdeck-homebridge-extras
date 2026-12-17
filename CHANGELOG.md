@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.50.17.0] - 2026-12-17
+
+- New Washer action (key or dial) for homebridge-samsung-washer-local 0.3.0 or later: course, stage and time left, read from the washer plugin's status (port 8582 of the Homebridge host unless set). A dial strip shows the stages and, once the cycle is done, a press, then a second press within 5 s, turns on the washer's Drain/Spin switch in Homebridge; it says so instead when Smart Control (Remote Control) is off or the washer plugin has commands off
+- Smart Panels: the washer, once a Washer action is set up, shows on a key while a cycle runs, and moves to a dial strip for the last 10 minutes, during Drain/Spin and once done (up to 3 hours), with the Drain/Spin suggestion. No automation: a drain only starts from a press, or from your own HomeKit automation
+
 ## [1.50.16.0] - 2026-12-16
 
 - TV Status, Now Playing and Smart Panels: the volume from a picked fan (the Apple TV's volume) no longer drops to 50%. The Apple TV sometimes reports 50 on an app or playback change while the volume heard stays the same; a jump straight to 50 is now ignored, and the strip and the next turn keep the last level until a real change arrives

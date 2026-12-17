@@ -10,6 +10,7 @@
     <Compile Include="Climate.fs" />
     <Compile Include="Readout.fs" />
     <Compile Include="Purifier.fs" />
+    <Compile Include="Washer.fs" />
     <Compile Include="Energy.fs" />
     <Compile Include="Sensors.fs" />
     <Compile Include="TvStatus.fs" />
@@ -31,6 +32,7 @@
     <Compile Include="Pi\Components\ActionTvInput.fs" />
     <Compile Include="Pi\Components\ActionAc.fs" />
     <Compile Include="Pi\Components\ActionPurifier.fs" />
+    <Compile Include="Pi\Components\ActionWasher.fs" />
     <Compile Include="Pi\Components\ActionEnergy.fs" />
     <Compile Include="Pi\Components\ActionSensors.fs" />
     <Compile Include="Pi\Components\ActionTvStatus.fs" />

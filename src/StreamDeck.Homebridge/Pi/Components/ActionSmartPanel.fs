@@ -25,6 +25,7 @@ let private idleChoices = [
     "switch", "Layout key (switches the layout)"
     "scene", "Scene switcher (dial) / scene panel (key)"
     "purifier", "Air Purifier"
+    "washer", "Washer"
     "sensors", "Sensors"
     "power", "Power Circuit total"
     "inverter", "Inverter Circuit total"

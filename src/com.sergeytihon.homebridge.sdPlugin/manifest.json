@@ -211,6 +211,30 @@
     },
     {
       "Icon": "resources/pluginIcon",
+      "Name": "Washer",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/washer.json",
+        "TriggerDescription": {
+          "Push": "Done: press twice to start Drain/Spin",
+          "Touch": "Done: tap twice to start Drain/Spin"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "A washer (homebridge-samsung-washer-local): cycle, stage and time left; once done, starts Drain/Spin.",
+      "UUID": "com.sergeytihon.homebridge.washer"
+    },
+    {
+      "Icon": "resources/pluginIcon",
       "Name": "Energy Meter",
       "Controllers": [
         "Keypad",

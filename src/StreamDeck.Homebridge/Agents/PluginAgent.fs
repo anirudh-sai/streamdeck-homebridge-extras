@@ -101,6 +101,8 @@ type PluginInnerState = {
     tvStatusActions: Map<string, TrackedAction>
     /// Scene Status actions (scene dispatcher switches in Homebridge).
     sceneActions: Map<string, TrackedAction>
+    /// Washer keys and dials (homebridge-samsung-washer-local's status JSON).
+    washerActions: Map<string, TrackedAction>
     /// Where each service lives, for reading it from its bridge: "ip:port" and accessory id.
     serviceBridges: Map<string, string * int>
     /// Values just set by a dial. The poll keeps these until Homebridge has caught up,
@@ -4077,6 +4079,192 @@ let renderTvStatusWith (force: bool) (state: PluginInnerState) =
 
 let renderTvStatus = renderTvStatusWith false
 
+// Washer ---------------------------------------------------------------------
+// homebridge-samsung-washer-local: its status JSON per URL, read in the background like the TV
+// status; a "washer" Timer event redraws when one arrives. Drain/Spin goes through the washer's
+// Homebridge switch (the plugin checks Remote Control and that no cycle runs).
+
+let private washerResults =
+    System.Collections.Generic.Dictionary<string, Result<Washer.Status, string> * DateTime>()
+
+let private washerInFlight = System.Collections.Generic.HashSet<string>()
+let mutable private washerRedrawPending = false
+let private postWasherRedraw = ref(fun () -> ())
+
+/// Panels pressed once while the washer is done: a second press before then starts Drain/Spin.
+let private washerPrimed = System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// A line shown instead of the hint for a while (sent, failed, can't): text, tone, until.
+let mutable private washerNote = ("", "", DateTime.MinValue)
+
+/// Drain/Spin sent: until when it should have started (then "didn't start").
+let mutable private washerSentUntil = DateTime.MinValue
+
+let private washerUrl (state: PluginInnerState) (setting: Domain.ActionSetting) =
+    let host = state.globals |> Option.map(fun g -> g.Host) |> Option.defaultValue ""
+
+    Washer.statusUrl host setting.WasherUrl
+
+/// Reads the washer again when the last answer is older than the poll interval (or force).
+let private washerRefresh (state: PluginInnerState) (url: string) (force: bool) =
+    let maxAge = max 3.0 (float state.updateInterval - 0.5)
+
+    let stale =
+        force
+        || match washerResults.TryGetValue url with
+           | true, (_, at) -> (DateTime.Now - at).TotalSeconds >= maxAge
+           | _ -> true
+
+    if url <> "" && stale && not(washerInFlight.Contains url) then
+        washerInFlight.Add url |> ignore
+
+        async {
+            let! result = Washer.fetch url
+            washerResults[url] <- (result, DateTime.Now)
+            washerInFlight.Remove url |> ignore
+            postWasherRedraw.Value()
+        }
+        |> Async.StartImmediate
+
+let private washerStatus(url: string) =
+    match washerResults.TryGetValue url with
+    | true, (result, _) -> Some result
+    | _ -> None
+
+/// The bottom line: what a press does now, or why it can't.
+let private washerHint (context: string) (status: Washer.Status option) =
+    let now = DateTime.Now
+    let phase = status |> Option.map Washer.phase |> Option.defaultValue ""
+
+    // Drain/Spin running: the note that it is starting is done.
+    if phase = "drain" then
+        washerSentUntil <- DateTime.MinValue
+        washerNote <- ("", "", DateTime.MinValue)
+
+    if washerSentUntil <> DateTime.MinValue && now > washerSentUntil then
+        washerSentUntil <- DateTime.MinValue
+        washerNote <- ("Drain/Spin didn't start", "warn", now.AddSeconds 10.0)
+
+    let note, tone, until = washerNote
+
+    if until > now then
+        note, tone
+    else
+        match status, phase with
+        | _, "ending" -> "Drain/Spin once it's done", "grey"
+        | Some s, "done" when not s.RemoteControl -> "Smart Control is off", "warn"
+        | Some s, "done" when not s.AllowWrites -> "Commands off in Homebridge", "grey"
+        | Some _, "done" ->
+            match washerPrimed.TryGetValue context with
+            | true, until when until > now -> "Press again: Drain/Spin", "accent"
+            | _ -> "Press: start Drain/Spin", "accent"
+        | _ -> "", ""
+
+let renderWasherWith (force: bool) (state: PluginInnerState) =
+    let mutable actions = state.washerActions
+
+    for context, action in Map.toList state.washerActions do
+        let url = washerUrl state action.Setting
+        washerRefresh state url force
+        let status = washerStatus url
+
+        let fetched =
+            if url = "" then
+                Some(Error "Set the Homebridge host")
+            else
+                status
+
+        let ok =
+            match fetched with
+            | Some(Ok s) when s.Connected -> Some s
+            | _ -> None
+
+        let hint, tone = washerHint context ok
+
+        let title =
+            action.Setting.Label
+            |> Option.filter(fun l -> l.Trim() <> "")
+            |> Option.defaultValue ""
+
+        let model = Washer.model title fetched hint tone
+        let signature = Washer.signature model
+
+        if signature <> action.LastRendered then
+            if action.IsEncoder then
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(context, box {| canvas = Washer.renderDial model |})
+            else
+                let image: Dto.SetImagePayload = {
+                    image = Washer.renderKey model
+                    target = None
+                    state = None
+                }
+
+                state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+            actions <- actions |> Map.add context { action with LastRendered = signature }
+
+    { state with washerActions = actions }
+
+let renderWasher = renderWasherWith false
+
+/// A press (key, dial or strip tap). Done: the first press asks, a second within 5 s turns on
+/// the Drain/Spin switch. Otherwise it reads the washer again.
+let private pressWasher (state: PluginInnerState) (context: string) =
+    let now = DateTime.Now
+
+    match state.washerActions |> Map.tryFind context with
+    | None -> state
+    | Some action ->
+        let url = washerUrl state action.Setting
+
+        let status =
+            match washerStatus url with
+            | Some(Ok s) when s.Connected -> Some s
+            | _ -> None
+
+        let say text tone seconds =
+            washerNote <- (text, tone, now.AddSeconds seconds)
+            scheduleTimer.Value "" "washer" (int(seconds * 1000.0) + 100)
+
+        match status with
+        | Some s when Washer.phase s = "done" ->
+            if not s.RemoteControl then
+                say "Smart Control is off" "warn" 5.0
+            elif not s.AllowWrites then
+                say "Commands off in Homebridge" "warn" 5.0
+            else
+                match washerPrimed.TryGetValue context with
+                | true, until when until > now ->
+                    washerPrimed.Remove context |> ignore
+
+                    let wanted = s.DrainService |> Option.defaultValue "Drain/Spin"
+
+                    let switchId =
+                        state.serviceNames
+                        |> Map.tryFindKey(fun id name ->
+                            (name = wanted || name.EndsWith "Drain/Spin")
+                            && state.characteristics.ContainsKey((id, "On")))
+
+                    match switchId with
+                    | Some id ->
+                        sendAc state context id "On" 1.0
+
+                        state.replyAgent.Post
+                        <| PluginCommand.LogMessage $"Washer: Drain/Spin sent ({wanted})"
+
+                        washerSentUntil <- now.AddSeconds 30.0
+                        say "Starting Drain/Spin…" "accent" 30.0
+                        scheduleTimer.Value "" "washerread" 6000
+                        scheduleTimer.Value "" "washerread" 15000
+                    | None -> say "No Drain/Spin switch in Homebridge" "warn" 6.0
+                | _ ->
+                    washerPrimed[context] <- now.AddSeconds 5.0
+                    scheduleTimer.Value "" "washer" 5100
+
+            renderWasher state
+        | _ -> renderWasherWith true state
+
 /// TV Status Brightness / Volume page: a turn sets the accessory's characteristic directly, as the Adjust dial
 /// does (sent without waiting, the value held for optimisticWindow), and every dial showing it
 /// is redrawn at once.
@@ -4297,7 +4485,7 @@ let updateActions(state: PluginInnerState) =
             |> renderNowPlaying
 
         let! state = renderEnergy state
-        return renderTvStatus state
+        return state |> renderTvStatus |> renderWasher
     }
 
 let private forceRefresh(state: PluginInnerState) = {
@@ -4763,6 +4951,8 @@ let private smartKindOf (action: string) (settings: obj) =
         Some "tvstatus"
     elif action = Domain.ActionName.Purifier then
         Some "purifier"
+    elif action = Domain.ActionName.Washer then
+        Some "washer"
     elif action = Domain.ActionName.Ac then
         Some "ac"
     elif action = Domain.ActionName.AirQuality then
@@ -5148,6 +5338,44 @@ let private smartCheck (key: string) (maxAge: float) (read: unit -> Async<unit>)
             smartInFlight.Remove key |> ignore
         }
         |> Async.StartImmediate
+
+/// The washer on a Smart Panel: a key while a cycle runs, a dial strip (with the Drain/Spin
+/// suggestion) in its last minutes, while Drain/Spin runs and once it is done.
+let mutable private smartWasherDial = false
+
+/// When the washer was first seen done: it stays on a panel for smartWasherDoneHours.
+let mutable private smartWasherDoneSince = DateTime.MinValue
+let private smartWasherDoneHours = 3.0
+
+/// The washer needs a panel (see smartWasherDial for where). Only once a Washer action has
+/// been set up somewhere.
+let private smartWasherLive(state: PluginInnerState) =
+    if smartSources.Keys |> Seq.exists(fun k -> k.StartsWith "washer:") then
+        let url = washerUrl state (smartSetting "washer")
+        washerRefresh state url false
+
+        match washerStatus url with
+        | Some(Ok s) when s.Connected ->
+            let phase = Washer.phase s
+
+            if phase = "done" then
+                if smartWasherDoneSince = DateTime.MinValue then
+                    smartWasherDoneSince <- DateTime.Now
+            else
+                smartWasherDoneSince <- DateTime.MinValue
+
+            smartWasherDial <- phase = "ending" || phase = "drain" || phase = "done"
+
+            match phase with
+            | "running"
+            | "paused"
+            | "ending"
+            | "drain" -> true
+            | "done" -> (DateTime.Now - smartWasherDoneSince).TotalHours < smartWasherDoneHours
+            | _ -> false
+        | _ -> false
+    else
+        false
 
 /// What needs a Smart Panel now, most important first.
 let private smartLive(state: PluginInnerState) =
@@ -5722,6 +5950,8 @@ let private smartLive(state: PluginInnerState) =
         |> Seq.tryHead
         |> Option.map fst
 
+    let washerLive = smartWasherLive state
+
     [
         if now < smartInverterUntil then
             "inverter"
@@ -5729,6 +5959,8 @@ let private smartLive(state: PluginInnerState) =
             "nowplaying"
         if tvOn then
             "tvstatus"
+        if washerLive then
+            "washer"
         if sceneLive then
             "scene"
         if airLive then
@@ -5771,6 +6003,7 @@ let private smartDialKinds =
         "tvstatus"
         "scene"
         "purifier"
+        "washer"
         "ac"
         "airquality"
         "sensors"
@@ -5799,6 +6032,7 @@ let private smartPrefersDial(kind: string) =
     || kind = "purifier"
     || kind = "scene"
     || kind = "ac"
+    || (kind = "washer" && smartWasherDial)
 
 /// The Sensor Readouts and Energy meters known, as kinds: the actions seen, then every plug
 /// the helper reads.
@@ -6050,6 +6284,9 @@ let private smartAssign(state: PluginInnerState) =
         // The humidity key: not beside a sensors dial, which shows it already (dials are
         // given first, so the dial wins); a plug drawing power takes the key instead.
         && not(kind = "humidity" && shows.Contains "sensorsdial")
+        // The washer: a key while the cycle runs; a dial only for its last minutes, Drain/Spin
+        // and once done.
+        && not(kind = "washer" && p.IsEncoder && not smartWasherDial)
         && not(
             p.IsEncoder
             && (kind = "inverter" || kind = "power")
@@ -6263,6 +6500,8 @@ let private smartAssign(state: PluginInnerState) =
             "nowplaying"
         if List.contains "tvstatus" live then
             "tvstatus"
+        if List.contains "washer" live && smartWasherDial then
+            "washer"
         // The purifier: a dial while it runs; off, the scene takes the dial and the purifier
         // goes to a key.
         if purifierRunning then
@@ -6403,6 +6642,8 @@ let private smartAssign(state: PluginInnerState) =
             2
         elif kind = "supply" then
             3
+        elif kind = "washer" then
+            4
         elif kind = "sensors" then
             10
         elif kind = "humidity" then
@@ -7102,6 +7343,13 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                 tvStatusRedrawPending <- true
                 agent.Value.Post(PluginEvent.Timer("", "tvstatus"))
 
+    // A background washer read came back: one redraw, however many arrive meanwhile.
+    postWasherRedraw.Value <-
+        fun () ->
+            if not washerRedrawPending then
+                washerRedrawPending <- true
+                agent.Value.Post(PluginEvent.Timer("", "washer"))
+
     // An Apple TV app icon for TV Status has loaded: draw it.
     TvStatus.onIconLoaded(fun () -> postTvStatusRedraw.Value())
 
@@ -7424,6 +7672,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                             energyActions = Map.empty
                             tvStatusActions = Map.empty
                             sceneActions = Map.empty
+                            washerActions = Map.empty
                             serviceBridges = Map.empty
                             optimisticUntil = Map.empty
                             lastTick = DateTime.Now
@@ -7794,6 +8043,23 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Timer(_, "tvstatus") ->
                         tvStatusRedrawPending <- false
                         return! loop(renderTvStatus state)
+                    | PluginEvent.Timer(_, "washer") ->
+                        washerRedrawPending <- false
+                        return! loop(renderWasher state)
+                    | PluginEvent.Timer(_, "washerread") -> return! loop(renderWasherWith true state)
+                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Washer ->
+                        return! loop(pressWasher state event.context)
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Washer ->
+                        return! loop(pressWasher state event.context)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Washer ->
+                        return! loop(pressWasher state event.context)
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Washer ->
+                        let state = {
+                            state with
+                                washerActions = state.washerActions |> track event payload
+                        }
+
+                        return! loop(renderWasherWith true state)
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.TvStatus ->
                         // A key shows the status only: a press asks the helper again now.
                         return! loop(renderTvStatusWith true state)
@@ -8526,6 +8792,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                             state.sceneActions |> track event payload
                                         else
                                             state.sceneActions
+                                    washerActions =
+                                        if event.action = Domain.ActionName.Washer then
+                                            state.washerActions |> track event payload
+                                        else
+                                            state.washerActions
                             }
                             |> ensureTimer
                             |> renderReadouts
@@ -8537,7 +8808,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
 
                         let! state = renderNowPlaying state
                         let! state = renderEnergy state
-                        return! loop(renderTvStatus state)
+                        return! loop(state |> renderTvStatus |> renderWasher)
                     | PluginEvent.WillDisappear(event, _) ->
                         let actions = state.visibleActions |> Map.remove event.context
                         let readouts = state.readouts |> Map.remove event.context
@@ -8549,6 +8820,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let energyActions = state.energyActions |> Map.remove event.context
                         let tvStatusActions = state.tvStatusActions |> Map.remove event.context
                         let sceneActions = state.sceneActions |> Map.remove event.context
+                        let washerActions = state.washerActions |> Map.remove event.context
+                        washerPrimed.Remove event.context |> ignore
                         SceneStatus.forget event.context
                         sceneControllers.Remove event.context |> ignore
                         scenePicks.Remove event.context |> ignore
@@ -8572,6 +8845,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && energyActions.IsEmpty
                                 && tvStatusActions.IsEmpty
                                 && sceneActions.IsEmpty
+                                && washerActions.IsEmpty
                                 && smartPanels.Count = 0
                                 ->
                                 stop()
@@ -8598,6 +8872,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 energyActions = energyActions
                                 tvStatusActions = tvStatusActions
                                 sceneActions = sceneActions
+                                washerActions = washerActions
                                 stopTimer = stopTimer
                         }
 
