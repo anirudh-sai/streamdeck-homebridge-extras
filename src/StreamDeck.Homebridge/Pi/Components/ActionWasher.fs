@@ -41,5 +41,5 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
     ]
 
     hint
-        "Reads homebridge-samsung-washer-local (0.3.0 or later): its status on port 8582 of the Homebridge host unless set here. A key shows the time left and the stage; a dial strip also the stages, and once the cycle is done a press (twice) starts Drain/Spin through the washer's Homebridge switch, while Remote Control is on."
+        "Reads homebridge-samsung-washer-local (0.3.0 or later): its status on port 8582 of the Homebridge host unless set here. A tap on the strip, or a key press, steps through three pages: the cycle (time left, stage), maintenance (washes until a drum clean, last clean) and energy (this month's kWh and bill, lifetime energy and water). Once the cycle is done, a dial press, then a second within 5 s, starts Drain/Spin through the washer's Homebridge switch, while Remote Control is on."
 ]

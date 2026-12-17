@@ -33,6 +33,15 @@ type Status = {
     /// Cycles in the last 7 days and the most used course, counted by the washer plugin.
     Last7Days: int option
     MostUsed: string option
+    /// Maintenance page: washes since the last drum clean, the washer's target, the last clean.
+    WashesSince: int option
+    CleanEvery: int option
+    LastClean: string option
+    /// Energy page: when this month's count started (ms), lifetime energy and water, live watts.
+    MonthSince: float option
+    LifetimeKWh: float option
+    WaterLitres: float option
+    Watts: float option
 }
 
 [<Import("fetchWasher", "./WasherCanvas.js")>]
@@ -119,6 +128,31 @@ let private parse(o: obj) : Status =
             match child o "usage" with
             | null -> None
             | u -> text u "mostUsed"
+        WashesSince =
+            match child o "care" with
+            | null -> None
+            | c -> int' c "washesSince"
+        CleanEvery =
+            match child o "care" with
+            | null -> None
+            | c -> int' c "every"
+        LastClean =
+            match child o "care" with
+            | null -> None
+            | c -> text c "lastClean"
+        MonthSince =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "monthSince"
+        LifetimeKWh =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "lifetimeKWh"
+        WaterLitres = float' o "waterLitres"
+        Watts =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "watts"
     }
 
 /// The drum clean line and whether it needs attention: "Drum clean due", "after 1 wash".
@@ -219,9 +253,26 @@ type Model = {
     CareWarn: bool
     /// Energy and usage lines, shown while no cycle runs.
     Stats: string[]
+    /// The page shown: 0 the cycle, 1 maintenance, 2 energy (a tap steps through them).
+    Page: int
+    /// Maintenance and energy values (-1 or "" when the washer plugin doesn't send them).
+    WashesSince: int
+    CleanEvery: int
+    WashesUntil: int
+    LastClean: string
+    MonthKWh: float
+    MonthCost: float
+    Currency: string
+    MonthSince: float
+    LifetimeKWh: float
+    WaterLitres: float
+    Watts: float
 }
 
-let model (title: string) (fetched: Result<Status, string> option) (hint: string) (hintTone: string) =
+/// Pages a tap steps through.
+let pageCount = 3
+
+let model (title: string) (fetched: Result<Status, string> option) (hint: string) (hintTone: string) (page: int) =
     let blank = {
         Title = title
         Phase = ""
@@ -236,6 +287,18 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
         Care = ""
         CareWarn = false
         Stats = [||]
+        Page = page
+        WashesSince = -1
+        CleanEvery = -1
+        WashesUntil = -1
+        LastClean = ""
+        MonthKWh = -1.0
+        MonthCost = -1.0
+        Currency = ""
+        MonthSince = -1.0
+        LifetimeKWh = -1.0
+        WaterLitres = -1.0
+        Watts = -1.0
     }
 
     match fetched with
@@ -256,6 +319,17 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
             Care = fst(careLine s)
             CareWarn = snd(careLine s)
             Stats = statsLines s
+            WashesSince = s.WashesSince |> Option.defaultValue -1
+            CleanEvery = s.CleanEvery |> Option.defaultValue -1
+            WashesUntil = s.WashesUntilClean |> Option.defaultValue -1
+            LastClean = s.LastClean |> Option.defaultValue ""
+            MonthKWh = s.MonthKWh |> Option.defaultValue -1.0
+            MonthCost = s.MonthCost |> Option.defaultValue -1.0
+            Currency = s.Currency
+            MonthSince = s.MonthSince |> Option.defaultValue -1.0
+            LifetimeKWh = s.LifetimeKWh |> Option.defaultValue -1.0
+            WaterLitres = s.WaterLitres |> Option.defaultValue -1.0
+            Watts = s.Watts |> Option.defaultValue -1.0
       }
 
 [<Import("signature", "./WasherCanvas.js")>]

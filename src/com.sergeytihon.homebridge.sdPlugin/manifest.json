@@ -219,8 +219,8 @@
       "Encoder": {
         "layout": "layouts/washer.json",
         "TriggerDescription": {
-          "Push": "Done: press twice to start Drain/Spin",
-          "Touch": "Done: tap twice to start Drain/Spin"
+          "Push": "Done: press twice to start Drain/Spin (another page: back to the cycle)",
+          "Touch": "Next page: cycle, maintenance, energy"
         }
       },
       "States": [

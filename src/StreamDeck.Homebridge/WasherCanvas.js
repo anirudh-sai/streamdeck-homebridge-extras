@@ -186,6 +186,92 @@ function stageDots(ctx, m, x, y, w, color) {
     return true;
 }
 
+// Maintenance and energy pages ------------------------------------------------
+
+function shortDate(value, withYear) {
+    const d = typeof value === "number" ? new Date(value) : new Date(String(value));
+    if (isNaN(d.getTime())) return "";
+    const opts = { day: "numeric", month: "short" };
+    if (withYear) opts.year = "numeric";
+    return d.toLocaleDateString("en-GB", opts);
+}
+
+/** Maintenance: [big, small under it, colour, fill 0-100, lines]. */
+function careContent(m) {
+    if (m.WashesUntil < 0) return ["--", "no drum clean data", GREY, -1, []];
+    const due = m.WashesUntil <= 0;
+    const color = due ? "#ef5350" : m.WashesUntil <= 1 ? TONES.ending : TONES.done;
+    const big = due ? "Due now" : `${m.WashesUntil} ${m.WashesUntil === 1 ? "wash" : "washes"}`;
+    const small = due ? "run Drum Clean" : "until drum clean";
+    const pct = m.CleanEvery > 0 ? (100 * Math.min(m.WashesSince, m.CleanEvery)) / m.CleanEvery : -1;
+    const lines = [];
+    if (m.CleanEvery > 0) lines.push(`${m.WashesSince} of ${m.CleanEvery} washes since the last clean`);
+    if (m.LastClean) lines.push(`Last cleaned ${shortDate(m.LastClean, true)}`);
+    return [big, small, color, pct, lines];
+}
+
+/** Energy: [big, small under it, lines]. */
+function energyContent(m) {
+    const kwh = m.MonthKWh >= 0 ? `${m.MonthKWh.toFixed(2)} kWh` : "--";
+    const big = m.MonthCost >= 0 ? `${m.Currency}${m.MonthCost.toFixed(1)}` : kwh;
+    const since = m.MonthSince > 0 ? shortDate(m.MonthSince, false) : "";
+    const period = since ? `since ${since}` : "this month";
+    const small = m.MonthCost >= 0 ? `${kwh} ${period}` : period;
+    const lines = [
+        m.Watts >= 0 ? `Now ${Math.round(m.Watts)} W` : "Live power not reported by the washer",
+        [
+            m.LifetimeKWh >= 0 ? `Lifetime ${Math.round(m.LifetimeKWh)} kWh` : "",
+            m.WaterLitres >= 0 ? `${Math.round(m.WaterLitres).toLocaleString("en-IN")} L water` : "",
+        ]
+            .filter(Boolean)
+            .join(" · "),
+    ];
+    return [big, small, lines];
+}
+
+function pageDial(ctx, m, tone) {
+    ctx.textAlign = "left";
+    if (m.Page === 1) {
+        const [big, small, color, pct, lines] = careContent(m);
+        dot(ctx, 12, 15, 4, color);
+        fitted(ctx, `${m.Title || "Washer"} · Maintenance`, 22, 19, "500", 12, 10, 172, "#d0d0d0");
+        const w = fitted(ctx, big, 8, 50, "bold", 26, 16, 120, color);
+        fitted(ctx, small, 8 + w + 6, 50, "600", 11, 8, 184 - w - 6, GREY);
+        if (pct >= 0) bar(ctx, 8, 58, 184, 5, pct, color);
+        lines.forEach((l, i) => fitted(ctx, l, 8, 79 + i * 16, "600", 12, 9, 184, i === 0 ? "#e0e0e0" : GREY));
+    } else {
+        const [big, small, lines] = energyContent(m);
+        dot(ctx, 12, 15, 4, "#ffd54f");
+        fitted(ctx, `${m.Title || "Washer"} · Energy`, 22, 19, "500", 12, 10, 172, "#d0d0d0");
+        const w = fitted(ctx, big, 8, 50, "bold", 26, 16, 110, "#ffffff");
+        fitted(ctx, small, 8 + w + 6, 50, "600", 12, 9, 184 - w - 6, GREY);
+        lines.forEach((l, i) => fitted(ctx, l, 8, 74 + i * 18, "600", 12, 9, 184, i === 0 ? "#e0e0e0" : GREY));
+    }
+}
+
+function pageKey(ctx, m) {
+    ctx.textAlign = "left";
+    if (m.Page === 1) {
+        const [big, small, color, pct] = careContent(m);
+        if (m.WashesUntil >= 0 && m.WashesUntil <= 1) ring(ctx, color);
+        dot(ctx, 16, 20, 5, color);
+        fitted(ctx, "Drum clean", 28, 25, "600", 15, 10, 104, "#ffffff");
+        ctx.textAlign = "center";
+        const n = m.WashesUntil < 0 ? "--" : m.WashesUntil <= 0 ? "Due" : String(m.WashesUntil);
+        fitted(ctx, n, 72, 82, "bold", 40, 18, 128, color);
+        if (pct >= 0) bar(ctx, 16, 94, 112, 6, pct, color);
+        const foot = m.WashesUntil <= 0 ? small : m.WashesUntil === 1 ? "wash left" : "washes left";
+        fitted(ctx, m.WashesUntil < 0 ? big : foot, 72, 126, "600", 14, 10, 130, "#e0e0e0");
+    } else {
+        const [big, small] = energyContent(m);
+        dot(ctx, 16, 20, 5, "#ffd54f");
+        fitted(ctx, "Energy", 28, 25, "600", 15, 10, 104, "#ffffff");
+        ctx.textAlign = "center";
+        fitted(ctx, big, 72, 80, "bold", 34, 16, 130, "#ffffff");
+        fitted(ctx, small, 72, 118, "600", 14, 10, 130, "#e0e0e0");
+    }
+}
+
 // Dial strip ----------------------------------------------------------------
 
 export function renderDial(m) {
@@ -199,6 +285,11 @@ export function renderDial(m) {
 
     if (m.Error) {
         fitted(ctx, m.Error, 8, 60, "bold", 20, 13, 184, GREY);
+        return canvas.toDataURL("image/png");
+    }
+    if (m.Page === 1 || m.Page === 2) {
+        ctx.clearRect(0, 0, 200, 100);
+        pageDial(ctx, m, tone);
         return canvas.toDataURL("image/png");
     }
 
@@ -243,6 +334,11 @@ export function renderDial(m) {
 export function renderKey(m) {
     const [canvas, ctx] = newCanvas(144, 144);
     const tone = TONES[m.Phase] || GREY;
+
+    if (!m.Error && (m.Page === 1 || m.Page === 2)) {
+        pageKey(ctx, m);
+        return canvas.toDataURL("image/png");
+    }
 
     if (m.Phase === "done" || m.Phase === "ending") ring(ctx, tone);
 

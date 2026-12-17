@@ -4094,6 +4094,19 @@ let private postWasherRedraw = ref(fun () -> ())
 /// Panels pressed once while the washer is done: a second press before then starts Drain/Spin.
 let private washerPrimed = System.Collections.Generic.Dictionary<string, DateTime>()
 
+/// The page each washer panel shows (0 cycle, 1 maintenance, 2 energy), and the phase it was
+/// picked in: a change of phase (ending, done) brings the cycle page back.
+let private washerPages =
+    System.Collections.Generic.Dictionary<string, int * string>()
+
+let private washerPage (context: string) (phase: string) =
+    match washerPages.TryGetValue context with
+    | true, (page, seen) when seen = phase -> page
+    | true, _ ->
+        washerPages.Remove context |> ignore
+        0
+    | _ -> 0
+
 /// A line shown instead of the hint for a while (sent, failed, can't): text, tone, until.
 let mutable private washerNote = ("", "", DateTime.MinValue)
 
@@ -4186,7 +4199,8 @@ let renderWasherWith (force: bool) (state: PluginInnerState) =
             |> Option.filter(fun l -> l.Trim() <> "")
             |> Option.defaultValue ""
 
-        let model = Washer.model title fetched hint tone
+        let phase = ok |> Option.map Washer.phase |> Option.defaultValue ""
+        let model = Washer.model title fetched hint tone (washerPage context phase)
         let signature = Washer.signature model
 
         if signature <> action.LastRendered then
@@ -4208,62 +4222,86 @@ let renderWasherWith (force: bool) (state: PluginInnerState) =
 
 let renderWasher = renderWasherWith false
 
-/// A press (key, dial or strip tap). Done: the first press asks, a second within 5 s turns on
-/// the Drain/Spin switch. Otherwise it reads the washer again.
-let private pressWasher (state: PluginInnerState) (context: string) =
-    let now = DateTime.Now
-
+/// A tap on the strip or a key press: the next page (cycle, maintenance, energy).
+let private nextWasherPage (state: PluginInnerState) (context: string) =
     match state.washerActions |> Map.tryFind context with
     | None -> state
     | Some action ->
-        let url = washerUrl state action.Setting
+        let phase =
+            match washerStatus(washerUrl state action.Setting) with
+            | Some(Ok s) when s.Connected -> Washer.phase s
+            | _ -> ""
 
-        let status =
-            match washerStatus url with
-            | Some(Ok s) when s.Connected -> Some s
-            | _ -> None
+        let page = (washerPage context phase + 1) % Washer.pageCount
 
-        let say text tone seconds =
-            washerNote <- (text, tone, now.AddSeconds seconds)
-            scheduleTimer.Value "" "washer" (int(seconds * 1000.0) + 100)
+        if page = 0 then
+            washerPages.Remove context |> ignore
+        else
+            washerPages[context] <- (page, phase)
 
-        match status with
-        | Some s when Washer.phase s = "done" ->
-            if not s.RemoteControl then
-                say "Smart Control is off" "warn" 5.0
-            elif not s.AllowWrites then
-                say "Commands off in Homebridge" "warn" 5.0
-            else
-                match washerPrimed.TryGetValue context with
-                | true, until when until > now ->
-                    washerPrimed.Remove context |> ignore
+        washerPrimed.Remove context |> ignore
+        renderWasher state
 
-                    let wanted = s.DrainService |> Option.defaultValue "Drain/Spin"
+/// A dial press. Done: the first press asks, a second within 5 s turns on the Drain/Spin
+/// switch. On another page it goes back to the cycle page; otherwise it reads the washer again.
+let private pressWasher (state: PluginInnerState) (context: string) =
+    if washerPages.ContainsKey context then
+        washerPages.Remove context |> ignore
+        renderWasher state
+    else
+        let now = DateTime.Now
 
-                    let switchId =
-                        state.serviceNames
-                        |> Map.tryFindKey(fun id name ->
-                            (name = wanted || name.EndsWith "Drain/Spin")
-                            && state.characteristics.ContainsKey((id, "On")))
+        match state.washerActions |> Map.tryFind context with
+        | None -> state
+        | Some action ->
+            let url = washerUrl state action.Setting
 
-                    match switchId with
-                    | Some id ->
-                        sendAc state context id "On" 1.0
+            let status =
+                match washerStatus url with
+                | Some(Ok s) when s.Connected -> Some s
+                | _ -> None
 
-                        state.replyAgent.Post
-                        <| PluginCommand.LogMessage $"Washer: Drain/Spin sent ({wanted})"
+            let say text tone seconds =
+                washerNote <- (text, tone, now.AddSeconds seconds)
+                scheduleTimer.Value "" "washer" (int(seconds * 1000.0) + 100)
 
-                        washerSentUntil <- now.AddSeconds 30.0
-                        say "Starting Drain/Spin…" "accent" 30.0
-                        scheduleTimer.Value "" "washerread" 6000
-                        scheduleTimer.Value "" "washerread" 15000
-                    | None -> say "No Drain/Spin switch in Homebridge" "warn" 6.0
-                | _ ->
-                    washerPrimed[context] <- now.AddSeconds 5.0
-                    scheduleTimer.Value "" "washer" 5100
+            match status with
+            | Some s when Washer.phase s = "done" ->
+                if not s.RemoteControl then
+                    say "Smart Control is off" "warn" 5.0
+                elif not s.AllowWrites then
+                    say "Commands off in Homebridge" "warn" 5.0
+                else
+                    match washerPrimed.TryGetValue context with
+                    | true, until when until > now ->
+                        washerPrimed.Remove context |> ignore
 
-            renderWasher state
-        | _ -> renderWasherWith true state
+                        let wanted = s.DrainService |> Option.defaultValue "Drain/Spin"
+
+                        let switchId =
+                            state.serviceNames
+                            |> Map.tryFindKey(fun id name ->
+                                (name = wanted || name.EndsWith "Drain/Spin")
+                                && state.characteristics.ContainsKey((id, "On")))
+
+                        match switchId with
+                        | Some id ->
+                            sendAc state context id "On" 1.0
+
+                            state.replyAgent.Post
+                            <| PluginCommand.LogMessage $"Washer: Drain/Spin sent ({wanted})"
+
+                            washerSentUntil <- now.AddSeconds 30.0
+                            say "Starting Drain/Spin…" "accent" 30.0
+                            scheduleTimer.Value "" "washerread" 6000
+                            scheduleTimer.Value "" "washerread" 15000
+                        | None -> say "No Drain/Spin switch in Homebridge" "warn" 6.0
+                    | _ ->
+                        washerPrimed[context] <- now.AddSeconds 5.0
+                        scheduleTimer.Value "" "washer" 5100
+
+                renderWasher state
+            | _ -> renderWasherWith true state
 
 /// TV Status Brightness / Volume page: a turn sets the accessory's characteristic directly, as the Adjust dial
 /// does (sent without waiting, the value held for optimisticWindow), and every dial showing it
@@ -8048,11 +8086,11 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         return! loop(renderWasher state)
                     | PluginEvent.Timer(_, "washerread") -> return! loop(renderWasherWith true state)
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Washer ->
-                        return! loop(pressWasher state event.context)
+                        return! loop(nextWasherPage state event.context)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Washer ->
                         return! loop(pressWasher state event.context)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Washer ->
-                        return! loop(pressWasher state event.context)
+                        return! loop(nextWasherPage state event.context)
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Washer ->
                         let state = {
                             state with
