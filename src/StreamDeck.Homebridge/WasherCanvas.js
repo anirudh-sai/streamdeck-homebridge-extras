@@ -214,6 +214,16 @@ export function renderDial(m) {
 
     if (showsProgress(m)) {
         if (!stageDots(ctx, m, 14, 70, 172, tone)) bar(ctx, 8, 66, 184, 6, m.Pct, tone);
+    } else {
+        // No cycle: drum clean, then this month's energy and the week's washes (where room).
+        const lines = [];
+        if (m.Care) lines.push([m.Care, m.CareWarn ? TONES.ending : "#e0e0e0"]);
+        for (const l of m.Stats || []) lines.push([l, GREY]);
+        const rows = m.Hint ? [76] : [74, 93];
+        ctx.textAlign = "left";
+        rows.forEach((y, i) => {
+            if (lines[i]) fitted(ctx, lines[i][0], 8, y, "600", 13, 10, 184, lines[i][1]);
+        });
     }
 
     if (m.Hint) {
@@ -253,7 +263,13 @@ export function renderKey(m) {
         bar(ctx, 16, 92, 112, 6, m.Pct, tone);
         fitted(ctx, stageText(m), 72, 126, "600", 15, 10, 130, tone);
     } else {
-        fitted(ctx, m.Hint || stageText(m), 72, 118, "600", 14, 10, 130, m.Hint ? HINT_TONES[m.HintTone] || "#e0e0e0" : "#e0e0e0");
+        // The hint (done: Drum/Spin), else a drum clean that is close, else the course.
+        const [line, color] = m.Hint
+            ? [m.Hint, HINT_TONES[m.HintTone] || "#e0e0e0"]
+            : m.Care && m.CareWarn
+              ? [m.Care, TONES.ending]
+              : [stageText(m) || m.Care, "#e0e0e0"];
+        fitted(ctx, line, 72, 118, "600", 14, 10, 130, color);
     }
     return canvas.toDataURL("image/png");
 }

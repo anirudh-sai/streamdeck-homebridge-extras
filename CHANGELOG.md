@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.18.0] - 2026-12-17
+
+- Washer: with no cycle running (and once done), the key and strip show when the drum needs cleaning (washes left, amber at 1 or due), this month's energy and cost, and the washes of the last 7 days with the most used course (washer plugin 0.4.0 or later)
+
 ## [1.50.17.0] - 2026-12-17
 
 - New Washer action (key or dial) for homebridge-samsung-washer-local 0.3.0 or later: course, stage and time left, read from the washer plugin's status (port 8582 of the Homebridge host unless set). A dial strip shows the stages and, once the cycle is done, a press, then a second press within 5 s, turns on the washer's Drain/Spin switch in Homebridge; it says so instead when Smart Control (Remote Control) is off or the washer plugin has commands off

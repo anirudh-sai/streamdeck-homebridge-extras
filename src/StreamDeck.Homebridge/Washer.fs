@@ -24,6 +24,15 @@ type Status = {
     AllowWrites: bool
     /// The Homebridge name of the Drain/Spin switch.
     DrainService: string option
+    /// Washes left before the washer asks for a drum clean (0: due now).
+    WashesUntilClean: int option
+    /// Energy this month (kWh), its cost and currency symbol (washer plugin 0.4.0).
+    MonthKWh: float option
+    MonthCost: float option
+    Currency: string
+    /// Cycles in the last 7 days and the most used course, counted by the washer plugin.
+    Last7Days: int option
+    MostUsed: string option
 }
 
 [<Import("fetchWasher", "./WasherCanvas.js")>]
@@ -43,6 +52,17 @@ let private int' (o: obj) (name: string) : int option =
     match o?(name): obj with
     | :? float as f -> Some(int f)
     | _ -> None
+
+let private float' (o: obj) (name: string) : float option =
+    match o?(name): obj with
+    | :? float as f -> Some f
+    | _ -> None
+
+/// A nested object, or null.
+let private child (o: obj) (name: string) : obj =
+    match o?(name): obj with
+    | null -> null
+    | c -> c
 
 let private parse(o: obj) : Status =
     let state = text o "state" |> Option.defaultValue ""
@@ -75,7 +95,62 @@ let private parse(o: obj) : Status =
             match o?services: obj with
             | null -> None
             | services -> text services "drain"
+        WashesUntilClean =
+            match child o "care" with
+            | null -> None
+            | care -> int' care "washesUntil"
+        MonthKWh =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "thisMonthKWh"
+        MonthCost =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "cost"
+        Currency =
+            match child o "energy" with
+            | null -> ""
+            | e -> text e "currency" |> Option.defaultValue ""
+        Last7Days =
+            match child o "usage" with
+            | null -> None
+            | u -> int' u "last7Days"
+        MostUsed =
+            match child o "usage" with
+            | null -> None
+            | u -> text u "mostUsed"
     }
+
+/// The drum clean line and whether it needs attention: "Drum clean due", "after 1 wash".
+let careLine(s: Status) =
+    match s.WashesUntilClean with
+    | Some 0 -> "Drum clean due", true
+    | Some 1 -> "Drum clean after 1 wash", true
+    | Some n -> $"Drum clean in {n} washes", false
+    | None -> "", false
+
+/// Energy this month (with its cost) and the washes of the last 7 days.
+let statsLines(s: Status) = [|
+    match s.MonthKWh with
+    | Some kwh ->
+        let cost =
+            match s.MonthCost with
+            | Some c when c > 0.0 -> " · " + s.Currency + c.ToString("0.0")
+            | _ -> ""
+
+        "This month " + kwh.ToString("0.00") + " kWh" + cost
+    | None -> ()
+    match s.Last7Days with
+    | Some n ->
+        let most =
+            match s.MostUsed with
+            | Some m -> " · mostly " + m
+            | None -> ""
+
+        let washes = if n = 1 then "wash" else "washes"
+        $"{n} {washes} in 7 days{most}"
+    | None -> ()
+|]
 
 /// The status URL: the action's own, else the Homebridge host on port 8582.
 let statusUrl (homebridgeHost: string) (own: string option) =
@@ -139,6 +214,11 @@ type Model = {
     HintTone: string
     /// An error instead of the washer (offline, not set up).
     Error: string
+    /// Drum clean line ("" for none) and whether it needs attention.
+    Care: string
+    CareWarn: bool
+    /// Energy and usage lines, shown while no cycle runs.
+    Stats: string[]
 }
 
 let model (title: string) (fetched: Result<Status, string> option) (hint: string) (hintTone: string) =
@@ -153,6 +233,9 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
         Hint = ""
         HintTone = ""
         Error = ""
+        Care = ""
+        CareWarn = false
+        Stats = [||]
     }
 
     match fetched with
@@ -170,6 +253,9 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
             Pct = s.ProgressPct |> Option.defaultValue -1
             Hint = hint
             HintTone = hintTone
+            Care = fst(careLine s)
+            CareWarn = snd(careLine s)
+            Stats = statsLines s
       }
 
 [<Import("signature", "./WasherCanvas.js")>]
