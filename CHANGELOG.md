@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.20.0] - 2026-12-17
+
+- Washer energy page: today's energy and the last wash's, and the last 24 hours as bars, like the SmartThings app's hourly history (washer plugin 0.4.4 or later)
+
 ## [1.50.19.0] - 2026-12-17
 
 - Washer: pages, like the purifier's. A tap on the strip (or a key press) steps through the cycle, maintenance (washes until the drum needs cleaning, out of the washer's target, and the last clean) and energy (this month's bill and kWh, lifetime energy and water, live power where the washer measures it). The page goes back to the cycle when the washer's state changes (last minutes, done); a dial press on another page also goes back. Drain/Spin is started with the dial press only

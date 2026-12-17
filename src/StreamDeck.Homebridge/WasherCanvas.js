@@ -217,8 +217,15 @@ function energyContent(m) {
     const since = m.MonthSince > 0 ? shortDate(m.MonthSince, false) : "";
     const period = since ? `since ${since}` : "this month";
     const small = m.MonthCost >= 0 ? `${kwh} ${period}` : period;
+    const today = [
+        m.Watts >= 0 ? `Now ${Math.round(m.Watts)} W` : "",
+        m.TodayKWh >= 0 ? `Today ${m.TodayKWh.toFixed(1)} kWh` : "",
+        m.LastWashKWh >= 0 ? `last wash ${m.LastWashKWh.toFixed(1)} kWh` : "",
+    ]
+        .filter(Boolean)
+        .join(" · ");
     const lines = [
-        m.Watts >= 0 ? `Now ${Math.round(m.Watts)} W` : "Live power not reported by the washer",
+        today || "Live power not reported by the washer",
         [
             m.LifetimeKWh >= 0 ? `Lifetime ${Math.round(m.LifetimeKWh)} kWh` : "",
             m.WaterLitres >= 0 ? `${Math.round(m.WaterLitres).toLocaleString("en-IN")} L water` : "",
@@ -227,6 +234,24 @@ function energyContent(m) {
             .join(" · "),
     ];
     return [big, small, lines];
+}
+
+/** The last 24 hours as bars (oldest left), scaled to the busiest hour; a baseline for the rest. */
+function hourBars(ctx, values, x, y, w, h, color) {
+    const top = Math.max(...values, 1);
+    const step = w / values.length;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 3;
+    ctx.fillStyle = "rgba(255,255,255,0.22)";
+    ctx.fillRect(x, y + h - 1, w, 1);
+    ctx.fillStyle = color;
+    values.forEach((v, i) => {
+        if (v <= 0) return;
+        const bh = Math.max(2, (h - 2) * (v / top));
+        ctx.fillRect(x + i * step + 1, y + h - 1 - bh, Math.max(2, step - 2), bh);
+    });
+    ctx.restore();
 }
 
 function pageDial(ctx, m, tone) {
@@ -243,9 +268,11 @@ function pageDial(ctx, m, tone) {
         const [big, small, lines] = energyContent(m);
         dot(ctx, 12, 15, 4, "#ffd54f");
         fitted(ctx, `${m.Title || "Washer"} · Energy`, 22, 19, "500", 12, 10, 172, "#d0d0d0");
-        const w = fitted(ctx, big, 8, 50, "bold", 26, 16, 110, "#ffffff");
-        fitted(ctx, small, 8 + w + 6, 50, "600", 12, 9, 184 - w - 6, GREY);
-        lines.forEach((l, i) => fitted(ctx, l, 8, 74 + i * 18, "600", 12, 9, 184, i === 0 ? "#e0e0e0" : GREY));
+        const w = fitted(ctx, big, 8, 46, "bold", 24, 16, 110, "#ffffff");
+        fitted(ctx, small, 8 + w + 6, 46, "600", 12, 9, 184 - w - 6, GREY);
+        fitted(ctx, lines[0], 8, 64, "600", 12, 9, 184, "#e0e0e0");
+        if ((m.Hourly || []).some((v) => v > 0)) hourBars(ctx, m.Hourly, 8, 72, 184, 24, "#ffd54f");
+        else fitted(ctx, lines[1], 8, 84, "600", 12, 9, 184, GREY);
     }
 }
 

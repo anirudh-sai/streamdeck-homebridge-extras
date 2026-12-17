@@ -42,6 +42,10 @@ type Status = {
     LifetimeKWh: float option
     WaterLitres: float option
     Watts: float option
+    /// Today's energy, the last wash's (kWh) and the last 24 hours (Wh, oldest first).
+    TodayKWh: float option
+    LastWashKWh: float option
+    Hourly: float[]
 }
 
 [<Import("fetchWasher", "./WasherCanvas.js")>]
@@ -153,6 +157,21 @@ let private parse(o: obj) : Status =
             match child o "energy" with
             | null -> None
             | e -> float' e "watts"
+        TodayKWh =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "todayKWh"
+        LastWashKWh =
+            match child o "energy" with
+            | null -> None
+            | e -> float' e "lastWashKWh"
+        Hourly =
+            match child o "energy" with
+            | null -> [||]
+            | e ->
+                match e?hourly: obj with
+                | :? (obj[]) as a -> a |> Array.map(fun h -> float' h "wh" |> Option.defaultValue 0.0)
+                | _ -> [||]
     }
 
 /// The drum clean line and whether it needs attention: "Drum clean due", "after 1 wash".
@@ -267,6 +286,9 @@ type Model = {
     LifetimeKWh: float
     WaterLitres: float
     Watts: float
+    TodayKWh: float
+    LastWashKWh: float
+    Hourly: float[]
 }
 
 /// Pages a tap steps through.
@@ -299,6 +321,9 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
         LifetimeKWh = -1.0
         WaterLitres = -1.0
         Watts = -1.0
+        TodayKWh = -1.0
+        LastWashKWh = -1.0
+        Hourly = [||]
     }
 
     match fetched with
@@ -330,6 +355,9 @@ let model (title: string) (fetched: Result<Status, string> option) (hint: string
             LifetimeKWh = s.LifetimeKWh |> Option.defaultValue -1.0
             WaterLitres = s.WaterLitres |> Option.defaultValue -1.0
             Watts = s.Watts |> Option.defaultValue -1.0
+            TodayKWh = s.TodayKWh |> Option.defaultValue -1.0
+            LastWashKWh = s.LastWashKWh |> Option.defaultValue -1.0
+            Hourly = s.Hourly
       }
 
 [<Import("signature", "./WasherCanvas.js")>]
