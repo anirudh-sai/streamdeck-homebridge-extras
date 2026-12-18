@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.21.0] - 2026-12-18
+
+- TV Status shows the Apple TV's app again while it plays, even when the Apple TV's power reading still says off
+
 ## [1.50.20.0] - 2026-12-17
 
 - Washer energy page: today's energy and the last wash's, and the last 24 hours as bars, like the SmartThings app's hourly history (washer plugin 0.4.4 or later)

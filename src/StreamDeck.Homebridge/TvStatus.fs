@@ -118,6 +118,14 @@ let private parse(o: obj) : Tv =
         AtvOn =
             match o?appleTv: obj with
             | null -> None
+            // Something playing means it's on: the Apple TV's power reading can stay "off"
+            // after it wakes, which would hide its app.
+            | atv when
+                (match atv?playing: obj with
+                 | :? bool as p -> p
+                 | _ -> false)
+                ->
+                Some true
             | atv -> flag atv "on"
     }
 
