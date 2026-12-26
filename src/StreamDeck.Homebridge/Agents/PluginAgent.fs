@@ -4961,6 +4961,281 @@ let private outageWatch(state: PluginInnerState) =
             state
     | _ -> state
 
+// Bathroom freshener -------------------------------------------------------------------------
+// On the Mac running the helpers only, like the outage watch: the rules are in Freshener.fs, the spray goes
+// through the helper app on this Mac. The last spray is kept over a restart.
+
+let private freshKey = "streamdeck-homebridge.lastSpray"
+
+let mutable private freshState =
+    match Double.TryParse(outageLoad freshKey) with
+    | true, v -> Freshener.start v
+    | _ -> Freshener.start 0.0
+
+[<Emit("Date.now() / 1000")>]
+let private epochNow() : float = jsNative
+
+let mutable private freshSetup = ""
+
+/// Why the last spray happened ("visit", "came home", "pressed"), kept over a restart.
+let private freshReasonKey = "streamdeck-homebridge.lastSprayReason"
+let mutable private freshReason = outageLoad freshReasonKey
+/// A passing line on the Freshener keys: (text, tone, until).
+let mutable private freshNote = ("", "", DateTime.MinValue)
+
+/// Freshener keys and dials on screen: (is a dial, title, what is drawn now).
+let private freshActions =
+    System.Collections.Generic.Dictionary<string, bool * string * string>()
+
+let private postFreshRedraw = ref(fun () -> ())
+
+/// The freshener's battery and built-in timer, and when they were last asked for.
+let mutable private freshDevice: Freshener.Device option = None
+let mutable private freshAskedAt = DateTime.MinValue
+let mutable private freshReadAt = DateTime.MinValue
+
+/// Smart Panel keys pressed once: a second press before then sprays (the key can change by
+/// itself just as it is pressed, so one press is not enough there).
+let private freshPrimed = System.Collections.Generic.Dictionary<string, DateTime>()
+
+/// How long after a spray the Freshener takes a Smart Panel key ahead of the plugs.
+let private freshNewsSeconds = 120.0
+
+/// Spraying now, or sprayed a moment ago.
+let private freshNews() =
+    freshState.Sending
+    || epochNow() - freshState.LastSpray < freshNewsSeconds
+
+/// Set up on this Mac, and no Freshener key or dial of its own on the page.
+let private freshForSmartPanel() =
+    freshSetup <> ""
+    && freshActions.Keys |> Seq.forall smartPanels.ContainsKey
+
+let private renderFreshener(state: PluginInnerState) =
+    let text, tone, until = freshNote
+    let note = if DateTime.Now < until then text, tone else "", ""
+
+    for KeyValue(context, (isDial, title, drawn)) in Seq.toArray freshActions do
+        let note =
+            match freshPrimed.TryGetValue context with
+            | true, until when DateTime.Now < until -> "Press again", "accent"
+            | _ -> note
+
+        let model =
+            Freshener.model title freshState freshDevice freshReason note (epochNow())
+
+        let signature = Freshener.signature model
+
+        if signature <> drawn then
+            freshActions[context] <- (isDial, title, signature)
+
+            if isDial then
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(
+                    context,
+                    box {|
+                        canvas = Freshener.renderDial model
+                    |}
+                )
+            else
+                let image: Dto.SetImagePayload = {
+                    image = Freshener.renderKey model
+                    target = None
+                    state = None
+                }
+
+                state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+/// The battery and timer: the helper's last reading (it reads them after every spray) once a
+/// minute; from the freshener itself when that is over 6 h old, or 15 min while it says that
+/// something is wrong (batteries replaced, the timer turned off since).
+let private freshDeviceWatch(state: PluginInnerState) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+    let now = DateTime.Now
+
+    if
+        url <> ""
+        && outageHelperLocal url
+        && not freshState.Sending
+        && (freshSetup <> "" || freshActions.Count > 0)
+        && (now - freshAskedAt).TotalSeconds >= 60.0
+    then
+        freshAskedAt <- now
+
+        let maxAge =
+            if (Freshener.warning freshDevice).IsSome then
+                900.0
+            else
+                21600.0
+
+        let old =
+            freshDevice
+            |> Option.exists(fun d -> epochNow() - d.ReadAt < maxAge)
+            |> not
+
+        // Not before the helper's last reading has been seen; at most every 15 min.
+        let read =
+            old
+            && freshReadAt <> DateTime.MinValue
+            && (now - freshReadAt).TotalSeconds >= 900.0
+
+        if read then
+            freshReadAt <- now
+        elif freshReadAt = DateTime.MinValue then
+            freshReadAt <- now.AddSeconds -900.0
+
+        async {
+            let! device = Freshener.deviceInfo read
+
+            if device.IsSome then
+                let before = Freshener.warning freshDevice
+                freshDevice <- device
+                let after = Freshener.warning device
+
+                if after <> before then
+                    let text =
+                        after
+                        |> Option.map fst
+                        |> Option.defaultValue "battery and timer fine"
+
+                    state.replyAgent.Post <| PluginCommand.LogMessage $"Freshener: {text}"
+
+                postFreshRedraw.Value()
+        }
+        |> Async.StartImmediate
+
+let private trackFreshener (context: string) (isDial: bool) (settings: obj) =
+    let title =
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.bind(fun s -> s.Label)
+        |> Option.defaultValue ""
+
+    freshActions[context] <- (isDial, title.Trim(), "")
+
+/// Sends one spray (freshState.Sending is already set) and notes its answer.
+let private sendSpray (state: PluginInnerState) (reason: string) =
+    let log(text: string) =
+        state.replyAgent.Post <| PluginCommand.LogMessage $"Freshener: {text}"
+
+    async {
+        let! sent, text = Freshener.spray()
+        let at = epochNow()
+        freshState <- Freshener.answered freshState at sent
+
+        if sent then
+            freshReason <- reason
+            outageSave freshKey (string at)
+            outageSave freshReasonKey reason
+
+        freshNote <-
+            (if text = "sprayed" then
+                 "Sprayed", "good", DateTime.Now.AddSeconds 4.0
+             elif sent then
+                 "Sent, not confirmed", "warn", DateTime.Now.AddSeconds 10.0
+             else
+                 text, "warn", DateTime.Now.AddSeconds 10.0)
+
+        log $"spray ({reason}): {text}"
+        // The helper reads the battery right after the spray: shown soon after.
+        freshAskedAt <- DateTime.Now.AddSeconds -52.0
+        postFreshRedraw.Value()
+    }
+    |> Async.StartImmediate
+
+/// A press: one spray now, whatever the rules say (not while one is on its way). On a Smart
+/// Panel key, the second press within 5 s.
+let private pressFreshener (state: PluginInnerState) (context: string) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+
+    let confirmed =
+        not(smartPanels.ContainsKey context)
+        || (match freshPrimed.TryGetValue context with
+            | true, until -> DateTime.Now < until
+            | _ -> false)
+
+    if url = "" || not(outageHelperLocal url) then
+        freshNote <- ("Not on this Mac", "warn", DateTime.Now.AddSeconds 6.0)
+    elif not freshState.Sending && not confirmed then
+        freshPrimed[context] <- DateTime.Now.AddSeconds 5.0
+        scheduleTimer.Value "" "freshener" 5100
+    elif not freshState.Sending then
+        freshPrimed.Remove context |> ignore
+        freshState <- { freshState with Sending = true }
+        sendSpray state "pressed"
+
+    renderFreshener state
+
+let private freshenerWatch(state: PluginInnerState) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+
+    let log(text: string) =
+        state.replyAgent.Post <| PluginCommand.LogMessage $"Freshener: {text}"
+
+    match sharedScene state with
+    | Some {
+               FreshLightId = Some light
+               FreshDoorId = Some door
+               SomeoneHomeId = Some home
+               FreshHumidityId = humidity
+               FreshShowerId = shower
+           } when url <> "" && outageHelperLocal url ->
+        let setup = $"{light}|{door}|{home}|{humidity}|{shower}"
+
+        if setup <> freshSetup then
+            freshSetup <- setup
+            log "watching the bathroom"
+
+        // The same /sensors read as the Sensors keys and Smart Panels.
+        let key = $"sensors|{url}"
+        let now = DateTime.Now
+        let maxAge = max 1.0 (float state.updateInterval - 0.5)
+
+        let age =
+            match sensorResults.TryGetValue key with
+            | true, (_, at) -> (now - at).TotalSeconds
+            | _ -> Double.MaxValue
+
+        if age >= maxAge && not(energyInFlight.Contains key) then
+            energyInFlight.Add key |> ignore
+            energyStarted[key] <- now
+
+            async {
+                let! result = Sensors.fetch url false
+                sensorResults[key] <- (result, DateTime.Now)
+                energyInFlight.Remove key |> ignore
+            }
+            |> Async.StartImmediate
+
+        // An offline sensor or an old read says nothing.
+        let sensor(id: string) =
+            match sensorResults.TryGetValue key with
+            | true, (Ok sensors, at) when (now - at).TotalSeconds < 30.0 ->
+                sensors |> Array.tryFind(fun s -> s.Id = id && s.Online)
+            | _ -> None
+
+        let result =
+            Freshener.step freshState {
+                Now = epochNow()
+                Home = SceneStatus.isActive state.characteristics home
+                Light = SceneStatus.isActive state.characteristics light
+                DoorOpen = sensor door |> Option.bind(fun s -> s.Open)
+                Humidity = humidity |> Option.bind sensor |> Option.bind(fun s -> s.Humidity)
+                Shower = SceneStatus.isOn state.characteristics shower
+            }
+
+        freshState <- result.State
+        result.Note |> Option.iter log
+
+        if result.Spray then
+            match result.State.Pending with
+            | Some p when p.Reason = "someone came home" -> sendSpray state "came home"
+            | _ -> sendSpray state "visit"
+    | _ ->
+        if freshSetup <> "" then
+            freshSetup <- ""
+            freshState <- Freshener.start freshState.LastSpray
+            log "off (light, door, Someone home or the helper on this Mac not set)"
+
 /// The total shown on keys: the Inverter Circuit, unless the Power Circuit draws more.
 let mutable private smartTotalKind = "inverter"
 
@@ -4991,6 +5266,8 @@ let private smartKindOf (action: string) (settings: obj) =
         Some "purifier"
     elif action = Domain.ActionName.Washer then
         Some "washer"
+    elif action = Domain.ActionName.Freshener then
+        Some "freshener"
     elif action = Domain.ActionName.Ac then
         Some "ac"
     elif action = Domain.ActionName.AirQuality then
@@ -5321,6 +5598,7 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
                 | true, v -> Some v
                 | _ when kind = "nowplaying" -> Some(Domain.ActionName.NowPlaying, emptyObj())
                 | _ when kind = "tvstatus" -> Some(Domain.ActionName.TvStatus, emptyObj())
+                | _ when kind = "freshener" -> Some(Domain.ActionName.Freshener, emptyObj())
                 | _ -> None
 
         // A plug the helper reads, with no Energy meter action seen for it; the first AC in
@@ -6005,6 +6283,9 @@ let private smartLive(state: PluginInnerState) =
             "purifier"
         if sensorsLive then
             "sensors"
+        // Just sprayed: ahead of the plugs.
+        if freshNews() && freshForSmartPanel() then
+            "freshener"
         match meterLive with
         | Some kind -> kind
         | None -> ()
@@ -6090,8 +6371,15 @@ let private smartReadouts() =
         |> List.ofArray
 
     // Only plugs drawing power (see smartLive), of those in the circuit totals.
-    seen @ plugs
-    |> List.filter(fun k -> not(k.StartsWith "meter:") || smartActiveMeters.Contains k)
+    let shown =
+        seen @ plugs
+        |> List.filter(fun k -> not(k.StartsWith "meter:") || smartActiveMeters.Contains k)
+
+    // The Freshener, just sprayed, takes a plug's key: the last plug gives way (it is still among
+    // the last fallbacks, so it comes back where a key is spare).
+    match shown |> List.tryFindBack(fun k -> k.StartsWith "meter:") with
+    | Some plug when freshNews() && freshForSmartPanel() -> shown |> List.filter(fun k -> k <> plug)
+    | _ -> shown
 
 /// The scene is shown on the page (set while assigning, before the keys fall back).
 let mutable private smartSceneShown = false
@@ -6173,13 +6461,22 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
         // where space is left (the scene key never beside a scene dial, see smartAssign). No scene status on the dials: the scene key first, so the scene
         // is always on the page.
         if smartSceneOnDial || smartSceneShown then
-            readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes @ controls
+            readings
+            @ [ "doors"; "supply"; "tvstatus" ]
+            @ scenes
+            @ controls
+            @ [ "freshener" ]
         elif fst smartLayouts[smartLayout] = "controls" then
-            controls @ readings @ [ "doors"; "supply"; "tvstatus" ] @ scenes
+            controls
+            @ readings
+            @ [ "doors"; "supply"; "tvstatus" ]
+            @ scenes
+            @ [ "freshener" ]
         else
             "scenekey" :: readings
             @ [ "movie"; "doors"; "supply"; "tvstatus" ]
             @ scenes
+            @ [ "freshener" ]
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -6339,6 +6636,7 @@ let private smartAssign(state: PluginInnerState) =
             // Filter life: a hidden page of the purifier, so a spare key may show it.
             | "aqi:3" -> true
             | "scenekey" -> cfg.IsSome
+            | "freshener" -> freshForSmartPanel()
             | k when k.StartsWith "scene:" -> cfg.IsSome
             | _ -> true)
 
@@ -6682,6 +6980,8 @@ let private smartAssign(state: PluginInnerState) =
             3
         elif kind = "washer" then
             4
+        elif kind = "freshener" then
+            5
         elif kind = "sensors" then
             10
         elif kind = "humidity" then
@@ -7388,6 +7688,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                 washerRedrawPending <- true
                 agent.Value.Post(PluginEvent.Timer("", "washer"))
 
+    // A spray was answered: the Freshener keys show it at once.
+    postFreshRedraw.Value <- fun () -> agent.Value.Post(PluginEvent.Timer("", "freshener"))
+
     // An Apple TV app icon for TV Status has loaded: draw it.
     TvStatus.onIconLoaded(fun () -> postTvStatusRedraw.Value())
 
@@ -8085,6 +8388,19 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         washerRedrawPending <- false
                         return! loop(renderWasher state)
                     | PluginEvent.Timer(_, "washerread") -> return! loop(renderWasherWith true state)
+                    | PluginEvent.Timer(_, "freshener") ->
+                        renderFreshener state
+                        return! loop state
+                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Freshener ->
+                        pressFreshener state event.context
+                        return! loop state
+                    | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Freshener ->
+                        pressFreshener state event.context
+                        return! loop state
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Freshener ->
+                        trackFreshener event.context (payload.controller = "Encoder") payload.settings
+                        renderFreshener state
+                        return! loop state
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Washer ->
                         return! loop(nextWasherPage state event.context)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Washer ->
@@ -8694,6 +9010,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let t0 = DateTime.Now
                         let! state = updateActions(checkTickDelay state)
                         let state = outageWatch state
+                        freshenerWatch state
+                        freshDeviceWatch state
+                        renderFreshener state
                         let t1 = DateTime.Now
 
                         noteSupply state
@@ -8772,6 +9091,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.WillAppear(event, payload) ->
                         if event.action = Domain.ActionName.SceneController then
                             sceneControllers.Add event.context |> ignore
+
+                        if event.action = Domain.ActionName.Freshener then
+                            trackFreshener event.context (payload.controller = "Encoder") payload.settings
+                            renderFreshener state
 
                         let! state = updateActions state
                         let actionSetting = Domain.tryParse<Domain.ActionSetting> payload.settings
@@ -8860,6 +9183,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let sceneActions = state.sceneActions |> Map.remove event.context
                         let washerActions = state.washerActions |> Map.remove event.context
                         washerPrimed.Remove event.context |> ignore
+                        freshActions.Remove event.context |> ignore
+                        freshPrimed.Remove event.context |> ignore
                         SceneStatus.forget event.context
                         sceneControllers.Remove event.context |> ignore
                         scenePicks.Remove event.context |> ignore
@@ -8884,6 +9209,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && tvStatusActions.IsEmpty
                                 && sceneActions.IsEmpty
                                 && washerActions.IsEmpty
+                                && freshActions.Count = 0
                                 && smartPanels.Count = 0
                                 ->
                                 stop()

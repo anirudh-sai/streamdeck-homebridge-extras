@@ -170,6 +170,13 @@ and SceneConfig = {
     DelayId: string option
     /// Outage watch (temporary): off stops the plugin switching Power from the plugs; none: on.
     OutageWatchId: string option
+    /// Bathroom freshener: the bathroom light, and the helper's door and humidity sensors (their
+    /// ids). It sprays only with a light and a door picked.
+    FreshLightId: string option
+    FreshDoorId: string option
+    FreshHumidityId: string option
+    /// On for a while after a shower (e.g. RecentShower): one spray once the bathroom is empty.
+    FreshShowerId: string option
 }
 
 let emptyActionSetting = {
@@ -235,6 +242,10 @@ let emptySceneConfig = {
     DelayId = None
     AlbumLightId = None
     OutageWatchId = None
+    FreshLightId = None
+    FreshDoorId = None
+    FreshHumidityId = None
+    FreshShowerId = None
 }
 
 module ActionName =
@@ -300,6 +311,10 @@ module ActionName =
     /// Washer (homebridge-samsung-washer-local): cycle, stage and time left; Drain/Spin.
     [<Literal>]
     let Washer = "com.sergeytihon.homebridge.washer"
+
+    /// Freshener: when the bathroom air freshener last sprayed; a press sprays now.
+    [<Literal>]
+    let Freshener = "com.sergeytihon.homebridge.freshener"
 
     /// Smart Panel: shows whatever matters now (Now Playing, TV Status, the scene, the
     /// inverter during a power cut, air quality, sensors), drawn by the actions it borrows.

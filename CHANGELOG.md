@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.50.25.0] - 2026-12-26
+
+- Freshener: battery level, and a warning when the batteries are low (at the end the freshener confirms sprays without spraying) or when its built-in timer is on. Needs the current helper app (tools/airfreshener-helper)
+
+## [1.50.24.0] - 2026-12-26
+
+- Smart Panels: the Freshener shows on a key for 2 min after a spray, ahead of the plugs, and otherwise only on a key nothing else needs. Not while a Freshener key or dial of its own is on the page. There, spraying takes two presses within 5 s
+
+## [1.50.23.0] - 2026-12-26
+
+- New Freshener action (key or dial): when the bathroom air freshener last sprayed and why; a press sprays now
+- Bathroom freshener: a Recent shower switch in the Scene Controller setup: once it turns on, the bathroom is sprayed once when it is empty, whatever the time since the last spray and the humidity
+
+## [1.50.22.0] - 2026-12-26
+
+- Bathroom freshener: with a bathroom light and door sensor picked in the Scene Controller setup (and a humidity sensor), the Stream Deck on the Homebridge server sprays a Godrej Aer Smart Matic over Bluetooth, through a small helper app (tools/airfreshener-helper), once the bathroom is empty: if the last spray was over 30 min ago, or the light was on for over 5 min with the humidity at 80% or less. Also once when Someone home turns on; never on a schedule or while no one is home
+
 ## [1.50.21.0] - 2026-12-18
 
 - TV Status shows the Apple TV's app again while it plays, even when the Apple TV's power reading still says off

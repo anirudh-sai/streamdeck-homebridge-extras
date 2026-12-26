@@ -15,6 +15,7 @@
     <Compile Include="Sensors.fs" />
     <Compile Include="TvStatus.fs" />
     <Compile Include="SceneStatus.fs" />
+    <Compile Include="Freshener.fs" />
     <Compile Include="NowPlaying.fs" />
     <Compile Include="TvInputCanvas.fs" />
     <Compile Include="Pi\PiModel.fs" />
@@ -33,6 +34,7 @@
     <Compile Include="Pi\Components\ActionAc.fs" />
     <Compile Include="Pi\Components\ActionPurifier.fs" />
     <Compile Include="Pi\Components\ActionWasher.fs" />
+    <Compile Include="Pi\Components\ActionFreshener.fs" />
     <Compile Include="Pi\Components\ActionEnergy.fs" />
     <Compile Include="Pi\Components\ActionSensors.fs" />
     <Compile Include="Pi\Components\ActionTvStatus.fs" />

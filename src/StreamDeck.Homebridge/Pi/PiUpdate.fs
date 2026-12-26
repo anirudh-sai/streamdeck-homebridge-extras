@@ -64,7 +64,9 @@ let loadPowerDevicesOnce(model: PiModel) =
 /// Sensors: asks the helper for its hub sensors the first time the settings page has what it needs.
 let loadSensorsOnce(model: PiModel) =
     if
-        model.ActionType = Some Domain.ActionName.Sensors
+        (model.ActionType = Some Domain.ActionName.Sensors
+         // The bathroom freshener's door and humidity pickers.
+         || model.ActionType |> Option.exists Domain.ActionName.isScene)
         && model.Sensors.IsNone
         && model.GlobalsLoaded
         && Domain.helperBase (Some model.ServerInfo) model.ActionSetting <> ""

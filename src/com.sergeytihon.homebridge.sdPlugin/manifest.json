@@ -235,6 +235,29 @@
     },
     {
       "Icon": "resources/pluginIcon",
+      "Name": "Freshener",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/freshener.json",
+        "TriggerDescription": {
+          "Push": "Spray now"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "A Bluetooth air freshener: when it last sprayed; a press sprays now.",
+      "UUID": "com.sergeytihon.homebridge.freshener"
+    },
+    {
+      "Icon": "resources/pluginIcon",
       "Name": "Energy Meter",
       "Controllers": [
         "Keypad",

@@ -26,6 +26,7 @@ let private idleChoices = [
     "scene", "Scene switcher (dial) / scene panel (key)"
     "purifier", "Air Purifier"
     "washer", "Washer"
+    "freshener", "Freshener (key)"
     "sensors", "Sensors"
     "power", "Power Circuit total"
     "inverter", "Inverter Circuit total"
@@ -70,5 +71,5 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
         "Layout key: pick it under When idle on one key. Each press moves to the next layout: Auto (Now Playing on a dial strip), Album art (the cover over a 2 x 2 block of keys), Now Playing (the cover plus skip and track keys, over all the keys) and Controls (the scene key and Movie Mode first on the keys)."
 
     hint
-        "A Smart Panel works like the action it shows (a tap, press or turn does the same), and stays put for 10 s after you touch it. It uses the setups of your other actions: set up Now Playing, TV Status, Air Purifier, AC, Sensors and the Energy Totals (labelled Inverter Circuit and Power Circuit) once, on any page."
+        "The Freshener (once set up, on the Mac running its helper app) takes a key from a plug for 2 min after a spray, else only a key nothing else needs; there it takes two presses within 5 s to spray. A Smart Panel works like the action it shows (a tap, press or turn does the same), and stays put for 10 s after you touch it. It uses the setups of your other actions: set up Now Playing, TV Status, Air Purifier, AC, Sensors and the Energy Totals (labelled Inverter Circuit and Power Circuit) once, on any page."
 ]

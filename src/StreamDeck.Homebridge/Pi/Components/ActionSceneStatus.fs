@@ -128,6 +128,24 @@ let private conditionCandidates(model: PiModel) =
     |> Array.sortBy(fun s -> s.serviceName.ToLower(), s.aid)
     |> Array.map(fun s -> s.uniqueId, s.serviceName)
 
+/// The helper's sensors of one kind; the one picked stays listed while the helper does not offer it.
+let private sensorSelect (model: PiModel) kind (label: string) (value: string option) onPick =
+    let sensors =
+        match model.Sensors with
+        | Some(Ok sensors) ->
+            sensors
+            |> Array.filter(fun s -> s.Kind = kind)
+            |> Array.map(fun s -> s.Id, (if s.Hub = "" then s.Name else $"{s.Name} ({s.Hub})"))
+        | _ -> [||]
+
+    let missing =
+        value
+        |> Option.filter(fun id -> not(sensors |> Array.exists(fun (i, _) -> i = id)))
+        |> Option.map(fun id -> id, (if model.Sensors.IsNone then "Loading…" else "Not found now"))
+        |> Option.toArray
+
+    switchSelect (Array.append sensors missing) label value onPick
+
 /// Up to three accessories in a list (a new slot shows once the last one is picked).
 let private idSlots
     (all: (string * string)[])
@@ -412,6 +430,24 @@ let private body (showLabel: bool) (model: PiModel) (dispatch: PiMsg -> unit) = 
 
     hint
         "Power: on with mains power, off during a power cut. Bedroom off: on while the bedroom lights are off. Outage watch (temporary): the Stream Deck on the Homebridge Mac turns Power off when every Power Circuit plug stops answering for 5 s while an Inverter Circuit plug still answers, and back on once one answers again for 18 s; off stops it, none picked: on."
+
+    heading "Bathroom freshener"
+
+    switchSelect (conditionCandidates model) "Bathroom light" cfg.FreshLightId (fun id ->
+        change { cfg with FreshLightId = id })
+
+    sensorSelect model "contact" "Bathroom door" cfg.FreshDoorId (fun id -> change { cfg with FreshDoorId = id })
+
+    sensorSelect model "climate" "Humidity" cfg.FreshHumidityId (fun id -> change { cfg with FreshHumidityId = id })
+
+    switchSelect all "Recent shower" cfg.FreshShowerId (fun id -> change { cfg with FreshShowerId = id })
+
+    match model.Sensors with
+    | Some(Error error) -> Pi.message "caution" "orange" error
+    | _ -> ()
+
+    hint
+        "The Stream Deck on the Mac running the helpers sprays the Bluetooth air freshener (its helper app must run there) once the bathroom is empty: the light went off and the door is closed for 20 s. Only if the last spray was over 30 min ago, or the light was on for over 5 min and the humidity stayed at 80% or less. Recent shower: a switch that turns on after a shower; the bathroom is then sprayed once when it is empty, whatever the time and humidity. It also sprays once when Someone home (under Screen blackout) turns on, and never while it is off. Light or door set to None: no sprays."
 
     heading "Sleep and wake-up"
 
