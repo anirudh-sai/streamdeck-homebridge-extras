@@ -379,12 +379,25 @@ export function renderKey(m) {
         return canvas.toDataURL("image/png");
     }
 
+    // A command offered: "Start?" over the course, or "Pause?" over "press again".
+    const offer = /^Press again: (\S+)(?: (.+))?$/.exec(m.Hint);
+    if (offer) {
+        const word = offer[1] === "Drain/Spin" ? "Drain" : offer[1][0].toUpperCase() + offer[1].slice(1);
+        const green = HINT_TONES.accent;
+        fitted(ctx, `${word}?`, 72, 78, "bold", 36, 18, 130, green);
+        if (offer[2]) fitted(ctx, offer[2], 72, 102, "600", 15, 10, 130, "#ffffff");
+        fitted(ctx, "Press again", 72, 126, "600", 15, 10, 130, green);
+        return canvas.toDataURL("image/png");
+    }
+
     const [big, bigColor] = mainText(m);
     fitted(ctx, big, 72, 78, "bold", 36, 18, 130, bigColor);
 
     if (showsProgress(m)) {
         bar(ctx, 16, 92, 112, 6, m.Pct, tone);
-        fitted(ctx, stageText(m), 72, 126, "600", 15, 10, 130, tone);
+        // A command offered, sent or refused, else the stage.
+        const line = m.HintTone && m.HintTone !== "grey" ? m.Hint : "";
+        fitted(ctx, line || stageText(m), 72, 126, "600", 15, 10, 130, line ? HINT_TONES[m.HintTone] : tone);
     } else {
         // The hint (done: Drum/Spin), else a drum clean that is close, else the course.
         const [line, color] = m.Hint

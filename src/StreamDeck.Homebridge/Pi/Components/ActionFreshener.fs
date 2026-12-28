@@ -22,7 +22,7 @@ let view (model: PiModel) (dispatch: PiMsg -> unit) = [
                 prop.className SdPi.ItemValue
                 prop.style [ style.color "#9e9e9e"; style.fontSize 11 ]
                 prop.text
-                    "Shows when the air freshener last sprayed. A press (key or dial) sprays now, whatever the rules say; the next automatic spray counts from it. The battery level is read after each spray; a line warns when the batteries are low, or when the freshener's own timer is on. Works on the Mac where the freshener's helper app runs. The rules (light, door, humidity, recent shower) are under Bathroom freshener in a Scene Controller's settings."
+                    "Shows when the air freshener last sprayed. A press (key or dial) sprays now, whatever the rules say; the next automatic spray counts from it. After putting in a new refill, hold the key (or dial) for a moment, let go, and press again within 5 s: that resets the freshener's refill count and doesn't spray. The battery level is read after each spray; a line warns when the batteries are low, or when the freshener's own timer is on. It sprays from the Mac where the freshener's helper app runs; a Stream Deck on another Mac shows the last spray and battery only. The rules (light, door, humidity, recent shower) are under Bathroom freshener in a Scene Controller's settings."
             ]
         ]
     ]

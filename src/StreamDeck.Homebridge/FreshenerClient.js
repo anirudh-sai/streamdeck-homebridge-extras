@@ -1,17 +1,22 @@
 // The air freshener helper app (tools/airfreshener-helper), on this Mac only.
 const HELPER = "http://127.0.0.1:8766";
-const SPRAY_URL = `${HELPER}/spray`;
 
 /** One spray: { sent, text }. sent: the command went out, acknowledged or not. */
-export async function spray() {
+export const spray = () => send("spray");
+
+/** Tells the freshener a new refill is in (no spray): { sent, text }. */
+export const resetRefill = () => send("refill");
+
+async function send(command) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     try {
-        const response = await fetch(SPRAY_URL, {
+        const response = await fetch(`${HELPER}/${command}`, {
             method: "POST",
             headers: { "X-Air-Freshener": "1" },
             signal: controller.signal,
         });
+        if (response.status === 404) return { sent: false, text: "Update the helper app" };
         const body = await response.json();
         const text = body.result || body.error || `error ${response.status}`;
         return { sent: response.ok || text.startsWith("sent"), text };

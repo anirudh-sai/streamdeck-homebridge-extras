@@ -24,6 +24,8 @@ type Status = {
     AllowWrites: bool
     /// The Homebridge name of the Drain/Spin switch.
     DrainService: string option
+    /// Its Running switch: off pauses, on resumes (or starts the selected course when idle).
+    RunningService: string option
     /// Washes left before the washer asks for a drum clean (0: due now).
     WashesUntilClean: int option
     /// Energy this month (kWh), its cost and currency symbol (washer plugin 0.4.0).
@@ -108,6 +110,10 @@ let private parse(o: obj) : Status =
             match o?services: obj with
             | null -> None
             | services -> text services "drain"
+        RunningService =
+            match o?services: obj with
+            | null -> None
+            | services -> text services "running"
         WashesUntilClean =
             match child o "care" with
             | null -> None
@@ -252,6 +258,41 @@ let phase(s: Status) =
         "off"
     else
         "idle"
+
+/// What the controls can do to the washer.
+[<RequireQualifiedAccess>]
+type Command =
+    | Pause
+    | Resume
+    /// Starts the course selected on the washer.
+    | Start
+    | Drain
+
+/// The command the washer's phase allows now.
+let command(s: Status) =
+    match phase s with
+    | "running"
+    | "ending"
+    | "drain" -> Some Command.Pause
+    | "paused" -> Some Command.Resume
+    | "idle" -> Some Command.Start
+    | "done" -> Some Command.Drain
+    | _ -> None
+
+/// The washer shows that the command worked.
+let achieved (command: Command) (s: Status) =
+    match command, phase s with
+    | Command.Pause, "paused"
+    | Command.Drain, "drain" -> true
+    | (Command.Resume | Command.Start), ("running" | "ending" | "drain") -> true
+    | _ -> false
+
+let commandText (command: Command) (s: Status) =
+    match command with
+    | Command.Pause -> "pause"
+    | Command.Resume -> "resume"
+    | Command.Start -> "start " + (s.Course |> Option.defaultValue "the cycle")
+    | Command.Drain -> "Drain/Spin"
 
 /// The drawing: plain values only (passed to WasherCanvas.js as they are).
 type Model = {

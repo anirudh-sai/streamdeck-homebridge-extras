@@ -4081,8 +4081,8 @@ let renderTvStatus = renderTvStatusWith false
 
 // Washer ---------------------------------------------------------------------
 // homebridge-samsung-washer-local: its status JSON per URL, read in the background like the TV
-// status; a "washer" Timer event redraws when one arrives. Drain/Spin goes through the washer's
-// Homebridge switch (the plugin checks Remote Control and that no cycle runs).
+// status; a "washer" Timer event redraws when one arrives. Drain/Spin, pause, resume and start go
+// through the washer's Homebridge switches (the washer plugin checks Remote Control).
 
 let private washerResults =
     System.Collections.Generic.Dictionary<string, Result<Washer.Status, string> * DateTime>()
@@ -4091,8 +4091,18 @@ let private washerInFlight = System.Collections.Generic.HashSet<string>()
 let mutable private washerRedrawPending = false
 let private postWasherRedraw = ref(fun () -> ())
 
-/// Panels pressed once while the washer is done: a second press before then starts Drain/Spin.
-let private washerPrimed = System.Collections.Generic.Dictionary<string, DateTime>()
+/// Panels pressed once: the command a second press before then sends.
+let private washerPrimed =
+    System.Collections.Generic.Dictionary<string, Washer.Command * DateTime>()
+
+/// When each washer key went down (a hold offers the command, a short press turns the page).
+let private washerDownAt = System.Collections.Generic.Dictionary<string, DateTime>()
+let private washerHold = TimeSpan.FromMilliseconds 600.0
+
+let private washerOffer(context: string) =
+    match washerPrimed.TryGetValue context with
+    | true, (command, until) when until > DateTime.Now -> Some command
+    | _ -> None
 
 /// The page each washer panel shows (0 cycle, 1 maintenance, 2 energy), and the phase it was
 /// picked in: a change of phase (ending, done) brings the cycle page back.
@@ -4110,8 +4120,8 @@ let private washerPage (context: string) (phase: string) =
 /// A line shown instead of the hint for a while (sent, failed, can't): text, tone, until.
 let mutable private washerNote = ("", "", DateTime.MinValue)
 
-/// Drain/Spin sent: until when it should have started (then "didn't start").
-let mutable private washerSentUntil = DateTime.MinValue
+/// The command sent and until when the washer should show it (then "didn't ...").
+let mutable private washerSent: (Washer.Command * DateTime) option = None
 
 let private washerUrl (state: PluginInnerState) (setting: Domain.ActionSetting) =
     let host = state.globals |> Option.map(fun g -> g.Host) |> Option.defaultValue ""
@@ -4145,33 +4155,43 @@ let private washerStatus(url: string) =
     | _ -> None
 
 /// The bottom line: what a press does now, or why it can't.
-let private washerHint (context: string) (status: Washer.Status option) =
+let private washerHint (context: string) (isDial: bool) (status: Washer.Status option) =
     let now = DateTime.Now
     let phase = status |> Option.map Washer.phase |> Option.defaultValue ""
 
-    // Drain/Spin running: the note that it is starting is done.
-    if phase = "drain" then
-        washerSentUntil <- DateTime.MinValue
+    match washerSent, status with
+    | Some(command, _), Some s when Washer.achieved command s ->
+        washerSent <- None
         washerNote <- ("", "", DateTime.MinValue)
+    | Some(command, until), _ when now > until ->
+        let failed =
+            match command with
+            | Washer.Command.Pause -> "Didn't pause"
+            | Washer.Command.Resume -> "Didn't resume"
+            | Washer.Command.Start -> "Didn't start"
+            | Washer.Command.Drain -> "Drain/Spin didn't start"
 
-    if washerSentUntil <> DateTime.MinValue && now > washerSentUntil then
-        washerSentUntil <- DateTime.MinValue
-        washerNote <- ("Drain/Spin didn't start", "warn", now.AddSeconds 10.0)
+        washerSent <- None
+        washerNote <- (failed, "warn", now.AddSeconds 10.0)
+        scheduleTimer.Value "" "washer" 10100
+    | _ -> ()
 
     let note, tone, until = washerNote
+    let press = if isDial then "Press" else "Hold"
 
     if until > now then
         note, tone
     else
-        match status, phase with
-        | _, "ending" -> "Drain/Spin once it's done", "grey"
-        | Some s, "done" when not s.RemoteControl -> "Smart Control is off", "warn"
-        | Some s, "done" when not s.AllowWrites -> "Commands off in Homebridge", "grey"
-        | Some _, "done" ->
-            match washerPrimed.TryGetValue context with
-            | true, until when until > now -> "Press again: Drain/Spin", "accent"
-            | _ -> "Press: start Drain/Spin", "accent"
-        | _ -> "", ""
+        match status, washerOffer context with
+        | Some s, Some command -> $"Press again: {Washer.commandText command s}", "accent"
+        | _ ->
+            match status, phase with
+            | _, "ending" -> "Drain/Spin once it's done", "grey"
+            | Some s, ("done" | "paused") when not s.RemoteControl -> "Smart Control is off", "warn"
+            | Some s, ("done" | "paused") when not s.AllowWrites -> "Commands off in Homebridge", "grey"
+            | Some _, "done" -> $"{press}: start Drain/Spin", "accent"
+            | Some _, "paused" -> $"{press}: resume", "accent"
+            | _ -> "", ""
 
 let renderWasherWith (force: bool) (state: PluginInnerState) =
     let mutable actions = state.washerActions
@@ -4192,7 +4212,7 @@ let renderWasherWith (force: bool) (state: PluginInnerState) =
             | Some(Ok s) when s.Connected -> Some s
             | _ -> None
 
-        let hint, tone = washerHint context ok
+        let hint, tone = washerHint context action.IsEncoder ok
 
         let title =
             action.Setting.Label
@@ -4242,8 +4262,9 @@ let private nextWasherPage (state: PluginInnerState) (context: string) =
         washerPrimed.Remove context |> ignore
         renderWasher state
 
-/// A dial press. Done: the first press asks, a second within 5 s turns on the Drain/Spin
-/// switch. On another page it goes back to the cycle page; otherwise it reads the washer again.
+/// A dial press (or a held key). The first press offers what the washer's state allows (pause,
+/// resume, start the selected course, Drain/Spin), a second within 5 s sends exactly that. On
+/// another page it goes back to the cycle page.
 let private pressWasher (state: PluginInnerState) (context: string) =
     if washerPages.ContainsKey context then
         washerPages.Remove context |> ignore
@@ -4256,52 +4277,82 @@ let private pressWasher (state: PluginInnerState) (context: string) =
         | Some action ->
             let url = washerUrl state action.Setting
 
+            // Only a recent answer: "On" resumes a paused cycle but starts one when idle.
             let status =
-                match washerStatus url with
-                | Some(Ok s) when s.Connected -> Some s
+                match washerResults.TryGetValue url with
+                | true, (Ok s, at) when s.Connected && (now - at).TotalSeconds < 20.0 -> Some s
                 | _ -> None
 
             let say text tone seconds =
                 washerNote <- (text, tone, now.AddSeconds seconds)
                 scheduleTimer.Value "" "washer" (int(seconds * 1000.0) + 100)
 
-            match status with
-            | Some s when Washer.phase s = "done" ->
+            let offered = washerOffer context
+            washerPrimed.Remove context |> ignore
+
+            match
+                status
+                |> Option.bind(fun s -> Washer.command s |> Option.map(fun c -> s, c))
+            with
+            | None -> renderWasherWith true state
+            | Some _ when washerSent.IsSome -> renderWasherWith true state
+            | Some(s, command) ->
                 if not s.RemoteControl then
                     say "Smart Control is off" "warn" 5.0
                 elif not s.AllowWrites then
                     say "Commands off in Homebridge" "warn" 5.0
+                elif offered <> Some command then
+                    washerNote <- ("", "", DateTime.MinValue)
+                    washerPrimed[context] <- (command, now.AddSeconds 5.0)
+                    scheduleTimer.Value "" "washer" 5100
                 else
-                    match washerPrimed.TryGetValue context with
-                    | true, until when until > now ->
-                        washerPrimed.Remove context |> ignore
+                    let wanted, value, sending =
+                        match command with
+                        | Washer.Command.Pause -> s.RunningService, 0.0, "Pausing…"
+                        | Washer.Command.Resume -> s.RunningService, 1.0, "Resuming…"
+                        | Washer.Command.Start -> s.RunningService, 1.0, "Starting…"
+                        | Washer.Command.Drain ->
+                            Some(s.DrainService |> Option.defaultValue "Drain/Spin"), 1.0, "Starting Drain/Spin…"
 
-                        let wanted = s.DrainService |> Option.defaultValue "Drain/Spin"
+                    let isDrain = command = Washer.Command.Drain
 
-                        let switchId =
-                            state.serviceNames
-                            |> Map.tryFindKey(fun id name ->
-                                (name = wanted || name.EndsWith "Drain/Spin")
-                                && state.characteristics.ContainsKey((id, "On")))
+                    let switchId =
+                        state.serviceNames
+                        |> Map.tryFindKey(fun id name ->
+                            (Some name = wanted || (isDrain && name.EndsWith "Drain/Spin"))
+                            && state.characteristics.ContainsKey((id, "On")))
 
-                        match switchId with
-                        | Some id ->
-                            sendAc state context id "On" 1.0
+                    match switchId with
+                    | Some id ->
+                        sendAc state context id "On" value
 
-                            state.replyAgent.Post
-                            <| PluginCommand.LogMessage $"Washer: Drain/Spin sent ({wanted})"
+                        state.replyAgent.Post
+                        <| PluginCommand.LogMessage $"Washer: {Washer.commandText command s} sent"
 
-                            washerSentUntil <- now.AddSeconds 30.0
-                            say "Starting Drain/Spin…" "accent" 30.0
-                            scheduleTimer.Value "" "washerread" 6000
-                            scheduleTimer.Value "" "washerread" 15000
-                        | None -> say "No Drain/Spin switch in Homebridge" "warn" 6.0
-                    | _ ->
-                        washerPrimed[context] <- now.AddSeconds 5.0
-                        scheduleTimer.Value "" "washer" 5100
+                        washerSent <- Some(command, now.AddSeconds 30.0)
+                        say sending "accent" 30.0
+                        scheduleTimer.Value "" "washerread" 6000
+                        scheduleTimer.Value "" "washerread" 15000
+                    | None -> say "No washer switch in Homebridge" "warn" 6.0
 
                 renderWasher state
-            | _ -> renderWasherWith true state
+
+/// A key: a short press turns the page; a hold offers the command and the next press sends it.
+let private releaseWasherKey (state: PluginInnerState) (context: string) =
+    let held =
+        match washerDownAt.TryGetValue context with
+        | true, at -> DateTime.Now - at >= washerHold
+        | _ -> false
+
+    washerDownAt.Remove context |> ignore
+
+    if held then
+        washerPages.Remove context |> ignore
+
+    if held || (washerOffer context).IsSome then
+        pressWasher state context
+    else
+        nextWasherPage state context
 
 /// TV Status Brightness / Volume page: a turn sets the accessory's characteristic directly, as the Adjust dial
 /// does (sent without waiting, the value held for optimisticWindow), and every dial showing it
@@ -4994,9 +5045,15 @@ let mutable private freshDevice: Freshener.Device option = None
 let mutable private freshAskedAt = DateTime.MinValue
 let mutable private freshReadAt = DateTime.MinValue
 
-/// Smart Panel keys pressed once: a second press before then sprays (the key can change by
-/// itself just as it is pressed, so one press is not enough there).
-let private freshPrimed = System.Collections.Generic.Dictionary<string, DateTime>()
+/// Keys waiting for a second press, until when, and whether it resets the refill (after a hold)
+/// or sprays (Smart Panel keys only: they can change by themselves just as they are pressed).
+let private freshPrimed =
+    System.Collections.Generic.Dictionary<string, bool * DateTime>()
+
+/// When each key or dial went down, and how long a hold is.
+let private freshDownAt = System.Collections.Generic.Dictionary<string, DateTime>()
+let private freshHold = TimeSpan.FromMilliseconds 600.0
+let mutable private freshResetting = false
 
 /// How long after a spray the Freshener takes a Smart Panel key ahead of the plugs.
 let private freshNewsSeconds = 120.0
@@ -5013,12 +5070,25 @@ let private freshForSmartPanel() =
 
 let private renderFreshener(state: PluginInnerState) =
     let text, tone, until = freshNote
-    let note = if DateTime.Now < until then text, tone else "", ""
+
+    let note =
+        if DateTime.Now < until then
+            text, tone
+        elif
+            // Shown here, sprayed from the other Mac (a warning about the batteries wins).
+            freshDevice.IsSome
+            && (Freshener.warning freshDevice).IsNone
+            && not(outageHelperLocal(Domain.helperBase state.globals Domain.emptyActionSetting))
+        then
+            "On the other Mac", "grey"
+        else
+            "", ""
 
     for KeyValue(context, (isDial, title, drawn)) in Seq.toArray freshActions do
         let note =
             match freshPrimed.TryGetValue context with
-            | true, until when DateTime.Now < until -> "Press again", "accent"
+            | true, (true, until) when DateTime.Now < until -> "Press: reset refill", "warn"
+            | true, (false, until) when DateTime.Now < until -> "Press again", "accent"
             | _ -> note
 
         let model =
@@ -5057,6 +5127,7 @@ let private freshDeviceWatch(state: PluginInnerState) =
         url <> ""
         && outageHelperLocal url
         && not freshState.Sending
+        && not freshResetting
         && (freshSetup <> "" || freshActions.Count > 0)
         && (now - freshAskedAt).TotalSeconds >= 60.0
     then
@@ -5112,6 +5183,43 @@ let private trackFreshener (context: string) (isDial: bool) (settings: obj) =
 
     freshActions[context] <- (isDial, title.Trim(), "")
 
+/// This Stream Deck runs next to the freshener's helper app: only it sprays. The others show what
+/// it shares through the Now Playing helper.
+let private freshOnThisMac(state: PluginInnerState) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+    url <> "" && outageHelperLocal url
+
+/// The last spray and the battery, for the other Stream Decks: key, value, since (epoch ms).
+let private freshToShare(state: PluginInnerState) = [
+    if freshOnThisMac state then
+        if freshState.LastSpray > 0.0 then
+            "freshener", freshReason, freshState.LastSpray * 1000.0
+
+        match freshDevice with
+        | Some d -> "freshenerdevice", $"{d.BatteryMv}|{d.TimerMin}", d.ReadAt * 1000.0
+        | None -> ()
+]
+
+let private freshAdopt (state: PluginInnerState) (key: string) (value: string) (since: float) =
+    let at = since / 1000.0
+
+    if not(freshOnThisMac state) then
+        match key, value.Split '|' with
+        | "freshener", _ when at > freshState.LastSpray ->
+            freshState <- { freshState with LastSpray = at }
+            freshReason <- value
+            postFreshRedraw.Value()
+        | "freshenerdevice", [| mv; timer |] when freshDevice |> Option.forall(fun d -> at > d.ReadAt) ->
+            freshDevice <-
+                Some {
+                    BatteryMv = int mv
+                    TimerMin = int timer
+                    ReadAt = at
+                }
+
+            postFreshRedraw.Value()
+        | _ -> ()
+
 /// Sends one spray (freshState.Sending is already set) and notes its answer.
 let private sendSpray (state: PluginInnerState) (reason: string) =
     let log(text: string) =
@@ -5142,24 +5250,65 @@ let private sendSpray (state: PluginInnerState) (reason: string) =
     }
     |> Async.StartImmediate
 
-/// A press: one spray now, whatever the rules say (not while one is on its way). On a Smart
-/// Panel key, the second press within 5 s.
-let private pressFreshener (state: PluginInnerState) (context: string) =
-    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+/// Tells the freshener a new refill is in (no spray).
+let private sendRefillReset(state: PluginInnerState) =
+    freshResetting <- true
+    freshNote <- ("Resetting refill…", "accent", DateTime.Now.AddSeconds 25.0)
 
-    let confirmed =
-        not(smartPanels.ContainsKey context)
-        || (match freshPrimed.TryGetValue context with
-            | true, until -> DateTime.Now < until
-            | _ -> false)
+    async {
+        let! text = Freshener.resetRefill()
+        freshResetting <- false
+
+        freshNote <-
+            (if text = "refill reset" then
+                 "Refill reset", "good", DateTime.Now.AddSeconds 6.0
+             else
+                 text, "warn", DateTime.Now.AddSeconds 10.0)
+
+        state.replyAgent.Post
+        <| PluginCommand.LogMessage $"Freshener: refill reset asked: {text}"
+
+        scheduleTimer.Value "" "freshener" (if text = "refill reset" then 6100 else 10100)
+        postFreshRedraw.Value()
+    }
+    |> Async.StartImmediate
+
+/// A press: one spray now, whatever the rules say (not while one is on its way). On a Smart
+/// Panel key, the second press within 5 s. After a hold, the next press within 5 s resets the
+/// refill instead.
+let private releaseFreshener (state: PluginInnerState) (context: string) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+    let now = DateTime.Now
+
+    let held =
+        match freshDownAt.TryGetValue context with
+        | true, at -> now - at >= freshHold
+        | _ -> false
+
+    let offered =
+        match freshPrimed.TryGetValue context with
+        | true, (refill, until) when now < until -> Some refill
+        | _ -> None
+
+    freshDownAt.Remove context |> ignore
+    freshPrimed.Remove context |> ignore
+
+    let ask refill =
+        freshNote <- ("", "", DateTime.MinValue)
+        freshPrimed[context] <- (refill, now.AddSeconds 5.0)
+        scheduleTimer.Value "" "freshener" 5100
 
     if url = "" || not(outageHelperLocal url) then
         freshNote <- ("Not on this Mac", "warn", DateTime.Now.AddSeconds 6.0)
-    elif not freshState.Sending && not confirmed then
-        freshPrimed[context] <- DateTime.Now.AddSeconds 5.0
-        scheduleTimer.Value "" "freshener" 5100
-    elif not freshState.Sending then
-        freshPrimed.Remove context |> ignore
+    elif freshState.Sending || freshResetting then
+        ()
+    elif offered = Some true then
+        sendRefillReset state
+    elif held then
+        ask true
+    elif smartPanels.ContainsKey context && offered.IsNone then
+        ask false
+    else
         freshState <- { freshState with Sending = true }
         sendSpray state "pressed"
 
@@ -7386,6 +7535,16 @@ let private smartShare(state: PluginInnerState) =
                     |}
             |}
 
+        for key, value, ms in freshToShare state do
+            setProp
+                times
+                key
+                (box {|
+                    value = value
+                    since = ms
+                    extra = 0.0
+                |})
+
         async {
             let! shared = smartSyncJs(url, mine) |> Async.AwaitPromise
 
@@ -7474,6 +7633,8 @@ let private smartShare(state: PluginInnerState) =
 
                                     supplyDirty <- true
                                 | _ -> ()
+                            elif key.StartsWith "freshener" then
+                                freshAdopt state key value since
                             else
                                 SceneStatus.adoptShared key value since
                         | _ -> ()
@@ -8391,18 +8552,23 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Timer(_, "freshener") ->
                         renderFreshener state
                         return! loop state
-                    | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Freshener ->
-                        pressFreshener state event.context
-                        return! loop state
+                    | PluginEvent.KeyDown(event, _)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Freshener ->
-                        pressFreshener state event.context
+                        freshDownAt[event.context] <- DateTime.Now
+                        return! loop state
+                    | PluginEvent.KeyUp(event, _)
+                    | PluginEvent.DialUp(event, _) when event.action = Domain.ActionName.Freshener ->
+                        releaseFreshener state event.context
                         return! loop state
                     | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Freshener ->
                         trackFreshener event.context (payload.controller = "Encoder") payload.settings
                         renderFreshener state
                         return! loop state
+                    | PluginEvent.KeyDown(event, _) when event.action = Domain.ActionName.Washer ->
+                        washerDownAt[event.context] <- DateTime.Now
+                        return! loop state
                     | PluginEvent.KeyUp(event, _) when event.action = Domain.ActionName.Washer ->
-                        return! loop(nextWasherPage state event.context)
+                        return! loop(releaseWasherKey state event.context)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Washer ->
                         return! loop(pressWasher state event.context)
                     | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Washer ->
@@ -9183,8 +9349,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         let sceneActions = state.sceneActions |> Map.remove event.context
                         let washerActions = state.washerActions |> Map.remove event.context
                         washerPrimed.Remove event.context |> ignore
+                        washerDownAt.Remove event.context |> ignore
                         freshActions.Remove event.context |> ignore
                         freshPrimed.Remove event.context |> ignore
+                        freshDownAt.Remove event.context |> ignore
                         SceneStatus.forget event.context
                         sceneControllers.Remove event.context |> ignore
                         scenePicks.Remove event.context |> ignore

@@ -219,7 +219,7 @@
       "Encoder": {
         "layout": "layouts/washer.json",
         "TriggerDescription": {
-          "Push": "Done: press twice to start Drain/Spin (another page: back to the cycle)",
+          "Push": "Press twice: pause, resume, start or Drain/Spin (another page: back to the cycle)",
           "Touch": "Next page: cycle, maintenance, energy"
         }
       },
@@ -230,7 +230,7 @@
         }
       ],
       "SupportedInMultiActions": false,
-      "Tooltip": "A washer (homebridge-samsung-washer-local): cycle, stage and time left; once done, starts Drain/Spin.",
+      "Tooltip": "A washer (homebridge-samsung-washer-local): cycle, stage and time left; pauses, resumes and starts it, and Drain/Spin once done.",
       "UUID": "com.sergeytihon.homebridge.washer"
     },
     {
@@ -243,7 +243,7 @@
       "Encoder": {
         "layout": "layouts/freshener.json",
         "TriggerDescription": {
-          "Push": "Spray now"
+          "Push": "Spray now · hold, then press: reset the refill"
         }
       },
       "States": [

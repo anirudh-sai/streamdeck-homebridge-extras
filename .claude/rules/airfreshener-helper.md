@@ -46,6 +46,10 @@ Godrej Aer Smart Matic over Bluetooth LE. Rules in `Freshener.fs` (pure `step` f
   those keys change by themselves; one press on its own key.
 - Battery and timer are read after each spray, else every 6 h (15 min while a warning shows).
   Low at 2.5 V; under 2.4 V the freshener confirms sprays without spraying.
+- Refill reset: hold the key or dial, then press within 5 s. It never sprays, and only ever happens by
+  hand.
+- Another Stream Deck shows the last spray and battery the acting one shares through the Now Playing
+  helper (`/smart/sync` times `freshener`, `freshenerdevice`); a press there does nothing.
 - The built-in timer only raises a warning. Turning it off is a manual step (`clear-timer.py`).
 
 ## Protocol
@@ -55,7 +59,8 @@ Godrej Aer Smart Matic over Bluetooth LE. Rules in `Freshener.fs` (pure `step` f
 - CBOR maps `{mT, mN: mT + 50, …}`; the reply has `mT + 50` and `ack: 200`. A reply can span several
   notifications.
 - 104 spray (`rI: 0`), 107 status (`bV` mV, `cS` timer code; 0 and 111 = off), 109 read schedules,
-  108 remove schedules, 106 stop timer (`sS: true`). The unit may drop the link after a command:
+  108 remove schedules, 106 stop timer (`sS: true`), 105 reset refill (`rR: true`). The status's `sC`
+  holds the sprays since the refill was reset (sum its numbers; a refill is about 2200). The unit may drop the link after a command:
   one connection per step in `clear-timer.py`.
 
 ## Working on it

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.50.26.0] - 2026-12-26
+
+- Washer: pause, resume and start from the Washer key or dial (and on Smart Panels). Press the dial, or hold the key, and press again within 5 s: a running cycle pauses, a paused one resumes, and an idle washer starts the course selected on it. Drain/Spin now works from a key the same way. Needs Remote Control on, and commands allowed in the washer plugin
+- Freshener: hold the key or dial, then press again within 5 s, to reset the refill count after putting in a new refill (it doesn't spray). Needs the current helper app (tools/airfreshener-helper)
+- Freshener: a Stream Deck on another Mac shows the last spray and the battery too, shared through the Now Playing helper (spraying stays on the Mac with the helper app)
+
 ## [1.50.25.0] - 2026-12-26
 
 - Freshener: battery level, and a warning when the batteries are low (at the end the freshener confirms sprays without spraying) or when its built-in timer is on. Needs the current helper app (tools/airfreshener-helper)

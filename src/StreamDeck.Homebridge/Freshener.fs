@@ -323,6 +323,16 @@ let spray() : Async<bool * string> =
         return result?sent, result?text
     }
 
+[<Import("resetRefill", "./FreshenerClient.js")>]
+let private resetRefillJs() : JS.Promise<obj> = jsNative
+
+/// Tells the freshener a new refill is in: its answer.
+let resetRefill() : Async<string> =
+    async {
+        let! result = resetRefillJs() |> Async.AwaitPromise
+        return result?text
+    }
+
 /// The freshener's own readings, as the helper app last read them.
 type Device = {
     BatteryMv: int

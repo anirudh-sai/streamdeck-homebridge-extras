@@ -50,6 +50,7 @@ On `127.0.0.1:8766` only.
 | `GET /status` | Bluetooth state, last result, battery and timer as last read |
 | `POST /check` | Reads the battery and timer now, no spray |
 | `POST /spray` | Sprays once; 200 only once the freshener confirms |
+| `POST /refill` | Tells the freshener a new refill is in (resets its spray count), no spray; 200 only once it confirms |
 
 POSTs need the header `X-Air-Freshener: 1`.
 

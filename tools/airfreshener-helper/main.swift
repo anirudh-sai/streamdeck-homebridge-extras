@@ -1,6 +1,7 @@
 // Local HTTP -> Bluetooth bridge for the Godrej Aer Smart Matic.
 //   GET  /status  last result, battery and timer as last read; no Bluetooth traffic
 //   POST /check   read the battery and timer now, no spray
+//   POST /refill  tell the unit a new refill is in (its spray count starts again), no spray
 //   POST /spray   spray once; 200 only when the unit acknowledges it
 // POSTs need the header "X-Air-Freshener: 1", which a web page can only send after a preflight:
 // that is answered only for a local page (the Stream Deck plugin: Origin null or file://).
@@ -13,6 +14,7 @@ let serviceID = CBUUID(string: "6E400000-B5A3-F393-E0A9-E50E24DCCA9E")
 let ackID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
 let commandID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
 let sprayCommand = Data([0xbf, 0x62, 0x6d, 0x54, 0x18, 0x68, 0x62, 0x6d, 0x4e, 0x18, 0x9a, 0x62, 0x72, 0x49, 0x00, 0xff])
+let refillCommand = Data([0xbf, 0x62, 0x6d, 0x54, 0x18, 0x69, 0x62, 0x6d, 0x4e, 0x18, 0x9b, 0x62, 0x72, 0x52, 0xf5, 0xff]) // 105 {rR: true}
 let statusCommand = Data([0xbf, 0x62, 0x6d, 0x54, 0x18, 0x6b, 0x62, 0x6d, 0x4e, 0x18, 0x9d, 0xff]) // read only
 
 func log(_ s: String) { print("\(ISO8601DateFormatter().string(from: Date())) \(s)"); fflush(stdout) }
@@ -69,19 +71,28 @@ struct CBOR {
 /// The unit's timer interval in minutes by its status code; any other code: off.
 let timerMinutes = [112: 10, 121: 10, 131: 10, 113: 20, 122: 20, 132: 20, 114: 40, 123: 40, 133: 40]
 
+/// The sprays counted since the refill was reset: every number in the status's sC, however nested.
+func sprayCount(_ v: Any?) -> Int {
+    if let n = v as? Int { return n }
+    if let a = v as? [Any] { return a.reduce(0) { $0 + sprayCount($1) } }
+    if let m = v as? [String: Any] { return m.values.reduce(0) { $0 + sprayCount($1) } }
+    return 0
+}
+
 final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     typealias Done = (Int, String) -> Void
-    private enum Phase { case idle, connecting, spraying, reading }
+    enum Job: String { case check, spray, refill }
+    private enum Phase { case idle, connecting, sending, reading }
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var command: CBCharacteristic?
     private var done: Done?
     private var phase = Phase.idle
-    private var wantSpray = false
+    private var want = Job.check
     private var buffer = Data()
     private var job = 0
     private(set) var last = "none"
-    /// batteryMv, timerMin (0: off) and readAt (epoch seconds), as last read; kept over a restart.
+    /// batteryMv, timerMin (0: off), sprays (since the refill was reset) and readAt (epoch seconds), as last read; kept over a restart.
     private(set) var device = UserDefaults.standard.dictionary(forKey: "device") ?? [:]
 
     override init() { super.init(); central = CBCentralManager(delegate: self, queue: .main) }
@@ -95,11 +106,11 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         }
     }
 
-    func run(spray: Bool, done: @escaping Done) {
+    func run(_ want: Job, done: @escaping Done) {
         guard phase == .idle else { return done(409, "busy") }
         guard central.state == .poweredOn else { return done(503, "bluetooth \(bluetooth)") }
-        self.done = done; wantSpray = spray; phase = .connecting; command = nil; buffer = Data(); job += 1
-        after(18) { $0.finish(504, $0.phase == .spraying ? "sent, but no acknowledgement" : "could not reach the freshener") }
+        self.done = done; self.want = want; phase = .connecting; command = nil; buffer = Data(); job += 1
+        after(18) { $0.finish(504, $0.phase == .sending ? "sent, but no acknowledgement" : "could not reach the freshener") }
         if let s = UserDefaults.standard.string(forKey: "peripheral"), let u = UUID(uuidString: s),
            let p = central.retrievePeripherals(withIdentifiers: [u]).first {
             connect(p)
@@ -121,8 +132,8 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private func answer(_ code: Int, _ text: String) {
         guard let d = done else { return }
         done = nil
-        last = "\(ISO8601DateFormatter().string(from: Date())) \(wantSpray ? "spray" : "check"): \(text)"
-        log("\(code) \(wantSpray ? "spray" : "check"): \(text)")
+        last = "\(ISO8601DateFormatter().string(from: Date())) \(want.rawValue): \(text)"
+        log("\(code) \(want.rawValue): \(text)")
         d(code, text)
     }
 
@@ -150,7 +161,7 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         log("bluetooth \(bluetooth)")
-        if c.state != .poweredOn { finish(503, "\(phase == .spraying ? "sent, but " : "")bluetooth \(bluetooth)") }
+        if c.state != .poweredOn { finish(503, "\(phase == .sending ? "sent, but " : "")bluetooth \(bluetooth)") }
     }
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData a: [String: Any], rssi: NSNumber) {
         let name = a[CBAdvertisementDataLocalNameKey] as? String ?? p.name
@@ -165,7 +176,7 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         if p === peripheral { finish(502, "connection failed") }
     }
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        if p === peripheral { finish(502, phase == .spraying ? "sent, but disconnected before acknowledgement" : "disconnected") }
+        if p === peripheral { finish(502, phase == .sending ? "sent, but disconnected before acknowledgement" : "disconnected") }
     }
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         guard p === peripheral else { return }
@@ -183,9 +194,9 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // The unit reports an error for this subscription but still notifies, so send either way.
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor ch: CBCharacteristic, error: Error?) {
         guard p === peripheral, ch.uuid == ackID, phase == .connecting, let cmd = command else { return }
-        guard wantSpray else { return readDevice() }
-        phase = .spraying // never re-sent within a job: one request is at most one spray
-        p.writeValue(sprayCommand, for: cmd, type: .withoutResponse)
+        guard want != .check else { return readDevice() }
+        phase = .sending // never re-sent within a job: one request is at most one spray
+        p.writeValue(want == .spray ? sprayCommand : refillCommand, for: cmd, type: .withoutResponse)
     }
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
         guard p === peripheral, ch.uuid == ackID, let v = ch.value else { return }
@@ -193,15 +204,16 @@ final class Freshener: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         buffer.append(v)
         guard let m = CBOR.parse(buffer) else { if buffer.count > 512 { buffer = Data() }; return }
         buffer = Data()
-        if phase == .spraying, m["mT"] as? Int == 154 {
+        if phase == .sending, m["mT"] as? Int == (want == .spray ? 154 : 155) {
             guard m["ack"] as? Int == 200 else { return finish(502, "refused by the freshener") }
-            answer(200, "sprayed")
+            answer(200, want == .spray ? "sprayed" : "refill reset")
             readDevice()
         } else if phase == .reading, m["mT"] as? Int == 157 {
             if let mv = m["bV"] as? Int {
                 device = ["batteryMv": mv, "timerMin": timerMinutes[m["cS"] as? Int ?? 0] ?? 0, "readAt": Date().timeIntervalSince1970]
+                if let count = m["sC"] { device["sprays"] = sprayCount(count) }
                 UserDefaults.standard.set(device, forKey: "device")
-                log("battery \(mv) mV, timer \(device["timerMin"]!) min")
+                log("battery \(mv) mV, timer \(device["timerMin"]!) min, \(device["sprays"] ?? "?") sprays on this refill")
             }
             finish(200, "reachable")
         }
@@ -227,15 +239,15 @@ func receive(_ c: NWConnection, _ buffer: Data) {
         let request = lines[0].split(separator: " ").prefix(2).joined(separator: " ")
         let allowed = lines.contains { $0.replacingOccurrences(of: " ", with: "") == "x-air-freshener:1" }
         switch request {
-        case "options /spray", "options /check":
+        case "options /spray", "options /check", "options /refill":
             let origin = lines.first { $0.hasPrefix("origin:") }?.dropFirst(7).trimmingCharacters(in: .whitespaces) ?? ""
             guard origin == "null" || origin.hasPrefix("file://") else { return reply(c, 403, ["error": "origin not allowed"]) }
             let head = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: X-Air-Freshener\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n"
             c.send(content: Data(head.utf8), completion: .contentProcessed { _ in c.cancel() })
         case "get /status": reply(c, 200, ["bluetooth": freshener.bluetooth, "last": freshener.last, "device": freshener.device])
-        case "post /spray", "post /check":
+        case "post /spray", "post /check", "post /refill":
             guard allowed else { return reply(c, 403, ["error": "missing header"]) }
-            freshener.run(spray: request == "post /spray") { code, text in reply(c, code, ["result": text]) }
+            freshener.run(Freshener.Job(rawValue: String(request.dropFirst(6)))!) { code, text in reply(c, code, ["result": text]) }
         default: reply(c, 404, ["error": "not found"])
         }
     }
