@@ -313,6 +313,11 @@ let answered (state: State) (now: float) (sent: bool) =
                             })
         }
 
+/// Whether to carry out another Stream Deck's ask (all epoch ms): newer than the last one done
+/// here, and not over 20 s old, so it never sprays late.
+let takesAsk (lastDone: float) (ask: float) (now: float) =
+    ask > lastDone && abs(now - ask) < 20000.0
+
 [<Import("spray", "./FreshenerClient.js")>]
 let private sprayJs() : JS.Promise<obj> = jsNative
 

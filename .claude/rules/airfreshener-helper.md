@@ -49,7 +49,9 @@ Godrej Aer Smart Matic over Bluetooth LE. Rules in `Freshener.fs` (pure `step` f
 - Refill reset: hold the key or dial, then press within 5 s. It never sprays, and only ever happens by
   hand.
 - Another Stream Deck shows the last spray and battery the acting one shares through the Now Playing
-  helper (`/smart/sync` times `freshener`, `freshenerdevice`); a press there does nothing.
+  helper (`/smart/sync` times `freshener`, `freshenerdevice`). A press there is an ask (`freshenerask`)
+  that the acting one carries out once, if under 20 s old, and answers (`fresheneranswer`). The rules
+  and Bluetooth stay on one Mac.
 - The built-in timer only raises a warning. Turning it off is a manual step (`clear-timer.py`).
 
 ## Protocol

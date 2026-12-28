@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.27.0] - 2026-12-28
+
+- Freshener: spray and refill reset work from a Stream Deck on another Mac too, through the Now Playing helper. The Stream Deck next to the freshener's helper app carries them out, once each and never late
+
 ## [1.50.26.0] - 2026-12-26
 
 - Washer: pause, resume and start from the Washer key or dial (and on Smart Panels). Press the dial, or hold the key, and press again within 5 s: a running cycle pauses, a paused one resumes, and an idle washer starts the course selected on it. Drain/Spin now works from a key the same way. Needs Remote Control on, and commands allowed in the washer plugin

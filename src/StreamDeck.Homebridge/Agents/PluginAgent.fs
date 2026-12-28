@@ -5039,6 +5039,8 @@ let private freshActions =
     System.Collections.Generic.Dictionary<string, bool * string * string>()
 
 let private postFreshRedraw = ref(fun () -> ())
+/// Gives up an ask to another Stream Deck that got no answer (set below).
+let private freshGiveUp = ref(fun () -> ())
 
 /// The freshener's battery and built-in timer, and when they were last asked for.
 let mutable private freshDevice: Freshener.Device option = None
@@ -5069,20 +5071,10 @@ let private freshForSmartPanel() =
     && freshActions.Keys |> Seq.forall smartPanels.ContainsKey
 
 let private renderFreshener(state: PluginInnerState) =
+    freshGiveUp.Value()
     let text, tone, until = freshNote
 
-    let note =
-        if DateTime.Now < until then
-            text, tone
-        elif
-            // Shown here, sprayed from the other Mac (a warning about the batteries wins).
-            freshDevice.IsSome
-            && (Freshener.warning freshDevice).IsNone
-            && not(outageHelperLocal(Domain.helperBase state.globals Domain.emptyActionSetting))
-        then
-            "On the other Mac", "grey"
-        else
-            "", ""
+    let note = if DateTime.Now < until then text, tone else "", ""
 
     for KeyValue(context, (isDial, title, drawn)) in Seq.toArray freshActions do
         let note =
@@ -5189,7 +5181,77 @@ let private freshOnThisMac(state: PluginInnerState) =
     let url = Domain.helperBase state.globals Domain.emptyActionSetting
     url <> "" && outageHelperLocal url
 
-/// The last spray and the battery, for the other Stream Decks: key, value, since (epoch ms).
+/// A press on another Stream Deck goes through the Now Playing helper as an ask, which this one
+/// carries out and answers. An ask is its time (epoch ms).
+/// The last ask carried out here, kept over a restart: none is ever carried out twice.
+let private freshAskKey = "streamdeck-homebridge.lastFreshAsk"
+
+let mutable private freshAskDone =
+    match Double.TryParse(outageLoad freshAskKey) with
+    | true, v -> v
+    | _ -> 0.0
+
+/// The answer to it: ask, text, when (epoch ms).
+let mutable private freshAnswer: (float * string * float) option = None
+
+/// The ask this Stream Deck waits on: "spray" or "refill", and the ask.
+let mutable private freshAsked: (string * float) option = None
+/// Over this old it is given up here (the asked Stream Deck no longer takes it by then).
+let private freshAskWaitMs = 50000.0
+
+let private freshAnswerAsk (ask: float) (text: string) =
+    if ask > 0.0 then
+        freshAnswer <- Some(ask, text, Math.Floor(epochNow() * 1000.0))
+
+let private freshSprayNote(text: string) =
+    if text = "sprayed" then
+        "Sprayed", "good", DateTime.Now.AddSeconds 4.0
+    elif text.StartsWith "sent" then
+        "Sent, not confirmed", "warn", DateTime.Now.AddSeconds 10.0
+    else
+        text, "warn", DateTime.Now.AddSeconds 10.0
+
+let private freshRefillNote(text: string) =
+    if text = "refill reset" then
+        "Refill reset", "good", DateTime.Now.AddSeconds 6.0
+    else
+        text, "warn", DateTime.Now.AddSeconds 10.0
+
+/// The ask was answered, or given up.
+let private freshAskOver(text: string) =
+    match freshAsked with
+    | Some(what, _) ->
+        freshAsked <- None
+        freshResetting <- false
+        freshState <- { freshState with Sending = false }
+
+        freshNote <-
+            (if what = "refill" then
+                 freshRefillNote text
+             else
+                 freshSprayNote text)
+
+        postFreshRedraw.Value()
+    | None -> ()
+
+freshGiveUp.Value <-
+    fun () ->
+        match freshAsked with
+        | Some(_, ask) when epochNow() * 1000.0 - ask > freshAskWaitMs -> freshAskOver "No answer, other Mac"
+        | _ -> ()
+
+/// Asks the Stream Deck next to the freshener's helper app for a spray or a refill reset.
+let private freshAskOther(what: string) =
+    freshAsked <- Some(what, Math.Floor(epochNow() * 1000.0))
+
+    if what = "refill" then
+        freshResetting <- true
+        freshNote <- ("Resetting refill…", "accent", DateTime.Now.AddSeconds 50.0)
+    else
+        freshState <- { freshState with Sending = true }
+
+/// The last spray and the battery, for the other Stream Decks, an ask and the answer to one:
+/// key, value, since (epoch ms).
 let private freshToShare(state: PluginInnerState) = [
     if freshOnThisMac state then
         if freshState.LastSpray > 0.0 then
@@ -5198,12 +5260,83 @@ let private freshToShare(state: PluginInnerState) = [
         match freshDevice with
         | Some d -> "freshenerdevice", $"{d.BatteryMv}|{d.TimerMin}", d.ReadAt * 1000.0
         | None -> ()
+
+        match freshAnswer with
+        | Some(ask, text, at) -> "fresheneranswer", $"{ask}|{text}", at
+        | None -> ()
+    else
+        match freshAsked with
+        | Some(what, ask) -> "freshenerask", what, ask
+        | None -> ()
 ]
 
+/// Sends one spray (freshState.Sending is already set) and notes its answer.
+let private sendSpray (state: PluginInnerState) (reason: string) (ask: float) =
+    let log(text: string) =
+        state.replyAgent.Post <| PluginCommand.LogMessage $"Freshener: {text}"
+
+    async {
+        let! sent, text = Freshener.spray()
+        let at = epochNow()
+        freshState <- Freshener.answered freshState at sent
+
+        if sent then
+            freshReason <- reason
+            outageSave freshKey (string at)
+            outageSave freshReasonKey reason
+
+        freshNote <- freshSprayNote text
+        freshAnswerAsk ask text
+        log $"spray ({reason}): {text}"
+        // The helper reads the battery right after the spray: shown soon after.
+        freshAskedAt <- DateTime.Now.AddSeconds -52.0
+        postFreshRedraw.Value()
+    }
+    |> Async.StartImmediate
+
+/// Tells the freshener a new refill is in (no spray).
+let private sendRefillReset (state: PluginInnerState) (ask: float) =
+    freshResetting <- true
+    freshNote <- ("Resetting refill…", "accent", DateTime.Now.AddSeconds 25.0)
+
+    async {
+        let! text = Freshener.resetRefill()
+        freshResetting <- false
+
+        freshNote <- freshRefillNote text
+        freshAnswerAsk ask text
+
+        state.replyAgent.Post
+        <| PluginCommand.LogMessage $"Freshener: refill reset asked: {text}"
+
+        scheduleTimer.Value "" "freshener" (if text = "refill reset" then 6100 else 10100)
+        postFreshRedraw.Value()
+    }
+    |> Async.StartImmediate
+
+/// What another Stream Deck shared: the last spray and battery to show, an ask, its answer.
 let private freshAdopt (state: PluginInnerState) (key: string) (value: string) (since: float) =
     let at = since / 1000.0
 
-    if not(freshOnThisMac state) then
+    if freshOnThisMac state then
+        // Only a recent ask, and once: it never sprays late, or again after a restart.
+        if
+            key = "freshenerask"
+            && Freshener.takesAsk freshAskDone since (epochNow() * 1000.0)
+        then
+            freshAskDone <- since
+            outageSave freshAskKey (string since)
+
+            if freshState.Sending || freshResetting then
+                freshAnswerAsk since "Busy, try again"
+            elif value = "refill" then
+                sendRefillReset state since
+            elif value = "spray" then
+                freshState <- { freshState with Sending = true }
+                sendSpray state "pressed" since
+
+            postFreshRedraw.Value()
+    else
         match key, value.Split '|' with
         | "freshener", _ when at > freshState.LastSpray ->
             freshState <- { freshState with LastSpray = at }
@@ -5218,60 +5351,9 @@ let private freshAdopt (state: PluginInnerState) (key: string) (value: string) (
                 }
 
             postFreshRedraw.Value()
+        | "fresheneranswer", [| ask; text |] when freshAsked |> Option.exists(fun (_, a) -> a = float ask) ->
+            freshAskOver text
         | _ -> ()
-
-/// Sends one spray (freshState.Sending is already set) and notes its answer.
-let private sendSpray (state: PluginInnerState) (reason: string) =
-    let log(text: string) =
-        state.replyAgent.Post <| PluginCommand.LogMessage $"Freshener: {text}"
-
-    async {
-        let! sent, text = Freshener.spray()
-        let at = epochNow()
-        freshState <- Freshener.answered freshState at sent
-
-        if sent then
-            freshReason <- reason
-            outageSave freshKey (string at)
-            outageSave freshReasonKey reason
-
-        freshNote <-
-            (if text = "sprayed" then
-                 "Sprayed", "good", DateTime.Now.AddSeconds 4.0
-             elif sent then
-                 "Sent, not confirmed", "warn", DateTime.Now.AddSeconds 10.0
-             else
-                 text, "warn", DateTime.Now.AddSeconds 10.0)
-
-        log $"spray ({reason}): {text}"
-        // The helper reads the battery right after the spray: shown soon after.
-        freshAskedAt <- DateTime.Now.AddSeconds -52.0
-        postFreshRedraw.Value()
-    }
-    |> Async.StartImmediate
-
-/// Tells the freshener a new refill is in (no spray).
-let private sendRefillReset(state: PluginInnerState) =
-    freshResetting <- true
-    freshNote <- ("Resetting refill…", "accent", DateTime.Now.AddSeconds 25.0)
-
-    async {
-        let! text = Freshener.resetRefill()
-        freshResetting <- false
-
-        freshNote <-
-            (if text = "refill reset" then
-                 "Refill reset", "good", DateTime.Now.AddSeconds 6.0
-             else
-                 text, "warn", DateTime.Now.AddSeconds 10.0)
-
-        state.replyAgent.Post
-        <| PluginCommand.LogMessage $"Freshener: refill reset asked: {text}"
-
-        scheduleTimer.Value "" "freshener" (if text = "refill reset" then 6100 else 10100)
-        postFreshRedraw.Value()
-    }
-    |> Async.StartImmediate
 
 /// A press: one spray now, whatever the rules say (not while one is on its way). On a Smart
 /// Panel key, the second press within 5 s. After a hold, the next press within 5 s resets the
@@ -5298,19 +5380,26 @@ let private releaseFreshener (state: PluginInnerState) (context: string) =
         freshPrimed[context] <- (refill, now.AddSeconds 5.0)
         scheduleTimer.Value "" "freshener" 5100
 
-    if url = "" || not(outageHelperLocal url) then
-        freshNote <- ("Not on this Mac", "warn", DateTime.Now.AddSeconds 6.0)
+    let here = freshOnThisMac state
+
+    if url = "" then
+        freshNote <- ("Set the helper URL", "warn", DateTime.Now.AddSeconds 6.0)
     elif freshState.Sending || freshResetting then
         ()
     elif offered = Some true then
-        sendRefillReset state
+        if here then
+            sendRefillReset state 0.0
+        else
+            freshAskOther "refill"
     elif held then
         ask true
     elif smartPanels.ContainsKey context && offered.IsNone then
         ask false
-    else
+    else if here then
         freshState <- { freshState with Sending = true }
-        sendSpray state "pressed"
+        sendSpray state "pressed" 0.0
+    else
+        freshAskOther "spray"
 
     renderFreshener state
 
@@ -5377,8 +5466,8 @@ let private freshenerWatch(state: PluginInnerState) =
 
         if result.Spray then
             match result.State.Pending with
-            | Some p when p.Reason = "someone came home" -> sendSpray state "came home"
-            | _ -> sendSpray state "visit"
+            | Some p when p.Reason = "someone came home" -> sendSpray state "came home" 0.0
+            | _ -> sendSpray state "visit" 0.0
     | _ ->
         if freshSetup <> "" then
             freshSetup <- ""
