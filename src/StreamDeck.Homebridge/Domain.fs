@@ -316,6 +316,11 @@ module ActionName =
     [<Literal>]
     let Freshener = "com.sergeytihon.homebridge.freshener"
 
+    /// Claude: what Claude Code is doing on the helper's Mac, and the plan usage; a press
+    /// switches between the two.
+    [<Literal>]
+    let Claude = "com.sergeytihon.homebridge.claude"
+
     /// Smart Panel: shows whatever matters now (Now Playing, TV Status, the scene, the
     /// inverter during a power cut, air quality, sensors), drawn by the actions it borrows.
     [<Literal>]

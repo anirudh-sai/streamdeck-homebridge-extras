@@ -5039,6 +5039,114 @@ let private outageWatch(state: PluginInnerState) =
             state
     | _ -> state
 
+// Claude Code status -------------------------------------------------------------------------
+// A Claude key or dial shows what Claude Code is doing on the Mac with the helper (GET /claude),
+// and, after a press, the plan usage for a while. Works on any Stream Deck that reaches the helper.
+
+[<Emit("Date.now() / 1000")>]
+let private claudeEpoch() : float = jsNative
+
+/// Claude keys and dials on screen: (is a dial, title, what is drawn now).
+let private claudeActions =
+    System.Collections.Generic.Dictionary<string, bool * string * string>()
+
+/// Keys and dials showing the usage page, until when.
+let private claudeUsageUntil =
+    System.Collections.Generic.Dictionary<string, DateTime>()
+
+let private claudeUsageSeconds = 20.0
+let private claudeAskSeconds = 3.0
+let mutable private claudeSnapshot: Result<Claude.Snapshot, string> option = None
+let mutable private claudeAskedAt = DateTime.MinValue
+let private postClaudeRedraw = ref(fun () -> ())
+
+/// No Claude key or dial of its own on the page (only Smart Panels showing it).
+let private claudeForSmartPanel() =
+    claudeActions.Keys |> Seq.forall smartPanels.ContainsKey
+
+let private claudeCount(state: string) =
+    match claudeSnapshot with
+    | Some(Ok s) -> s.Sessions |> Array.filter(fun x -> x.State = state) |> Array.length
+    | _ -> 0
+
+/// Smart Panel: a session waits for the person (takes a key ahead of the plugs)...
+let private claudeWaiting() =
+    claudeForSmartPanel() && claudeCount "waiting" > 0
+
+/// ...or works (a key nothing else needs).
+let private claudeBusy() =
+    claudeForSmartPanel()
+    && (claudeCount "working" > 0 || claudeCount "waiting" > 0)
+
+let private renderClaude(state: PluginInnerState) =
+    let now = DateTime.Now
+
+    for KeyValue(context, (isDial, title, drawn)) in Seq.toArray claudeActions do
+        let page =
+            match claudeUsageUntil.TryGetValue context with
+            | true, until when now < until -> 1
+            | _ -> 0
+
+        let model = Claude.model title page claudeSnapshot (claudeEpoch())
+        let signature = Claude.signature model
+
+        if signature <> drawn then
+            claudeActions[context] <- (isDial, title, signature)
+
+            if isDial then
+                state.replyAgent.Post
+                <| PluginCommand.SetFeedback(context, box {| canvas = Claude.renderDial model |})
+            else
+                let image: Dto.SetImagePayload = {
+                    image = Claude.renderKey model
+                    target = None
+                    state = None
+                }
+
+                state.replyAgent.Post <| PluginCommand.SetImage(context, image)
+
+let private trackClaude (context: string) (isDial: bool) (settings: obj) =
+    let title =
+        Domain.tryParse<Domain.ActionSetting> settings
+        |> Option.bind(fun s -> s.Label)
+        |> Option.defaultValue ""
+
+    claudeActions[context] <- (isDial, title.Trim(), "")
+
+/// Asks the helper what Claude Code is doing, every few seconds while a Claude key is on screen.
+let private claudeWatch(state: PluginInnerState) =
+    let url = Domain.helperBase state.globals Domain.emptyActionSetting
+    let now = DateTime.Now
+
+    if
+        (claudeActions.Count > 0 || smartPanels.Count > 0)
+        && (now - claudeAskedAt).TotalSeconds >= claudeAskSeconds
+    then
+        claudeAskedAt <- now
+
+        if url = "" then
+            claudeSnapshot <- Some(Error "Set the helper URL")
+        else
+            async {
+                let! result = Claude.fetch url
+                claudeSnapshot <- Some result
+                postClaudeRedraw.Value()
+            }
+            |> Async.StartImmediate
+
+/// A press (key, dial or touch): the usage page for a while, or back to the sessions.
+let private pressClaude (state: PluginInnerState) (context: string) =
+    let now = DateTime.Now
+
+    match claudeUsageUntil.TryGetValue context with
+    | true, until when now < until -> claudeUsageUntil.Remove context |> ignore
+    | _ ->
+        claudeUsageUntil[context] <- now.AddSeconds claudeUsageSeconds
+        scheduleTimer.Value "" "claude" (int(claudeUsageSeconds * 1000.0) + 100)
+
+    claudeAskedAt <- DateTime.MinValue
+    renderClaude state
+
 // Bathroom freshener -------------------------------------------------------------------------
 // On the Mac running the helpers only, like the outage watch: the rules are in Freshener.fs, the spray goes
 // through the helper app on this Mac. The last spray is kept over a restart.
@@ -5533,6 +5641,8 @@ let private smartKindOf (action: string) (settings: obj) =
         Some "washer"
     elif action = Domain.ActionName.Freshener then
         Some "freshener"
+    elif action = Domain.ActionName.Claude then
+        Some "claude"
     elif action = Domain.ActionName.Ac then
         Some "ac"
     elif action = Domain.ActionName.AirQuality then
@@ -5864,6 +5974,7 @@ let private smartSourceFor (isEncoder: bool) (kind: string) : (string * obj) opt
                 | _ when kind = "nowplaying" -> Some(Domain.ActionName.NowPlaying, emptyObj())
                 | _ when kind = "tvstatus" -> Some(Domain.ActionName.TvStatus, emptyObj())
                 | _ when kind = "freshener" -> Some(Domain.ActionName.Freshener, emptyObj())
+                | _ when kind = "claude" -> Some(Domain.ActionName.Claude, emptyObj())
                 | _ -> None
 
         // A plug the helper reads, with no Energy meter action seen for it; the first AC in
@@ -6540,6 +6651,9 @@ let private smartLive(state: PluginInnerState) =
             "nowplaying"
         if tvOn then
             "tvstatus"
+        // A session waits for you: ahead of the plugs.
+        if claudeWaiting() then
+            "claude"
         if washerLive then
             "washer"
         if sceneLive then
@@ -6643,7 +6757,8 @@ let private smartReadouts() =
     // The Freshener, just sprayed, takes a plug's key: the last plug gives way (it is still among
     // the last fallbacks, so it comes back where a key is spare).
     match shown |> List.tryFindBack(fun k -> k.StartsWith "meter:") with
-    | Some plug when freshNews() && freshForSmartPanel() -> shown |> List.filter(fun k -> k <> plug)
+    | Some plug when (freshNews() && freshForSmartPanel()) || claudeWaiting() ->
+        shown |> List.filter(fun k -> k <> plug)
     | _ -> shown
 
 /// The scene is shown on the page (set while assigning, before the keys fall back).
@@ -6730,18 +6845,18 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             @ [ "doors"; "supply"; "tvstatus" ]
             @ scenes
             @ controls
-            @ [ "freshener" ]
+            @ [ "freshener"; "claude" ]
         elif fst smartLayouts[smartLayout] = "controls" then
             controls
             @ readings
             @ [ "doors"; "supply"; "tvstatus" ]
             @ scenes
-            @ [ "freshener" ]
+            @ [ "freshener"; "claude" ]
         else
             "scenekey" :: readings
             @ [ "movie"; "doors"; "supply"; "tvstatus" ]
             @ scenes
-            @ [ "freshener" ]
+            @ [ "freshener"; "claude" ]
 
 /// Now Playing over the keys (Album art, Now Playing layouts): the cover over a 2 x 2 block
 /// of Smart Panel keys, and in Now Playing also skip and track keys on the others.
@@ -6902,6 +7017,7 @@ let private smartAssign(state: PluginInnerState) =
             | "aqi:3" -> true
             | "scenekey" -> cfg.IsSome
             | "freshener" -> freshForSmartPanel()
+            | "claude" -> claudeBusy()
             | k when k.StartsWith "scene:" -> cfg.IsSome
             | _ -> true)
 
@@ -7246,6 +7362,8 @@ let private smartAssign(state: PluginInnerState) =
         elif kind = "washer" then
             4
         elif kind = "freshener" then
+            5
+        elif kind = "claude" then
             5
         elif kind = "sensors" then
             10
@@ -7968,6 +8086,9 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
     // A spray was answered: the Freshener keys show it at once.
     postFreshRedraw.Value <- fun () -> agent.Value.Post(PluginEvent.Timer("", "freshener"))
 
+    // What Claude Code is doing came back: the Claude keys show it at once.
+    postClaudeRedraw.Value <- fun () -> agent.Value.Post(PluginEvent.Timer("", "claude"))
+
     // An Apple TV app icon for TV Status has loaded: draw it.
     TvStatus.onIconLoaded(fun () -> postTvStatusRedraw.Value())
 
@@ -8668,6 +8789,18 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                     | PluginEvent.Timer(_, "freshener") ->
                         renderFreshener state
                         return! loop state
+                    | PluginEvent.Timer(_, "claude") ->
+                        renderClaude state
+                        return! loop state
+                    | PluginEvent.KeyUp(event, _)
+                    | PluginEvent.DialDown(event, _)
+                    | PluginEvent.TouchTap(event, _) when event.action = Domain.ActionName.Claude ->
+                        pressClaude state event.context
+                        return! loop state
+                    | PluginEvent.DidReceiveSettings(event, payload) when event.action = Domain.ActionName.Claude ->
+                        trackClaude event.context (payload.controller = "Encoder") payload.settings
+                        renderClaude state
+                        return! loop state
                     | PluginEvent.KeyDown(event, _)
                     | PluginEvent.DialDown(event, _) when event.action = Domain.ActionName.Freshener ->
                         freshDownAt[event.context] <- DateTime.Now
@@ -9295,6 +9428,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         freshenerWatch state
                         freshDeviceWatch state
                         renderFreshener state
+                        claudeWatch state
+                        renderClaude state
                         let t1 = DateTime.Now
 
                         noteSupply state
@@ -9377,6 +9512,10 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         if event.action = Domain.ActionName.Freshener then
                             trackFreshener event.context (payload.controller = "Encoder") payload.settings
                             renderFreshener state
+
+                        if event.action = Domain.ActionName.Claude then
+                            trackClaude event.context (payload.controller = "Encoder") payload.settings
+                            renderClaude state
 
                         let! state = updateActions state
                         let actionSetting = Domain.tryParse<Domain.ActionSetting> payload.settings
@@ -9467,6 +9606,8 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                         washerPrimed.Remove event.context |> ignore
                         washerDownAt.Remove event.context |> ignore
                         freshActions.Remove event.context |> ignore
+                        claudeActions.Remove event.context |> ignore
+                        claudeUsageUntil.Remove event.context |> ignore
                         freshPrimed.Remove event.context |> ignore
                         freshDownAt.Remove event.context |> ignore
                         SceneStatus.forget event.context
@@ -9494,6 +9635,7 @@ let createPluginAgent() : MailboxProcessor<PluginEvent> =
                                 && sceneActions.IsEmpty
                                 && washerActions.IsEmpty
                                 && freshActions.Count = 0
+                                && claudeActions.Count = 0
                                 && smartPanels.Count = 0
                                 ->
                                 stop()

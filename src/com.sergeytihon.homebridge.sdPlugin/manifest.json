@@ -258,6 +258,29 @@
     },
     {
       "Icon": "resources/pluginIcon",
+      "Name": "Claude",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/claude.json",
+        "TriggerDescription": {
+          "Push": "Usage for a while, or back to the sessions"
+        }
+      },
+      "States": [
+        {
+          "Image": "resources/pluginIcon",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "What Claude Code is doing on the Mac with the helper (working, waiting for you, idle); a press shows the plan usage.",
+      "UUID": "com.sergeytihon.homebridge.claude"
+    },
+    {
+      "Icon": "resources/pluginIcon",
       "Name": "Energy Meter",
       "Controllers": [
         "Keypad",

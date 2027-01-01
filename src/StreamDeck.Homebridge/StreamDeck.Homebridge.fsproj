@@ -16,6 +16,7 @@
     <Compile Include="TvStatus.fs" />
     <Compile Include="SceneStatus.fs" />
     <Compile Include="Freshener.fs" />
+    <Compile Include="Claude.fs" />
     <Compile Include="OutageWatch.fs" />
     <Compile Include="NowPlaying.fs" />
     <Compile Include="TvInputCanvas.fs" />

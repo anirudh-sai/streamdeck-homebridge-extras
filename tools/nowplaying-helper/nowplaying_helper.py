@@ -116,7 +116,7 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.70.1"
+HELPER_VERSION = "1.71.0"
 
 # The Apple TV -----------------------------------------------------------------
 
@@ -4288,6 +4288,9 @@ class HelperApi:
             LOG.warning("Sensor read failed: %s", exc)
             return web.Response(status=502, text="Hub unreachable")
 
+    async def claude(self, request):
+        return web.json_response(claude_status())
+
     async def power(self, request):
         device_id = request.query.get("device")
         if device_id:
@@ -4491,6 +4494,62 @@ class HelperApi:
         self.state.detach()
 
 
+# Claude Code status (the Stream Deck's Claude action) ----------------------------------------
+#
+# tools/claude-status/claude_status.py, run by Claude Code hooks and its status line, keeps one
+# small file per running session and the plan usage under ~/.claude/streamdeck-status.
+
+CLAUDE_STATUS_DIR = Path.home() / ".claude" / "streamdeck-status"
+# A session whose Claude process is gone (or unknown) is dropped after this long without news;
+# a working one gets longer (a tool can run for a long time).
+CLAUDE_IDLE_KEEP_SECONDS = 6 * 3600
+CLAUDE_WORKING_KEEP_SECONDS = 3 * 3600
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, TypeError):
+        return True
+    return True
+
+
+def claude_status(root: Path = CLAUDE_STATUS_DIR, now=None) -> dict:
+    """{"sessions": [{"id", "project", "state", "since"}], "usage": {...} or None}. State is
+    "working", "waiting" (for the person) or "idle"."""
+    now = time.time() if now is None else now
+    sessions = []
+    for path in sorted((root / "sessions").glob("*.json")):
+        try:
+            data = json.loads(path.read_text())
+            state, at = data["state"], float(data["at"])
+        except Exception:
+            continue
+        pid = data.get("pid")
+        keep = CLAUDE_WORKING_KEEP_SECONDS if state == "working" else CLAUDE_IDLE_KEEP_SECONDS
+        if (pid and not _pid_alive(pid)) or now - at > keep:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        cwd = str(data.get("cwd") or "").rstrip("/")
+        sessions.append({
+            "id": str(data.get("id") or path.stem),
+            "project": os.path.basename(cwd) or "~",
+            "state": state,
+            "since": float(data.get("since") or at),
+        })
+    usage = None
+    try:
+        usage = json.loads((root / "usage.json").read_text())
+    except Exception:
+        pass
+    return {"sessions": sessions, "usage": usage, "now": now}
+
+
 def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
     api = HelperApi(state, args, credentials)
     app = web.Application(middlewares=[api.cors])
@@ -4502,6 +4561,7 @@ def build_app(state: NowPlaying, args, credentials: dict) -> web.Application:
         ("GET", "/power", api.power),
         ("GET", "/power/devices", api.power_devices),
         ("GET", "/sensors", api.sensors),
+        ("GET", "/claude", api.claude),
         ("GET", "/tv", api.tv_status),
         ("GET", "/tv/appicon", api.tv_appicon),
         ("POST", "/tv/input", api.tv_input),

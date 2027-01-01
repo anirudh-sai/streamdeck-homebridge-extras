@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.50.29.0] - 2027-01-01
+
+- New Claude action (key or dial): what Claude Code is doing on the Mac with the helper: working, waiting for you, or idle, with the project and how long. A press shows the plan's 5-hour and weekly usage for 20 s. Needs Now Playing helper 1.71.0 and the hooks from tools/claude-status (see its README)
+
 ## [1.50.28.0] - 2026-12-31
 
 - Now Playing: artwork shows for apps that add it a moment after playback starts (JioHotstar). Needs Now Playing helper 1.70.1

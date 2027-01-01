@@ -430,5 +430,33 @@ class LateArtwork(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(last.exception())
 
 
+class ClaudeStatus(unittest.TestCase):
+    def write(self, root, name, **fields):
+        folder = Path(root) / "sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.json").write_text(json.dumps(fields))
+
+    def test_reads_sessions_and_usage(self):
+        import os
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, "a", id="a", cwd="/Users/x/Claude/", state="working", since=90, at=99, pid=os.getpid())
+            self.write(root, "b", id="b", cwd="", state="waiting", since=80, at=95)
+            (Path(root) / "usage.json").write_text(json.dumps({"fiveHour": {"pct": 23}}))
+            answer = nph.claude_status(Path(root), now=100)
+        self.assertEqual([(s["id"], s["project"], s["state"]) for s in answer["sessions"]],
+                         [("a", "Claude", "working"), ("b", "~", "waiting")])
+        self.assertEqual(answer["usage"]["fiveHour"]["pct"], 23)
+
+    def test_drops_dead_and_old_sessions(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, "dead", id="dead", cwd="/x", state="idle", since=99, at=99, pid=2 ** 22 + 12345)
+            self.write(root, "old", id="old", cwd="/x", state="idle", since=0, at=0)
+            self.write(root, "broken", state="idle")
+            answer = nph.claude_status(Path(root), now=nph.CLAUDE_IDLE_KEEP_SECONDS + 10)
+            self.assertEqual(answer["sessions"], [])
+            self.assertFalse((Path(root) / "sessions" / "old.json").exists())
+        self.assertIsNone(answer["usage"])
+
+
 if __name__ == "__main__":
     unittest.main()
