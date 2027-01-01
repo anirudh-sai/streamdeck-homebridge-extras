@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.50.28.0] - 2026-12-31
+
+- Now Playing: artwork shows for apps that add it a moment after playback starts (JioHotstar). Needs Now Playing helper 1.70.1
+- Outage watch: no false power cut when the Mac or the helper freezes for a few seconds (every plug then answers late at once). Real power cuts are noticed as fast as before
+
 ## [1.50.27.0] - 2026-12-28
 
 - Freshener: spray and refill reset work from a Stream Deck on another Mac too, through the Now Playing helper. The Stream Deck next to the freshener's helper app carries them out, once each and never late

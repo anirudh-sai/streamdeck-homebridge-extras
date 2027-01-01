@@ -116,12 +116,14 @@ from pyatv.interface import AudioListener, DeviceListener, PushListener
 LOG = logging.getLogger("nowplaying")
 
 # Sent in /nowplaying and /tv, so the plugin can tell an outdated helper from a missing value.
-HELPER_VERSION = "1.70.0"
+HELPER_VERSION = "1.70.1"
 
 # The Apple TV -----------------------------------------------------------------
 
 RECONNECT_DELAY = 10  # seconds between connection attempts
 ARTWORK_SIZE = 300  # pixels, requested from the Apple TV
+ARTWORK_CHECK = 2  # seconds between looks for artwork that came after its item started
+ARTWORK_TRIES = 5  # requests for artwork the Apple TV says it has but sent empty
 ICON_RETRY_MISSING = 6 * 3600  # seconds before asking the App Store again for an unlisted app
 ICON_RETRY_ERROR = 60  # seconds before retrying after a network error
 BUNDLE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-_]{0,200}$")
@@ -150,6 +152,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         self.artwork = None  # (bytes, mimetype)
         self.artwork_id = None
         self.artwork_requested = None
+        self.artwork_task = None
         self.app_icons = {}  # bundle id -> (icon or None, retry-after monotonic time or None)
         self.lost = asyncio.Event()
         self.cover_changed = asyncio.Event()  # a new cover arrived: the glow looks at once
@@ -247,7 +250,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
         # The hash changes with the item, so it is a cheap "new artwork?" check.
         if playstatus.hash != self.artwork_requested:
             self.artwork_requested = playstatus.hash
-            asyncio.ensure_future(self._fetch_artwork(playstatus.hash))
+            self.artwork_task = asyncio.ensure_future(self._follow_artwork(playstatus.hash))
         elif self.youtube is not None:
             self.youtube.fill()  # the title may have changed (an ad ending) with the same item
 
@@ -278,7 +281,49 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             # network): TV Status keeps the last one while nothing plays.
             self.last_app = (app.name, app.identifier)
 
-    async def _fetch_artwork(self, requested) -> None:
+    def _offered_artwork(self):
+        """The id of the artwork the Apple TV has for this item (known here, nothing is sent)."""
+        try:
+            return self.atv.metadata.artwork_id
+        except Exception:  # not connected, or not supported by the connected protocols
+            return None
+
+    def _forget_empty_artwork(self, artwork_id) -> None:
+        """pyatv keeps an empty answer as the artwork: dropped, so asking again asks the Apple TV."""
+        try:
+            self.atv.metadata.get(Protocol.MRP).artwork_cache.data.pop(artwork_id, None)
+        except Exception:
+            pass
+
+    async def _follow_artwork(self, requested) -> None:
+        """Fetches the item's artwork, now and when it comes later.
+
+        Some apps (JioHotstar) add the artwork a while after the item starts. The Apple TV's
+        update for that changes nothing pyatv pushes, so its artwork id is looked at while the
+        item stays the same.
+        """
+        offered = self._offered_artwork()
+        got = await self._fetch_artwork(requested)
+        tries = 1
+        while True:
+            await asyncio.sleep(ARTWORK_CHECK)
+            if self.atv is None or requested != self.artwork_requested:
+                return
+            now = self._offered_artwork()
+            if now is None:
+                continue
+            if now != offered:
+                offered, got, tries = now, False, 0
+            if got or tries >= ARTWORK_TRIES:
+                continue
+            tries += 1
+            self._forget_empty_artwork(now)
+            got = await self._fetch_artwork(requested, late=True)
+            if got:
+                LOG.info("Artwork came after the item started (%s)", self.app_name)
+
+    async def _fetch_artwork(self, requested, late: bool = False) -> bool:
+        """Puts the item's artwork up. True: it came. `late`: a miss leaves what is shown."""
         try:
             art = await self.atv.metadata.artwork(width=ARTWORK_SIZE, height=ARTWORK_SIZE)
         except Exception as exc:
@@ -286,7 +331,7 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             art = None
 
         if requested != self.artwork_requested:
-            return  # a newer item arrived while this one was loading
+            return False  # a newer item arrived while this one was loading
 
         if art and art.bytes:
             self.artwork = (art.bytes, art.mimetype or "image/png")
@@ -294,11 +339,13 @@ class NowPlaying(PushListener, DeviceListener, AudioListener):
             if new_id != self.artwork_id:
                 self.cover_changed.set()
             self.artwork_id = new_id
-        else:
+            return True
+        if not late:
             self.artwork = None
             self.artwork_id = None
             if self.youtube is not None:
                 self.youtube.fill()
+        return False
 
     async def app_icon(self, session: ClientSession, bundle_id: str, countries):
         """App Store icon for a bundle id, or for the listing that stands in for it.

@@ -4801,7 +4801,8 @@ let private smartTotalsPlugs() =
 // (so a Wi-Fi or helper fault is not a power cut), and back on once a Power Circuit plug answers
 // again for outageBackSeconds, if the watch turned it off. Uses the plug reads that show the
 // watts (every poll interval). Healthy plugs sometimes take up to ~4.5 s, and single reads fail
-// now and then, so neither alone counts. The Scene Controller's "Outage watch" switch off stops it
+// now and then, so neither alone counts. A freeze (this Mac out of memory, or the helper stuck)
+// makes every read late at once: nothing counts as silent until 5 s after it. The Scene Controller's "Outage watch" switch off stops it
 // (none picked: on).
 
 let private outageSlowSeconds = 5.0
@@ -4820,6 +4821,9 @@ let mutable private outageOff = outageLoad outageKey = "1"
 let mutable private outageBackSince: DateTime option = None
 let mutable private outageNote = ""
 let mutable private outageCheckPending = false
+/// When the watch last looked, and when the last freeze ended (OutageWatch.fs).
+let mutable private outageLookedAt: DateTime option = None
+let mutable private outageFrozeUntil = DateTime.MinValue
 
 /// The plugs in the circuit total of this kind ("power" or "inverter").
 let private circuitPlugs(kind: string) =
@@ -4904,9 +4908,32 @@ let private outageWatch(state: PluginInnerState) =
             let _, kind, _, _ = readOf id
             kind
 
+        let frozeUntil =
+            OutageWatch.frozeUntil
+                outageSlowSeconds
+                outageLookedAt
+                now
+                [|
+                    for id, _ in all do
+                        match readOf id with
+                        | _, "ok", took, finished -> took, finished
+                        | _ -> ()
+                |]
+                outageFrozeUntil
+
+        // Logged once per freeze (several late reads come back one after the other).
+        if (frozeUntil - outageFrozeUntil).TotalSeconds > outageSlowSeconds then
+            state.replyAgent.Post
+            <| PluginCommand.LogMessage
+                "Outage watch: this Mac or the helper froze for a while, plugs not judged for the next 5 s"
+
+        outageFrozeUntil <- frozeUntil
+        outageLookedAt <- Some now
+        let settled = (now - frozeUntil).TotalSeconds >= outageSlowSeconds
+
         let down id =
             let k = kindOf id
-            k = "failed" || k = "hung"
+            settled && (k = "failed" || k = "hung")
 
         // A read still waiting: looked at again once it would count as hung.
         if

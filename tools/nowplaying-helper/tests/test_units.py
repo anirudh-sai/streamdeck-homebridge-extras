@@ -365,5 +365,70 @@ class NowPlayingState(unittest.TestCase):
         state.atv = None
 
 
+class FakeArtwork:
+    """An Apple TV whose artwork comes late, with pyatv's cache (which keeps empty answers)."""
+
+    def __init__(self):
+        self.artwork_id = None
+        self.answers = []
+        self.asked = 0
+        self.artwork_cache = types.SimpleNamespace(data={})
+
+    def get(self, _protocol):
+        return self
+
+    async def artwork(self, width, height):
+        if not self.artwork_id:
+            return None
+        if self.artwork_id not in self.artwork_cache.data:
+            self.asked += 1
+            data = self.answers.pop(0) if self.answers else b""
+            self.artwork_cache.data[self.artwork_id] = types.SimpleNamespace(bytes=data, mimetype="image/jpeg")
+        return self.artwork_cache.data[self.artwork_id]
+
+
+class LateArtwork(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.addCleanup(setattr, nph, "ARTWORK_CHECK", nph.ARTWORK_CHECK)
+        nph.ARTWORK_CHECK = 0.01
+        self.meta = FakeArtwork()
+        self.state = nph.NowPlaying()
+        self.state.atv = types.SimpleNamespace(metadata=self.meta, close=lambda: None)
+
+    def item(self, item_hash):
+        self.state.playstatus_update(None, types.SimpleNamespace(hash=item_hash))
+
+    async def test_comes_after_the_item_started(self):
+        self.item("a")
+        await asyncio.sleep(0.05)
+        self.assertIsNone(self.state.artwork)
+        self.meta.artwork_id, self.meta.answers = "art", [b"", b"POSTER"]  # the first answer empty
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.state.artwork, (b"POSTER", "image/jpeg"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.meta.asked, 2)  # not asked again once it is there
+
+        self.meta.artwork_id, self.meta.answers = "art2", [b"EPISODE"]  # changed, same item
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.state.artwork[0], b"EPISODE")
+        self.meta.artwork_id = "art3"  # never sent: what is shown stays, and the asking ends
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.state.artwork[0], b"EPISODE")
+        self.assertEqual(self.meta.asked, 3 + nph.ARTWORK_TRIES)
+
+    async def test_ends_with_the_item(self):
+        self.item("a")
+        first = self.state.artwork_task
+        await asyncio.sleep(0.03)
+        self.item("b")
+        await asyncio.sleep(0.03)
+        self.assertTrue(first.done())
+        last = self.state.artwork_task
+        self.state.detach()
+        await asyncio.sleep(0.03)
+        self.assertTrue(last.done())
+        self.assertIsNone(last.exception())
+
+
 if __name__ == "__main__":
     unittest.main()
