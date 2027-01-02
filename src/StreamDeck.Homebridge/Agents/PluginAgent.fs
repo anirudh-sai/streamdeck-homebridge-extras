@@ -5069,11 +5069,12 @@ let private claudeCount(state: string) =
     | Some(Ok s) -> s.Sessions |> Array.filter(fun x -> x.State = state) |> Array.length
     | _ -> 0
 
-/// Smart Panel: a session waits for the person (takes a key ahead of the plugs)...
+/// Smart Panel: a session waits for the person (the first key, while the mains is on)...
 let private claudeWaiting() =
     claudeForSmartPanel() && claudeCount "waiting" > 0
 
-/// ...or works (a key nothing else needs).
+/// ...or works (ahead of the filter and the mains key; in a power cut only a key nothing else
+/// needs).
 let private claudeBusy() =
     claudeForSmartPanel()
     && (claudeCount "working" > 0 || claudeCount "waiting" > 0)
@@ -6069,6 +6070,12 @@ let private smartWasherLive(state: PluginInnerState) =
     else
         false
 
+/// The mains is on, or there is no Power switch to tell.
+let private smartMainsOn(state: PluginInnerState) =
+    sharedScene state
+    |> Option.bind(fun cfg -> SceneStatus.isOn state.characteristics cfg.SupplyId)
+    |> Option.defaultValue true
+
 /// What needs a Smart Panel now, most important first.
 let private smartLive(state: PluginInnerState) =
     let now = DateTime.Now
@@ -6651,8 +6658,8 @@ let private smartLive(state: PluginInnerState) =
             "nowplaying"
         if tvOn then
             "tvstatus"
-        // A session waits for you: ahead of the plugs.
-        if claudeWaiting() then
+        // A session waits for you: ahead of the plugs (in a power cut behind the supply).
+        if claudeWaiting() && smartMainsOn state then
             "claude"
         if washerLive then
             "washer"
@@ -6757,8 +6764,7 @@ let private smartReadouts() =
     // The Freshener, just sprayed, takes a plug's key: the last plug gives way (it is still among
     // the last fallbacks, so it comes back where a key is spare).
     match shown |> List.tryFindBack(fun k -> k.StartsWith "meter:") with
-    | Some plug when (freshNews() && freshForSmartPanel()) || claudeWaiting() ->
-        shown |> List.filter(fun k -> k <> plug)
+    | Some plug when freshNews() && freshForSmartPanel() -> shown |> List.filter(fun k -> k <> plug)
     | _ -> shown
 
 /// The scene is shown on the page (set while assigning, before the keys fall back).
@@ -6816,6 +6822,9 @@ let private smartFallback (state: PluginInnerState) (isEncoder: bool) =
             "aqi:0"
             "aqi:1"
             "aqi:2"
+            // Claude Code working or waiting: ahead of the filter and the mains key.
+            if smartMainsOn state then
+                "claude"
             "aqi:3"
             // The humidity as a key of its own: a reading for a spare key, before the scene
             // key (the scene shown twice) or a plug that is off.
